@@ -19,8 +19,8 @@ rust-version.workspace = true
 name = "zellij"
 
 [dependencies]
-zellij-client = { path = "zellij-client/", version = "0.1.0" }
-zellij-server = { path = "zellij-server/", version = "0.1.0" }
+zellij-client = { path = "zellij-client/", version = "0.2.0" }
+zellij-server = { path = "zellij-server/", version = "0.2.0" }
 zellij-utils = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
@@ -71,7 +71,7 @@ default-members = ["."]
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/jsco2t/zellij"
-version = "0.1.0"
+version = "0.2.0"
 # NOTE: When updating this, modify `channel` in `rust-toolchain.toml` accordingly
 rust-version = "1.95"
 
@@ -117,8 +117,8 @@ uuid = { version = "1.4.1", default-features = false, features = ["serde", "v4",
 windows-sys = { version = "0.59", default-features = false }
 names = { version = "0.14.0", default-features = false }
 sha2 = { version = "0.11", default-features = false }
-zellij-server = { path = "zellij-server/", version = "0.1.0" }
-zellij-utils = { path = "zellij-utils/", version = "0.1.0" }
+zellij-server = { path = "zellij-server/", version = "0.2.0" }
+zellij-utils = { path = "zellij-utils/", version = "0.2.0" }
 
 [profile.dev]
 debug = "line-tables-only"

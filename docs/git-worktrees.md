@@ -77,7 +77,7 @@ Opening a managed worktree carries its exact session identity through the client
 reconnect. If removal wins that race, opening fails instead of creating an
 ordinary session or attaching a reused name. This requires client/server contract
 2; see [migration guidance](MIGRATION.md#worktree-reconnect-contract) when using
-older Tessera binaries. The application version remains `0.1.0`.
+older Tessera binaries.
 
 A missing managed lease marker is treated as damaged custody. Tessera refuses
 startup and removal rather than replacing a lock that an old process might still

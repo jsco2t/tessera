@@ -17,7 +17,7 @@ fn the_default_distribution_is_tessera() {
     assert_eq!(distribution.name, "tessera");
     assert_eq!(distribution.display_name, "Tessera");
     assert_eq!(distribution.version, zellij_utils::consts::VERSION);
-    assert_eq!(distribution.version, "0.1.0");
+    assert_eq!(distribution.version, "0.2.0");
 }
 
 #[test]

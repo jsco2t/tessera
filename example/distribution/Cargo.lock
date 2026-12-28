@@ -2816,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "tessera"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3749,7 +3749,7 @@ dependencies = [
 
 [[package]]
 name = "zellij-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3782,7 +3782,7 @@ dependencies = [
 
 [[package]]
 name = "zellij-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "about",
  "anyhow",
@@ -3841,14 +3841,14 @@ dependencies = [
 
 [[package]]
 name = "zellij-tile"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "zellij-utils",
 ]
 
 [[package]]
 name = "zellij-utils"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "backtrace",

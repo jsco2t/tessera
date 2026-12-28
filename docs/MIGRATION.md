@@ -5,10 +5,10 @@ excellent work of the Zellij authors and contributors. The rename gives this
 fork a distinct public identity while preserving upstream attribution and
 selected interfaces that existing configurations and components use.
 
-Tessera starts its own application version sequence at **0.1.0**. Earlier fork
+Tessera started its own application version sequence at **0.1.0**. Earlier fork
 builds used the upstream **0.47.0** version; the lower number starts independent
 Tessera releases. Replace those early builds explicitly: automatic upgrade checks
-compare version numbers and will not offer 0.1.0 over 0.47.0.
+compare version numbers and will not offer 0.2.0 over 0.47.0.
 
 ## Install and switch commands
 
@@ -267,8 +267,8 @@ names `DCS` and `CSI` and the same terminal escape sequences.
 
 ### Worktree reconnect contract
 
-The local client/server contract is version2; the application version remains
-0.1.0. Managed worktree switches carry an exact immutable session ID, which must
+Tessera 0.2.0 uses local client/server contract version 2.
+Managed worktree switches carry an exact immutable session ID, which must
 never degrade to ordinary name-based session creation. Contract1 clients could
 ignore that new intent, so their socket namespace remains separate. Existing
 contract1 sessions and data are preserved and remain usable with the matching

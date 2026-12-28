@@ -7,6 +7,8 @@ on:
 
 jobs:
   create-release:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     outputs:
       upload_url: ${{ steps.create_release.outputs.upload_url }}
@@ -23,6 +25,8 @@ jobs:
           prerelease: false
 
   build-release-normal:
+    permissions:
+      contents: write
     needs: create-release
     name: build-release-normal
     runs-on: ${{ matrix.os }}

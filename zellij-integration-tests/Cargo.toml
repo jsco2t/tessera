@@ -10,8 +10,8 @@ rust-version.workspace = true
 
 [dependencies]
 fixture-plugin-for-tests = { path = "../default-plugins/fixture-plugin-for-tests" }
-zellij-client = { path = "../zellij-client", version = "0.1.0" }
-zellij-server = { path = "../zellij-server", version = "0.1.0" }
+zellij-client = { path = "../zellij-client", version = "0.2.0" }
+zellij-server = { path = "../zellij-server", version = "0.2.0" }
 zellij-utils = { workspace = true }
 anyhow = { workspace = true }
 base64 = { version = "0.22", default-features = false, features = ["std"] }
