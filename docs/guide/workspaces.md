@@ -112,9 +112,10 @@ Tessera can start a new session in a worktree so you can use a separate branch
 while you keep the original workspace.
 
 1. Start the source session in a Git repository with at least one commit.
-2. Press **Ctrl+Space**, then **o**, to open the session navigator.
-3. Press **Alt+g** for **Git worktrees**.
-4. Press **n**, enter a branch suffix, and press **Enter**.
+2. Press **Ctrl+Space**, then **Ctrl+g**, to open **Git worktrees**.
+   Press the displayed help key, **F1** with stock bindings, to see the
+   shortcuts for the current list or prompt.
+3. Press **n**, enter a branch suffix, and press **Enter**.
 
 Tessera creates a new branch from the source session's current commit and opens
 the worktree session. Uncommitted changes stay in the source worktree. When you

@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::action_picker::{ActionPicker, PickerResponse, DELETE_WIDTH};
 use crate::page::{

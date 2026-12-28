@@ -1,3 +1,3 @@
 fn main() {
-    zellij::run_tessera()
+    tessera::run_tessera()
 }

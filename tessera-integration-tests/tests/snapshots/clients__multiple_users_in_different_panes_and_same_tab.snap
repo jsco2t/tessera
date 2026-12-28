@@ -1,0 +1,28 @@
+---
+source: tessera-integration-tests/tests/clients.rs
+expression: normalized(&main_grid)
+---
+ Tessera  NORMAL (test)  Tab #1 [ ] + 
+ [ MY FOCUS ]              Pane #1                         │ [ FOCUSED USER:   ]       Pane #2
+$ █                                                        │$
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │

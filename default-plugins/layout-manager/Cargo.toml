@@ -8,7 +8,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-zellij-tile = { path = "../../zellij-tile" }
+tessera-tile = { path = "../../tessera-tile" }
 miette = { workspace = true }
 strip-ansi-escapes = { workspace = true }
 unicode-width = { workspace = true }

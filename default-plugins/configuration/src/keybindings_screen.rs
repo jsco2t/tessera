@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use zellij_tile::prelude::*;
-use zellij_utils::input::config_blocks::keybind_change_kdl;
+use tessera_tile::prelude::*;
+use tessera_utils::input::config_blocks::keybind_change_kdl;
 
 use crate::action_picker::{size_button, ActionPicker, PickerResponse, DELETE_WIDTH};
 use crate::bindings_list::{mode_name, BindingsList, ListEntry, ListResponse, ListTexts};
@@ -1015,7 +1015,7 @@ mod tests {
         match &effects[1] {
             Effect::Reconfigure(kdl) => {
                 assert!(kdl.contains("bind \"Alt m\""), "{}", kdl);
-                let config = zellij_utils::input::config::Config::from_kdl(kdl, None).unwrap();
+                let config = tessera_utils::input::config::Config::from_kdl(kdl, None).unwrap();
                 assert!(
                     config.keybinds_layers.user.changes.modes[&InputMode::Normal]
                         .bind

@@ -4,7 +4,7 @@ use humantime::format_duration;
 
 use std::time::Duration;
 
-use zellij_tile::shim::*;
+use tessera_tile::shim::*;
 
 #[derive(Debug, Default)]
 pub struct ResurrectableSessions {
@@ -303,7 +303,7 @@ impl ResurrectableSessions {
         }
     }
     pub fn handle_backspace(&mut self) {
-        zellij_tile::graphemes::pop_cluster(&mut self.search_term);
+        tessera_tile::graphemes::pop_cluster(&mut self.search_term);
         self.update_search_term();
     }
     pub fn has_session(&self, session_name: &str) -> bool {

@@ -13,12 +13,12 @@ fn main() {
         // These files are outside the package's `include` list, so Cargo would not rerun this
         // script when they change unless told to watch them.
         for resource in [
-            "assets/zellij.rc",
-            "assets/zellij.manifest",
+            "assets/tessera.rc",
+            "assets/tessera.manifest",
             "assets/logo128.ico",
         ] {
             println!("cargo:rerun-if-changed={}", resource);
         }
-        let _ = embed_resource::compile("assets/zellij.rc", embed_resource::NONE);
+        let _ = embed_resource::compile("assets/tessera.rc", embed_resource::NONE);
     }
 }

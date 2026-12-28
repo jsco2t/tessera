@@ -1,19 +1,17 @@
 use crate::screens::{KeyResponse, Screen};
 use crate::ui::{truncate_line_with_ansi, wrap_text_to_width, ErrorMessage, MultiLineErrorMessage};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 /// Format a layout parsing error into a detailed error string
 pub fn format_kdl_error(error: LayoutParsingError) -> String {
     match error {
         LayoutParsingError::KdlError {
-            mut kdl_error,
+            kdl_error,
             file_name,
             source_code,
         } => {
             use miette::{GraphicalReportHandler, NamedSource, Report};
 
-            kdl_error.help_message =
-                Some("https://zellij.dev/documentation/creating-a-layout.html".to_owned());
             let report: Report = (*kdl_error).into();
             let report = report.with_source_code(NamedSource::new(file_name, source_code));
 
@@ -44,7 +42,7 @@ impl ErrorScreen {
     }
 
     pub fn render(&self, rows: usize, cols: usize) {
-        if zellij_tile::graphemes::display_width(&self.message) > cols.saturating_sub(4) {
+        if tessera_tile::graphemes::display_width(&self.message) > cols.saturating_sub(4) {
             let max_width = cols.saturating_sub(4);
             let max_rows = rows.saturating_sub(4);
             let lines = wrap_text_to_width(&self.message, max_width);
@@ -52,7 +50,7 @@ impl ErrorScreen {
             let base_y = rows.saturating_sub(4 + lines.len()) / 2;
             MultiLineErrorMessage::new(lines).render(base_x, base_y, max_rows);
         } else {
-            let desired_width = zellij_tile::graphemes::display_width(&self.message);
+            let desired_width = tessera_tile::graphemes::display_width(&self.message);
             let base_y = rows.saturating_sub(5) / 2;
             let base_x = cols.saturating_sub(desired_width) / 2;
             ErrorMessage::new(&self.message).render(base_x, base_y);
@@ -99,7 +97,7 @@ impl ErrorDetailScreen {
             // All lines fit, show them all
             for (i, line) in error_lines.iter().enumerate() {
                 let truncated = truncate_line_with_ansi(line, available_cols);
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[{};{}H{}",
                     header_height + i + 1,
                     2,
@@ -122,7 +120,7 @@ impl ErrorDetailScreen {
             // Render beginning lines
             for line in error_lines.iter().take(beginning_lines) {
                 let truncated = truncate_line_with_ansi(line, available_cols);
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[{};{}H{}",
                     header_height + current_row + 1,
                     2,
@@ -147,7 +145,7 @@ impl ErrorDetailScreen {
             let start_index = total_lines.saturating_sub(end_lines);
             for line in error_lines.iter().skip(start_index) {
                 let truncated = truncate_line_with_ansi(line, available_cols);
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[{};{}H{}",
                     header_height + current_row + 1,
                     2,

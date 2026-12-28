@@ -1,0 +1,6 @@
+---
+source: tessera-server/src/./unit/screen_tests.rs
+assertion_line: 2348
+expression: "format!(\"{}\", snapshot_count)"
+---
+3

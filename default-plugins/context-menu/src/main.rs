@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use zellij_tile::prelude::*;
-use zellij_utils::input::context_menu::context_menu_shortcut;
+use tessera_tile::prelude::*;
+use tessera_utils::input::context_menu::context_menu_shortcut;
 
 const MAX_MENU_HEIGHT: usize = 200;
 
@@ -191,7 +191,7 @@ impl ContextMenuPlugin {
     }
 }
 
-impl ZellijPlugin for ContextMenuPlugin {
+impl TesseraPlugin for ContextMenuPlugin {
     fn load(&mut self, _configuration: BTreeMap<String, String>) {
         subscribe(&[
             EventType::Key,
@@ -234,8 +234,8 @@ impl ZellijPlugin for ContextMenuPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zellij_tile::prelude::actions::Action;
-    use zellij_utils::input::layout::{PluginAlias, RunPluginOrAlias};
+    use tessera_tile::prelude::actions::Action;
+    use tessera_utils::input::layout::{PluginAlias, RunPluginOrAlias};
 
     fn key(c: char) -> KeyWithModifier {
         KeyWithModifier::new(BareKey::Char(c))

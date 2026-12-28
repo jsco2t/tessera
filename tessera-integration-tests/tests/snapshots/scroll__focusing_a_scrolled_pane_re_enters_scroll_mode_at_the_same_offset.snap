@@ -1,0 +1,19 @@
+---
+source: tessera-integration-tests/tests/scroll.rs
+expression: normalized(&grid_snapshot)
+---
+ Tessera  SCROLL (test)  Tab #1  + 
+                                                         Pane #1                                       [ SCROLL: 4/31 ]
+upper28
+upper29
+upper30
+upper31
+upper32
+upper33
+upper34
+upper35
+upper36
+█pper37
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                         Pane #2
+$

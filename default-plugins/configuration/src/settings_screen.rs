@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::blocks_screen::BlockPage;
 use crate::help::{setting_help, wrap};
@@ -258,8 +258,8 @@ fn key_hints(prefix: &str, hints: &[(&str, &str)], cols: usize) -> Text {
     for (index, (key, action)) in hints.iter().enumerate() {
         let separator = if index == 0 { "" } else { ", " };
         let entry = format!("{}{} - {}", separator, key, action);
-        if zellij_tile::graphemes::display_width(&line)
-            + zellij_tile::graphemes::display_width(&entry)
+        if tessera_tile::graphemes::display_width(&line)
+            + tessera_tile::graphemes::display_width(&entry)
             > cols
         {
             break;
@@ -2536,7 +2536,7 @@ impl SettingsScreen {
             let Some(title) = item.strip_suffix(" ●") else {
                 continue;
             };
-            let column = x + 1 + zellij_tile::graphemes::display_width(title) + 1;
+            let column = x + 1 + tessera_tile::graphemes::display_width(title) + 1;
             if column + 1 >= x + width {
                 continue;
             }
@@ -2597,13 +2597,13 @@ impl SettingsScreen {
         match self.header_file() {
             Some(path) => {
                 print_text_with_coordinates(Text::from(FILE_PREFIX), x, y, None, None);
-                let prefix_width = zellij_tile::graphemes::display_width(FILE_PREFIX);
+                let prefix_width = tessera_tile::graphemes::display_width(FILE_PREFIX);
                 let link_x = x + prefix_width;
                 let link = truncate(&path, cols.saturating_sub(prefix_width));
                 self.file_link_area = Some(Rect::new(
                     link_x,
                     y,
-                    zellij_tile::graphemes::display_width(&link),
+                    tessera_tile::graphemes::display_width(&link),
                     1,
                 ));
                 self.render_file_link(&link, link_x, y);
@@ -2976,7 +2976,7 @@ impl SettingsScreen {
             )
             .filter(|_| !locked)
             {
-                zellij_tile::component_print!("{}", swatch);
+                tessera_tile::component_print!("{}", swatch);
             }
             COLOUR_SWATCH_WIDTH
         } else {

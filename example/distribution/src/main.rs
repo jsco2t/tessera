@@ -1,7 +1,7 @@
-use zellij::{Distribution, DistributionLayout};
+use tessera::{Distribution, DistributionLayout};
 
 fn main() {
-    zellij::run(
+    tessera::run(
         Distribution::new("example-distribution", env!("CARGO_PKG_VERSION"))
             .with_display_name("Example Distribution")
             .with_plugin(

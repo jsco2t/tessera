@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use zellij_tile::graphemes;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes;
+use tessera_tile::prelude::*;
 
 pub const CARD_MAX_WIDTH: usize = 72;
 pub const CARD_PADDING: usize = 1;
@@ -849,7 +849,7 @@ fn cache_text(
     height: Option<usize>,
 ) {
     out.push_str(
-        &zellij_tile::ui_components::serialize_text_with_coordinates(&text, x, y, width, height),
+        &tessera_tile::ui_components::serialize_text_with_coordinates(&text, x, y, width, height),
     );
 }
 
@@ -867,7 +867,7 @@ pub fn render_session_tree(
         y,
     } = viewport;
     if panel.animation_only && !panel.tree_paint.bytes.is_empty() {
-        zellij_tile::component_print!("{}", panel.tree_paint.render(crate::inbox::now_ms()));
+        tessera_tile::component_print!("{}", panel.tree_paint.render(crate::inbox::now_ms()));
         return;
     }
     #[cfg(test)]
@@ -1256,7 +1256,7 @@ pub fn render_session_tree(
         simplified: panel.simplified_markers,
         encoding: session_manager::attention::MarkerEncoding::TextProtocol,
     };
-    zellij_tile::component_print!("{}", panel.tree_paint.bytes);
+    tessera_tile::component_print!("{}", panel.tree_paint.bytes);
 }
 
 pub fn render_preview(
@@ -1268,7 +1268,7 @@ pub fn render_preview(
     pannable: bool,
 ) {
     if panel.animation_only {
-        zellij_tile::component_print!("{}", panel.preview_paint);
+        tessera_tile::component_print!("{}", panel.preview_paint);
         return;
     }
     let mut paint = String::new();
@@ -1280,7 +1280,7 @@ pub fn render_preview(
     }
     if panel.preview_session.is_none() {
         panel.preview_paint = render_empty_preview(x, y, width, height);
-        zellij_tile::component_print!("{}", panel.preview_paint);
+        tessera_tile::component_print!("{}", panel.preview_paint);
         return;
     }
     let session_name = panel.preview_session.clone().unwrap_or_default();
@@ -1420,7 +1420,7 @@ pub fn render_preview(
         None,
     );
     panel.preview_paint = paint;
-    zellij_tile::component_print!("{}", panel.preview_paint);
+    tessera_tile::component_print!("{}", panel.preview_paint);
 }
 
 fn render_empty_preview(x: usize, y: usize, width: usize, height: usize) -> String {

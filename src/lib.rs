@@ -1,8 +1,9 @@
 pub mod commands;
+mod ssh_peer;
 #[cfg(test)]
 mod tests;
 
-use zellij_utils::{
+use tessera_utils::{
     cli::{CliAction, CliArgs, Command, Sessions},
     consts::create_config_and_cache_folders,
     data::UnblockCondition,
@@ -13,12 +14,12 @@ use zellij_utils::{
     setup::Setup,
 };
 
-pub use zellij_utils::distribution::{Distribution, DistributionLayout, DistributionPlugin};
+pub use tessera_utils::distribution::{Distribution, DistributionLayout, DistributionPlugin};
 
 /// Run Tessera as the given distribution.
 ///
 /// A distribution bundles its own plugins, configuration and layouts into the executable. Its
-/// plugins are referenced as `zellij:<name>`, are constructed by native Rust factories, and
+/// plugins are referenced as `tessera:<name>`, are constructed by native Rust factories, and
 /// are not subject to the plugin permission system, exactly as Tessera's own builtin plugins are.
 ///
 /// Must be called at most once, before anything else in the process reads configuration.
@@ -35,15 +36,21 @@ pub fn run_tessera() {
     main()
 }
 
-/// Compatibility entry point for existing distributions.
-pub fn run_zellij() {
-    run_tessera()
-}
-
 fn main() {
     configure_logger();
     create_config_and_cache_folders();
     let opts = CliArgs::parse_for_distribution();
+    match opts.command.as_ref() {
+        Some(Command::SshPeer { request }) => ssh_peer::run_peer(&opts, request),
+        Some(Command::SshInitialize { request }) => ssh_peer::run_initializer(&opts, request),
+        Some(Command::Sessions(Sessions::Attach {
+            args,
+            create_background,
+        })) if args.remote_url().is_some() => {
+            ssh_peer::attach(args, *create_background);
+        },
+        _ => {},
+    }
 
     if let Some(Command::Setup(ref setup)) = opts.command {
         if let Some(preset) = &setup.keybinding_preset {

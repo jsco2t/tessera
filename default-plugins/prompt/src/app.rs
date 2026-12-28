@@ -1,5 +1,5 @@
 use std::time::{Duration, Instant};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::outcome::{default_answer, Outcome};
 use crate::reply::{expand, Destination, Intent};
@@ -83,7 +83,7 @@ impl App {
     }
     fn start(&mut self, destination: Destination, pipe_message: PipeMessage, now: Instant) -> bool {
         self.source = Some(pipe_message.source.clone());
-        let parsed = zellij_utils::prompt::parse_request(
+        let parsed = tessera_utils::prompt::parse_request(
             &pipe_message.name,
             &pipe_message.args,
             pipe_message.payload.as_deref(),
@@ -557,7 +557,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .chain(std::iter::once((
-                    zellij_utils::prompt::CALLER_PANE_TITLE_ARG.to_owned(),
+                    tessera_utils::prompt::CALLER_PANE_TITLE_ARG.to_owned(),
                     "shell".to_owned(),
                 )))
                 .collect::<BTreeMap<_, _>>(),
@@ -945,11 +945,11 @@ mod tests {
     fn plugin_message(request_id: u64, request: PromptRequest) -> PipeMessage {
         let (name, mut args, payload) = request.to_pipe_message();
         args.insert(
-            zellij_utils::prompt::CALLER_PANE_TITLE_ARG.to_owned(),
+            tessera_utils::prompt::CALLER_PANE_TITLE_ARG.to_owned(),
             "fixture".to_owned(),
         );
         args.insert(
-            zellij_utils::prompt::CALLER_PANE_ID_ARG.to_owned(),
+            tessera_utils::prompt::CALLER_PANE_ID_ARG.to_owned(),
             "plugin_3".to_owned(),
         );
         PipeMessage {

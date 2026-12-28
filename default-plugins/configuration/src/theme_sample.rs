@@ -1,5 +1,5 @@
-use zellij_tile::prelude::*;
-use zellij_utils::input::config_blocks::styling_from_colours;
+use tessera_tile::prelude::*;
+use tessera_utils::input::config_blocks::styling_from_colours;
 
 const LABEL_WIDTH: usize = 12;
 pub const SAMPLE_MIN_WIDTH: usize = LABEL_WIDTH + 40;
@@ -88,7 +88,7 @@ impl Line {
         self
     }
     fn print(&self, x: usize, y: usize) {
-        zellij_tile::component_print!("\u{1b}[{};{}H{}\u{1b}[0m", y + 1, x + 1, self.text);
+        tessera_tile::component_print!("\u{1b}[{};{}H{}\u{1b}[0m", y + 1, x + 1, self.text);
     }
 }
 

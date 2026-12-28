@@ -2,7 +2,7 @@ use super::{KeyResponse, LayoutListScreen, OptimisticUpdate, Screen};
 use crate::errors::{format_kdl_error, ErrorScreen};
 use crate::ui::{truncate_with_ellipsis_start, LayoutDetail, Title};
 use crate::{DisplayLayout, LayoutInfo};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Clone)]
 pub struct ImportLayoutScreen {
@@ -148,7 +148,7 @@ impl ImportLayoutScreen {
         save_layout(layout_name.to_owned(), layout_content.to_owned(), false)
             .map_err(|err| format!("Failed to save layout '{}': {}", layout_name, err))?;
 
-        zellij_tile::component_eprintln!("Successfully imported layout: {}", layout_name);
+        tessera_tile::component_eprintln!("Successfully imported layout: {}", layout_name);
         Ok(())
     }
 
@@ -186,14 +186,14 @@ impl ImportLayoutScreen {
         let mut cursor_position_in_line = 9 + cursor_pos;
 
         if let Some(max_width) = max_width {
-            if zellij_tile::graphemes::display_width(&text) > max_width {
+            if tessera_tile::graphemes::display_width(&text) > max_width {
                 let truncated_display_name = truncate_with_ellipsis_start(
                     display_name,
                     max_width
-                        .saturating_sub(9 + zellij_tile::graphemes::display_width(text_suffix)),
+                        .saturating_sub(9 + tessera_tile::graphemes::display_width(text_suffix)),
                 );
                 text = format!("Save as: {}{}", truncated_display_name, text_suffix);
-                let truncated_len = zellij_tile::graphemes::display_width(&truncated_display_name);
+                let truncated_len = tessera_tile::graphemes::display_width(&truncated_display_name);
                 cursor_position_in_line = 9 + cursor_pos.min(truncated_len);
             }
         }
@@ -312,7 +312,7 @@ impl ImportLayoutScreen {
     fn render_parse_error(&self, error: &str, y: usize) {
         // Render error message using ANSI escape sequences
         for (i, line) in error.lines().enumerate() {
-            zellij_tile::component_print!("\u{1b}[{};{}H{}", y + i + 1, 1, line);
+            tessera_tile::component_print!("\u{1b}[{};{}H{}", y + i + 1, 1, line);
         }
     }
 

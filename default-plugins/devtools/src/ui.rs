@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::health::{Check, Level};
 use crate::memory::{bytes as memory_bytes, thousands, ScrollbackRow};
@@ -214,7 +214,7 @@ fn unsupported_line(sections: &str) -> Text {
 }
 
 pub struct Overview<'a> {
-    pub zellij_version: &'a str,
+    pub tessera_version: &'a str,
     pub ids: Option<&'a PluginIds>,
     pub tab_count: usize,
     pub counts: PaneCounts,
@@ -246,7 +246,7 @@ pub fn overview(
 ) -> (usize, Option<usize>) {
     let server_pid = o
         .ids
-        .map(|ids| format!(" · server pid {}", ids.zellij_pid))
+        .map(|ids| format!(" · server pid {}", ids.tessera_pid))
         .unwrap_or_default();
     let plugin = o
         .ids
@@ -254,7 +254,7 @@ pub fn overview(
         .unwrap_or_else(|| "this plugin".to_string());
     let c = &o.counts;
     let mut top = vec![
-        Text::from(format!("Tessera {}{server_pid}", o.zellij_version))
+        Text::from(format!("Tessera {}{server_pid}", o.tessera_version))
             .color_substring(2, "Tessera"),
         Text::from(format!(
             "{} tabs · {} terminals · {} plugins · {} floating · {} exited{}",

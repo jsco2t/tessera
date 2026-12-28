@@ -8,7 +8,7 @@ edition.workspace = true
 
 [dependencies]
 fuzzy-matcher = { workspace = true }
-zellij-tile = { path = "../../zellij-tile" }
+tessera-tile = { path = "../../tessera-tile" }
 
 [lib]
 path = "src/main.rs"

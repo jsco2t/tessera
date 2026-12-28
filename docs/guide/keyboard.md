@@ -19,7 +19,9 @@ you enter this mode.
 Press **Ctrl+Shift+Space** to show or hide the shortcut list. The list shows
 the keys for the current mode and your current keymap. Use **Alt+PageDown** or
 **Alt+PageUp** to move between pages when those keys are free. You can also
-use the page controls in the list. Click a shortcut to run it.
+use the page controls in the list. Click an actionable shortcut to run it.
+The **Sidebar shortcuts** section shows how the current keys act while the
+sidebar has focus. Press the listed activation key to open the selected item.
 
 Help does not take focus from your pane. If the shortcut does not arrive, see
 [Troubleshooting](troubleshooting.md) and [contextual help settings](../contextual-keybinding-help.md).
@@ -114,6 +116,18 @@ If the prompt or output action has no effect, check whether your shell emits
 prompt markers in that pane. For a shell over SSH, check the shell on the
 remote machine. See [the clipboard and shell settings](configuration.md#configure-the-shell-and-editor).
 
+### Copy a text selection
+
+Drag over text in a terminal pane to select it. When Tessera handles the
+selection and `copy_on_select` is enabled, releasing the mouse copies the
+text. To copy a Tessera selection from the keyboard, press **Ctrl+Space**,
+then **Shift+c**.
+
+After automatic mouse copying, **Clipboard write sent** means Tessera sent an
+OSC 52 clipboard request to the host terminal. If you use a configured copy
+command, **Copied to clipboard** appears if the command succeeds within two
+seconds.
+
 ## Session and utility commands
 
 First press **Ctrl+Space**. Then use a key from the table.
@@ -122,6 +136,7 @@ First press **Ctrl+Space**. Then use a key from the table.
 | --- | --- |
 | **o** | Open the session navigator. |
 | **i** | Toggle the session manager. When the Status tab is visible, clear any search and press **Tab** to switch tabs. |
+| **Ctrl+g** | Open Git worktrees. From Session Manager’s **Sessions** tab, press **Ctrl+g** directly. Press **F1** in the worktree view for its shortcuts. |
 | **Alt+a** | Go to the next pane that needs attention. |
 | **Shift+v** | Toggle the activity watch for the focused pane. |
 | **Shift+r** | Enter a new session name. |
@@ -140,6 +155,22 @@ focus the pane that contains the inner session. Press **Ctrl+Space**, then
 **Alt+[**, to enter the inner session. From that session, press **Ctrl+Space**,
 then **Alt+]**, to return to the outer session. Press **Ctrl+Space**, then
 **Alt+f**, from the inner session to toggle fullscreen for its outer pane.
+
+### Remote sessions in the Session Manager
+
+Press **Ctrl+Space**, then **o**, to open the full Session Manager. Press
+**F1** to see its keys. From **Sessions** or **Status**, press **Ctrl+e** to
+open **Remote machines**. Press **Right** to focus the host list. Use **Up**
+and **Down** to select a host and **Enter** to open it. Press **Esc**,
+**Ctrl+c**, or **Ctrl+e** to close the host list.
+
+Enter the exact session name and press **Enter** to focus **Attach**. Use
+**Tab** and **Shift+Tab** to move between actions, then press **Enter** to
+activate one. In the form, **Esc** or **Ctrl+c** clears a focused text field
+with contents or goes back to the host list. In **Sessions**, select or type
+the full listed remote session name and press **Enter** to attach in a new
+SSH tab. In **Status**, **Enter** on a remote pane also opens an SSH tab.
+See [the SSH workflow](command-line.md#use-a-workspace-on-another-machine).
 
 For the full stock keymap, run `tessera setup --dump-keybinds default`.
 To replace a stock chord, see [Set a shortcut or theme](configuration.md#set-a-shortcut-or-theme).

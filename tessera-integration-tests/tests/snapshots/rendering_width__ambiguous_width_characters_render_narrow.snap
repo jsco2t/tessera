@@ -1,0 +1,7 @@
+---
+source: tessera-integration-tests/tests/rendering_width.rs
+expression: rendered
+---
+ Tessera  NORMAL (test)  Tab #1  + 
+$ |±°→αβ§¶※×÷⌘⚠|──|
+FIXTURE-END█

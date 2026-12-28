@@ -4,9 +4,9 @@ mod tooltip;
 
 use crate::keybinds::KeybindStore;
 use std::collections::{BTreeMap, BTreeSet};
+use tessera_tile::graphemes::{clusters, display_width};
+use tessera_tile::prelude::*;
 use tooltip::TooltipRenderer;
-use zellij_tile::graphemes::{clusters, display_width};
-use zellij_tile::prelude::*;
 
 #[derive(Default)]
 pub struct ModeHints {
@@ -362,7 +362,7 @@ mod tests {
         hints.render(height, 20, 10, 1, &mut KeybindStore::default());
         let raw = crate::output::take_captured();
         let grid =
-            zellij_server::styled_snapshot::plugin_grid(&raw, height, 20, Style::default(), false);
+            tessera_server::styled_snapshot::plugin_grid(&raw, height, 20, Style::default(), false);
         let rendered = format!("{grid:?}");
         assert!(
             rendered.contains('末') && rendered.contains('尾'),
@@ -377,7 +377,7 @@ mod tests {
         hints.render(22, 20, 10, 1, &mut KeybindStore::default());
         let raw = crate::output::take_captured();
         let grid =
-            zellij_server::styled_snapshot::plugin_grid(&raw, 22, 20, Style::default(), false);
+            tessera_server::styled_snapshot::plugin_grid(&raw, 22, 20, Style::default(), false);
         let rendered = format!("{grid:?}");
         assert!(
             rendered.contains("Rename"),

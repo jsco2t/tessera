@@ -8,8 +8,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-zellij-tile = { path = "../../zellij-tile" }
-zellij-utils = { workspace = true }
+tessera-tile = { path = "../../tessera-tile" }
+tessera-utils = { workspace = true }
 
 [lib]
 path = "src/main.rs"

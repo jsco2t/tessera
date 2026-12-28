@@ -1,0 +1,10 @@
+---
+source: tessera-utils/src/session_serialization.rs
+assertion_line: 1515
+expression: kdl.0
+---
+layout {
+    tab name="tab" cwd="/path/to/m\"y/global cwd" {
+        pane
+    }
+}

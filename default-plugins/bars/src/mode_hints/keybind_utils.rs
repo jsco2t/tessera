@@ -1,7 +1,7 @@
 use super::action_types::ActionType;
 use std::collections::HashSet;
-use zellij_tile::prelude::actions::Action;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::actions::Action;
+use tessera_tile::prelude::*;
 
 pub(super) struct TooltipEntry {
     pub keys: String,
@@ -600,14 +600,14 @@ impl KeybindProcessor {
                     |action: &Action| action.launches_plugin("session-manager"),
                     |action: &Action| action.launches_plugin("plugin-manager"),
                     |action: &Action| action.launches_plugin("configuration"),
-                    |action: &Action| action.launches_plugin("zellij:about"),
+                    |action: &Action| action.launches_plugin("tessera:about"),
                 ];
                 Self::find_predetermined_actions(mode_info, mode, ordered_predicates)
             },
             InputMode::Tmux => {
                 use crate::contextual_help::model::{discover, key_label};
                 const MAX_COMMAND_HINTS: usize = 8;
-                discover(&mode_info.get_keybinds_for_mode(mode))
+                discover(&mode_info.get_keybinds_for_mode(mode), false)
                     .into_iter()
                     .take(MAX_COMMAND_HINTS)
                     .map(|entry| TooltipEntry {

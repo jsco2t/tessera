@@ -1,0 +1,7 @@
+---
+source: tessera-integration-tests/tests/panes.rs
+expression: normalized(&grid_snapshot)
+---
+ Tessera  NORMAL (test)  Tab #1 (FULLSCREEN)  + 
+                                                         Pane #2
+$ █

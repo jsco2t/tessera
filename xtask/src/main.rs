@@ -12,7 +12,7 @@ mod flags;
 mod format;
 mod integration_test;
 mod pipelines;
-#[path = "../../zellij-utils/codegen/protobuf.rs"]
+#[path = "../../tessera-utils/codegen/protobuf.rs"]
 mod protobuf_codegen;
 mod test;
 
@@ -83,19 +83,19 @@ fn workspace_members() -> &'static Vec<WorkspaceMember> {
                 build: true,
             },
             WorkspaceMember {
-                crate_name: "zellij-utils",
+                crate_name: "tessera-utils",
                 build: false,
             },
             WorkspaceMember {
-                crate_name: "zellij-tile",
+                crate_name: "tessera-tile",
                 build: false,
             },
             WorkspaceMember {
-                crate_name: "zellij-client",
+                crate_name: "tessera-client",
                 build: false,
             },
             WorkspaceMember {
-                crate_name: "zellij-server",
+                crate_name: "tessera-server",
                 build: false,
             },
             WorkspaceMember {
@@ -146,7 +146,7 @@ fn project_root() -> PathBuf {
 }
 
 fn asset_dir() -> PathBuf {
-    crate::project_root().join("zellij-utils").join("assets")
+    crate::project_root().join("tessera-utils").join("assets")
 }
 
 pub fn target_dir() -> PathBuf {

@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 #[allow(unused_imports)]
 use std::io::prelude::*;
 #[allow(unused_imports)] // Action is used in non-test code paths (run_action call)
-use zellij_tile::prelude::actions::Action;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::actions::Action;
+use tessera_tile::prelude::*;
 
 // This is a fixture plugin used only for tests in Tessera
 // it is not (and should not!) be included in the mainline executable
@@ -291,7 +291,7 @@ impl State {
             .into_iter()
             .map(|row| row.into_iter().collect())
             .collect();
-        zellij_tile::component_print!("{}", lines.join("\n"));
+        tessera_tile::component_print!("{}", lines.join("\n"));
     }
 }
 
@@ -301,7 +301,7 @@ struct TestWorker {
     number_of_messages_received: usize,
 }
 
-impl ZellijWorker for TestWorker {
+impl TesseraWorker for TestWorker {
     fn on_message(&mut self, message: String, payload: String) {
         if message == "ping" {
             self.number_of_messages_received += 1;
@@ -321,7 +321,7 @@ register_plugin!(State, workers = [TEST_WORKER]);
 
 register_worker!(TestWorker, test_worker, TEST_WORKER);
 
-impl ZellijPlugin for State {
+impl TesseraPlugin for State {
     fn load(&mut self, configuration: BTreeMap<String, String>) {
         let attention_fixture = configuration
             .get("attention_fixture")
@@ -518,7 +518,7 @@ impl ZellijPlugin for State {
                 BareKey::Char('5') if key.has_no_modifiers() => toggle_active_tab_sync(),
                 BareKey::Char('6') if key.has_no_modifiers() => close_focused_tab(),
                 BareKey::Char('7') if key.has_no_modifiers() => undo_rename_tab(),
-                BareKey::Char('8') if key.has_no_modifiers() => quit_zellij(),
+                BareKey::Char('8') if key.has_no_modifiers() => quit_tessera(),
                 BareKey::Char('9') if key.has_no_modifiers() => new_pane(),
                 BareKey::Char('0') if key.has_no_modifiers() => toggle_floating_panes(None),
                 BareKey::Char('a') if key.has_only_modifiers(&[KeyModifier::Ctrl]) => {
@@ -540,7 +540,7 @@ impl ZellijPlugin for State {
                     go_to_tab(tab_index)
                 },
                 BareKey::Char('f') if key.has_only_modifiers(&[KeyModifier::Ctrl]) => {
-                    let plugin_url = "zellij:about";
+                    let plugin_url = "tessera:about";
                     start_or_reload_plugin(plugin_url)
                 },
                 BareKey::Char('g') if key.has_only_modifiers(&[KeyModifier::Ctrl]) => {
@@ -702,7 +702,7 @@ impl ZellijPlugin for State {
                 },
                 BareKey::Char('8') if key.has_only_modifiers(&[KeyModifier::Ctrl]) => {
                     let mut file = std::fs::File::create(
-                        zellij_tile::native::paths().cwd.join("hi-from-plugin.txt"),
+                        tessera_tile::native::paths().cwd.join("hi-from-plugin.txt"),
                     )
                     .unwrap();
                     file.write_all(b"Hi there!").unwrap();
@@ -822,7 +822,7 @@ impl ZellijPlugin for State {
                     let load_in_background = true;
                     let skip_plugin_cache = true;
                     load_new_plugin(
-                        "zellij:OWN_URL",
+                        "tessera:OWN_URL",
                         config,
                         load_in_background,
                         skip_plugin_cache,
@@ -1008,7 +1008,7 @@ impl ZellijPlugin for State {
                 BareKey::Char('w') if key.has_only_modifiers(&[KeyModifier::Super]) => {
                     // There's no such program, and the host swallows the
                     // failure: the diagnostics tests expect it logged.
-                    exec_cmd(&["zellij-fixture-no-such-program"]);
+                    exec_cmd(&["tessera-fixture-no-such-program"]);
                 },
                 BareKey::Char('t') if key.has_only_modifiers(&[KeyModifier::Super]) => {
                     let session = self.target_session();
@@ -1075,7 +1075,7 @@ impl ZellijPlugin for State {
                     // Test get_focused_pane_info()
                     match get_focused_pane_info() {
                         Ok((tab_index, pane_id)) => {
-                            zellij_tile::component_println!(
+                            tessera_tile::component_println!(
                                 "Focused pane: tab={}, pane={:?}",
                                 tab_index,
                                 pane_id
@@ -1496,15 +1496,15 @@ impl ZellijPlugin for State {
         if self.live_view_fixture() {
             self.render_live_view_fixture(rows, cols);
         } else if let Some(prompt_result) = self.prompt_result.as_ref() {
-            zellij_tile::component_println!("{}", prompt_result);
+            tessera_tile::component_println!("{}", prompt_result);
         } else if let Some(payload) = self.received_payload.as_ref() {
-            zellij_tile::component_println!("Payload from worker: {:?}", payload);
+            tessera_tile::component_println!("Payload from worker: {:?}", payload);
         } else if let Some(payload) = self.message_to_plugin_payload.take() {
-            zellij_tile::component_println!("Payload from self: {:?}", payload);
+            tessera_tile::component_println!("Payload from self: {:?}", payload);
         } else if let Some(explicit_string_to_render) = self.explicit_string_to_render.take() {
-            zellij_tile::component_println!("{}", explicit_string_to_render.trim());
+            tessera_tile::component_println!("{}", explicit_string_to_render.trim());
         } else {
-            zellij_tile::component_println!(
+            tessera_tile::component_println!(
                 "Rows: {:?}, Cols: {:?}, Received events: {:?}",
                 rows,
                 cols,

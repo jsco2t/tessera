@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::page::{
     action_argument_range, action_display_text, actions_summary, changed_by, confirm_removals,

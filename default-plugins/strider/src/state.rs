@@ -6,7 +6,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Default)]
 pub struct State {
@@ -51,7 +51,7 @@ impl State {
         if self.search_term.is_empty() {
             self.descend_to_previous_path();
         } else {
-            zellij_tile::graphemes::pop_cluster(&mut self.search_term);
+            tessera_tile::graphemes::pop_cluster(&mut self.search_term);
             if self.search_term.is_empty() {
                 self.is_searching = false;
             }
@@ -322,7 +322,7 @@ impl State {
                 let is_selected = Some(i) == selected_index_in_range;
                 let display_name =
                     Platform::virtual_root_display_name(&entry.get_full_pathbuf(), self.platform);
-                let display_name_width = zellij_tile::graphemes::display_width(&display_name);
+                let display_name_width = tessera_tile::graphemes::display_width(&display_name);
                 let text = if display_name_width < cols {
                     let padding = " ".repeat(cols.saturating_sub(display_name_width));
                     format!("{}{}", display_name, padding)

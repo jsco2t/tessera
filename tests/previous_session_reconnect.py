@@ -26,7 +26,7 @@ from tessera_smoke import TerminalClient, wait_for
 class Scenario:
     def __init__(self, binary, root, setting="true"):
         self.binary, self.root = binary, root
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("ZELLIJ")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("TESSERA")}
         for key, relative in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
                               ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"),
                               ("XDG_RUNTIME_DIR", "runtime"), ("TMPDIR", "tmp")]:
@@ -116,7 +116,7 @@ keybinds clear-defaults=true {
         identity = self.root / (session + ".id")
         identity.unlink(missing_ok=True)
         self.action(session, "write-chars", "--pane-id", "terminal_0",
-                    f'printf "%s" "$ZELLIJ_SESSION_ID" > "{identity}"\n')
+                    f'printf "%s" "$TESSERA_SESSION_ID" > "{identity}"\n')
         wait_for("immutable identity for " + session, lambda: identity.exists() and identity.read_text())
         return self.root / "runtime/tessera/contract_version_2" / identity.read_text()
 

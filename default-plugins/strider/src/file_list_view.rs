@@ -5,7 +5,7 @@ use crate::state::refresh_directory;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Debug, Clone)]
 pub struct FileListView {
@@ -135,8 +135,8 @@ impl FileListView {
                     file_or_folder_name.push(self.platform.separator());
                 }
                 let file_or_folder_name_width =
-                    zellij_tile::graphemes::display_width(&file_or_folder_name);
-                let size_width = zellij_tile::graphemes::display_width(&size);
+                    tessera_tile::graphemes::display_width(&file_or_folder_name);
+                let size_width = tessera_tile::graphemes::display_width(&size);
                 let text = if file_or_folder_name_width + size_width < cols {
                     let padding = " ".repeat(
                         cols.saturating_sub(file_or_folder_name_width)

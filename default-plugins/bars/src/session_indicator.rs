@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use zellij_tile::graphemes::display_width;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes::display_width;
+use tessera_tile::prelude::*;
 
 pub const PANEL_SIZE_PIPE: &str = "session_panel_size";
 const DROPDOWN_CHROME_WIDTH: usize = 6;
@@ -404,7 +404,7 @@ impl SessionIndicator {
     pub fn clicked(&self, _line: usize, _column: usize) {
         if let Some(ClickAction::Toggle) = self.click_action() {
             run_action(
-                zellij_tile::prelude::actions::Action::ToggleSessionCard,
+                tessera_tile::prelude::actions::Action::ToggleSessionCard,
                 BTreeMap::new(),
             );
         }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
-use zellij_tile::prelude::actions::Action;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::actions::Action;
+use tessera_tile::prelude::*;
 
 #[derive(Debug, Default)]
 pub struct App {
@@ -25,7 +25,7 @@ pub struct App {
 
 register_plugin!(App);
 
-impl ZellijPlugin for App {
+impl TesseraPlugin for App {
     fn load(&mut self, _configuration: BTreeMap<String, String>) {
         subscribe(&[
             EventType::Key,
@@ -320,7 +320,7 @@ impl App {
             BareKey::Char('c') => self.close_grouped_panes(),
             BareKey::Tab => self.next_coordinates(),
             BareKey::Esc => {
-                self.ungroup_panes_in_zellij();
+                self.ungroup_panes_in_tessera();
                 self.close_self();
             },
             _ => return false,
@@ -391,28 +391,28 @@ impl App {
         self.execute_action_and_close(|pane_ids| {
             break_panes_to_new_tab(pane_ids, None, true);
         });
-        self.ungroup_panes_in_zellij();
+        self.ungroup_panes_in_tessera();
     }
 
     pub fn stack_grouped_panes(&mut self) {
         self.execute_action_and_close(|pane_ids| {
             stack_panes(pane_ids.to_vec());
         });
-        self.ungroup_panes_in_zellij();
+        self.ungroup_panes_in_tessera();
     }
 
     pub fn float_grouped_panes(&mut self) {
         self.execute_action_and_close(|pane_ids| {
             float_multiple_panes(pane_ids.to_vec());
         });
-        self.ungroup_panes_in_zellij();
+        self.ungroup_panes_in_tessera();
     }
 
     pub fn embed_grouped_panes(&mut self) {
         self.execute_action_and_close(|pane_ids| {
             embed_multiple_panes(pane_ids.to_vec());
         });
-        self.ungroup_panes_in_zellij();
+        self.ungroup_panes_in_tessera();
     }
 
     pub fn break_grouped_panes_right(&mut self) {
@@ -453,7 +453,7 @@ impl App {
         });
     }
 
-    pub fn ungroup_panes_in_zellij(&mut self) {
+    pub fn ungroup_panes_in_tessera(&mut self) {
         let all_grouped_panes: Vec<PaneId> = self
             .all_client_grouped_panes
             .values()
@@ -558,17 +558,17 @@ fn group_controls_length(mode_info: &ModeInfo) -> usize {
                 .collect::<Vec<_>>()
                 .join(" ")
         );
-        length += zellij_tile::graphemes::display_width(&modifiers_text);
+        length += tessera_tile::graphemes::display_width(&modifiers_text);
     }
 
     if pane_group_bound {
         let toggle_text = format!("<{}> Toggle", pane_group_key);
-        length += zellij_tile::graphemes::display_width(&toggle_text) + 4;
+        length += tessera_tile::graphemes::display_width(&toggle_text) + 4;
     }
 
     if group_mark_bound {
         let follow_text = format!("<{}> Follow Focus", group_mark_key);
-        length += zellij_tile::graphemes::display_width(&follow_text) + 4;
+        length += tessera_tile::graphemes::display_width(&follow_text) + 4;
     }
 
     length
@@ -616,7 +616,7 @@ fn render_common_modifiers(
                 .collect::<Vec<_>>()
                 .join(" ")
         );
-        let modifiers_text_len = zellij_tile::graphemes::display_width(&modifiers_text);
+        let modifiers_text_len = tessera_tile::graphemes::display_width(&modifiers_text);
 
         print_text_with_coordinates(
             Text::from(modifiers_text).color_all(0),

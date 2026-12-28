@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
+use tessera_tile::prelude::*;
 use unicode_width::UnicodeWidthStr;
-use zellij_tile::prelude::*;
 
 use crate::panel::truncate_plain;
 
@@ -1311,21 +1311,16 @@ impl Inbox {
         }
     }
 
-    pub fn go_to_selected(&self) -> bool {
-        match self.selected_target() {
-            Some(item) => {
-                match item.host_url() {
-                    Some(url) => remote_connections(remote::RemoteCommand::Switch {
-                        url: url.to_owned(),
-                        session: item.session.clone(),
-                        pane_id: Some(item.item.pane_id),
-                    }),
-                    None => focus_session_pane(&item.session, item.item.pane_id),
-                }
-                true
-            },
-            None => false,
+    pub fn go_to_selected(&self) -> Result<bool, String> {
+        let Some(item) = self.selected_target() else {
+            return Ok(false);
+        };
+        if let Some(url) = item.host_url() {
+            crate::remote::open_remote_session(url, &item.session, false, Some(item.item.pane_id))?;
+        } else {
+            focus_session_pane(&item.session, item.item.pane_id);
         }
+        Ok(true)
     }
 
     pub fn mark_selected_seen(&self) {
@@ -2452,25 +2447,26 @@ impl Inbox {
     }
 
     fn primary_hints(&self, live: bool) -> Vec<(crate::help::Hint, ItemAction)> {
-        if self.selected_item().is_none() {
+        let Some(item) = self.selected_target() else {
             return vec![];
-        }
+        };
         let dismiss = if self.selected_is_recalled() {
             "forget"
         } else {
             "dismiss"
         };
-        if !live {
-            return vec![
-                (crate::help::hint("<ENTER>", "go there"), ItemAction::Go),
-                (crate::help::hint("<c>", dismiss), ItemAction::Dismiss),
-            ];
+        let go = match (item.is_remote(), live) {
+            (true, true) => "SSH tab",
+            (true, false) => crate::remote::ATTACH_HINT,
+            (false, true) => "go",
+            (false, false) => "go there",
+        };
+        let mut hints = vec![(crate::help::hint("<ENTER>", go), ItemAction::Go)];
+        if live {
+            hints.push((crate::help::hint(TYPE_KEY, "type"), ItemAction::Type));
         }
-        vec![
-            (crate::help::hint("<ENTER>", "go"), ItemAction::Go),
-            (crate::help::hint(TYPE_KEY, "type"), ItemAction::Type),
-            (crate::help::hint("<c>", dismiss), ItemAction::Dismiss),
-        ]
+        hints.push((crate::help::hint("<c>", dismiss), ItemAction::Dismiss));
+        hints
     }
 
     fn help_block(&self, width: usize, live: bool) -> Vec<crate::help::BlockLine> {

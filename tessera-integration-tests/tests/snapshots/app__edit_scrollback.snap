@@ -1,0 +1,28 @@
+---
+source: tessera-integration-tests/tests/app.rs
+expression: normalized(&grid_snapshot)
+---
+┌────────────────────┐$ SCROLLBACK_MARKER_ONE
+│ NORMAL            ‹│SCROLLBACK_MARKER_TWO
+├────────────────────┤█
+│ Status:          › │
+│  0 working         │
+│  1 running         │
+│                    │
+├─ Sessions (1) ─────┤
+│* test-0            │
+│  * EDITING SCROLLBA│
+│    *  EDITING SCROL│
+│       Pane #1      │
+│                    │
+│                    │
+│                    │
+│                    │
+│                    │
+│                    │
+│                    │
+│                    │
+│                    │
+│                    │
+│                    │
+└────────────────────┘

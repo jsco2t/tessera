@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use zellij_tile::prelude::*;
-use zellij_utils::input::config_blocks::{
+use tessera_tile::prelude::*;
+use tessera_utils::input::config_blocks::{
     env_kdl, load_plugins_kdl, menu_section_kdl, plugin_aliases_kdl,
 };
 
@@ -20,14 +20,14 @@ fn pairs_field(label: &'static str) -> FieldSpec {
 pub fn check_plugin_location(text: &str, allow_alias: bool) -> Result<String, String> {
     let text = text.trim();
     let error = if allow_alias {
-        "Use zellij:name or a configured alias name"
+        "Use tessera:name or a configured alias name"
     } else {
-        "Use zellij:name"
+        "Use tessera:name"
     };
     if text.is_empty() || text.chars().any(|c| c.is_control()) {
         return Err(error.to_owned());
     }
-    if let Some(name) = text.strip_prefix("zellij:") {
+    if let Some(name) = text.strip_prefix("tessera:") {
         if name.is_empty() || name.contains(char::is_whitespace) {
             return Err(error.to_owned());
         }
@@ -164,7 +164,7 @@ impl EntryKind for AliasKind {
     fn fields(&self) -> Vec<FieldSpec> {
         vec![
             text_field("Name", "my-plugin"),
-            text_field("Location", "zellij:name"),
+            text_field("Location", "tessera:name"),
             text_field("Folder", "optional"),
             pairs_field("Config"),
         ]
@@ -236,7 +236,7 @@ impl EntryKind for LoadPluginKind {
     }
     fn fields(&self) -> Vec<FieldSpec> {
         vec![
-            text_field("Plugin", "alias, zellij:name"),
+            text_field("Plugin", "alias, tessera:name"),
             text_field("Folder", "optional"),
             pairs_field("Config"),
         ]
@@ -674,8 +674,8 @@ mod tests {
     #[test]
     fn plugin_locations_are_checked() {
         assert_eq!(
-            check_plugin_location("zellij:tab-bar", false),
-            Ok("zellij:tab-bar".to_owned())
+            check_plugin_location("tessera:tab-bar", false),
+            Ok("tessera:tab-bar".to_owned())
         );
         assert!(check_plugin_location("file:/tmp/component", false).is_err());
         assert!(check_plugin_location("https://example.com/component", false).is_err());
@@ -685,7 +685,7 @@ mod tests {
             check_plugin_location("my-alias", true),
             Ok("my-alias".to_owned())
         );
-        assert!(check_plugin_location("zellij:", false).is_err());
+        assert!(check_plugin_location("tessera:", false).is_err());
     }
 
     #[test]
@@ -713,16 +713,16 @@ mod tests {
         let entry = AliasKind
             .entry_from_values(&[
                 FieldValue::Text("mine".to_owned()),
-                FieldValue::Text("zellij:about".to_owned()),
+                FieldValue::Text("tessera:about".to_owned()),
                 FieldValue::Text(String::new()),
                 FieldValue::Pairs(vec![("size".to_owned(), "3".to_owned())]),
             ])
             .unwrap();
         let kdl = AliasKind.block_kdl(&[entry]).unwrap();
-        let mut config = zellij_utils::input::config::Config::default();
-        zellij_utils::input::config_blocks::replace_config_blocks(&mut config, &kdl).unwrap();
+        let mut config = tessera_utils::input::config::Config::default();
+        tessera_utils::input::config_blocks::replace_config_blocks(&mut config, &kdl).unwrap();
         let alias = &config.plugins.aliases["mine"];
-        assert_eq!(alias.location.display(), "zellij:about");
+        assert_eq!(alias.location.display(), "tessera:about");
         assert_eq!(alias.configuration.inner()["size"], "3");
     }
 
@@ -731,7 +731,7 @@ mod tests {
         let entry = AliasKind
             .entry_from_values(&[
                 FieldValue::Text("mine".to_owned()),
-                FieldValue::Text("zellij:about".to_owned()),
+                FieldValue::Text("tessera:about".to_owned()),
                 FieldValue::Text(String::new()),
                 FieldValue::Pairs(vec![
                     (" spacer ".to_owned(), " ".to_owned()),
@@ -748,8 +748,8 @@ mod tests {
             ]
         );
         let kdl = AliasKind.block_kdl(&[entry]).unwrap();
-        let mut config = zellij_utils::input::config::Config::default();
-        zellij_utils::input::config_blocks::replace_config_blocks(&mut config, &kdl).unwrap();
+        let mut config = tessera_utils::input::config::Config::default();
+        tessera_utils::input::config_blocks::replace_config_blocks(&mut config, &kdl).unwrap();
         let configuration = config.plugins.aliases["mine"].configuration.inner();
         assert_eq!(configuration["spacer"], " ");
         assert_eq!(configuration["label"], "tab ");
@@ -775,8 +775,8 @@ mod tests {
         let item = kind.entry_from_values(&values).unwrap();
         assert_eq!(item.label.as_deref(), Some("Hello"));
         let kdl = kind.block_kdl(&[item, separator]).unwrap();
-        let mut config = zellij_utils::input::config::Config::default();
-        zellij_utils::input::config_blocks::replace_config_blocks(&mut config, &kdl).unwrap();
+        let mut config = tessera_utils::input::config::Config::default();
+        tessera_utils::input::config_blocks::replace_config_blocks(&mut config, &kdl).unwrap();
         assert_eq!(config.context_menu.pane.len(), 2);
         assert_eq!(config.context_menu.pane[0].label(), Some("Hello"));
         assert_eq!(config.context_menu.pane[1], ContextMenuEntry::Separator);

@@ -1,6 +1,6 @@
 use std::ops::Range;
+use tessera_tile::prelude::*;
 use unicode_width::UnicodeWidthStr;
-use zellij_tile::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TabMarker {

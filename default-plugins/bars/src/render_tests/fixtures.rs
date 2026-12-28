@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
-use zellij_tile::prelude::*;
-use zellij_utils::input::config::Config;
+use tessera_tile::prelude::*;
+use tessera_utils::input::config::Config;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {

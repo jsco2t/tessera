@@ -1,6 +1,6 @@
 //! Session overview built from stock plugin events.
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PaneCounts {
@@ -151,7 +151,7 @@ mod tests {
         PaneManifest {
             panes: HashMap::from([
                 (1, vec![exited]),
-                (0, vec![plugin(1, "zellij:tab-bar"), terminal(1), floating]),
+                (0, vec![plugin(1, "tessera:tab-bar"), terminal(1), floating]),
             ]),
         }
     }
@@ -186,14 +186,14 @@ mod tests {
             vec![
                 ("main", "terminal_1", ""),
                 ("main", "terminal_2", "htop"),
-                ("main", "plugin_1", "zellij:tab-bar"),
+                ("main", "plugin_1", "tessera:tab-bar"),
                 ("#2", "terminal_4", "exited (2)"),
             ]
         );
     }
 
     #[test]
-    fn redacted_rows_hold_no_text_from_outside_zellij() {
+    fn redacted_rows_hold_no_text_from_outside_tessera() {
         // A command pane's title is its command line, unless it's named.
         let command = r"C:\Example Company\tools\deploy.exe --token=hunter2 customer-x";
         let mut deploy = terminal(5);

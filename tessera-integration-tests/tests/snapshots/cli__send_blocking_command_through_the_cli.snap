@@ -1,0 +1,6 @@
+---
+source: tessera-integration-tests/tests/cli.rs
+expression: normalized(&grid_snapshot)
+---
+ Tessera  NORMAL (test)  Tab #1  + 
+$ █

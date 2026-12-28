@@ -1,4 +1,4 @@
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Category {

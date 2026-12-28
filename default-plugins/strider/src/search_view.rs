@@ -4,7 +4,7 @@ use crate::shared::format_file_size;
 use crate::shared::{calculate_list_bounds, render_list_tip};
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Default, Debug)]
 pub struct SearchView {
@@ -71,8 +71,8 @@ impl SearchView {
                 }
 
                 let search_result_text_width =
-                    zellij_tile::graphemes::display_width(&search_result_text);
-                let size_width = zellij_tile::graphemes::display_width(&size);
+                    tessera_tile::graphemes::display_width(&search_result_text);
+                let size_width = tessera_tile::graphemes::display_width(&size);
                 let text = if search_result_text_width + size_width < cols {
                     let padding = " ".repeat(
                         cols.saturating_sub(search_result_text_width)

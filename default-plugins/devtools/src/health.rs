@@ -1,7 +1,7 @@
 //! The Overview's health checks: what in the other tabs deserves a look,
 //! from one report with every section they use.
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::memory::{bytes, thousands};
 use crate::plugins::{self, age, error_kind_name, short_name};
@@ -337,7 +337,7 @@ mod tests {
         DiagnosticsReport {
             sections: sections.to_vec(),
             plugins: vec![
-                plugin(1, "zellij:tab-bar", 2 * MIB),
+                plugin(1, "tessera:tab-bar", 2 * MIB),
                 plugin(2, "file:/p/zjstatus", 4 * MIB),
             ],
             plugin_executor_threads: vec![ExecutorThreadDiagnostics {

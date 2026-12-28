@@ -1,22 +1,22 @@
 use dialoguer::Confirm;
 use std::{path::PathBuf, process, time::Duration};
 
-use zellij_client::session_resolution::{self, AttachTarget, Resolved};
-use zellij_client::{
+use tessera_client::session_resolution::{self, AttachTarget, Resolved};
+use tessera_client::{
     os_input_output::get_client_os_input, start_client as start_client_impl, ClientInfo,
 };
 
-use zellij_utils::sessions::{
+use tessera_utils::sessions::{
     assert_dead_session, assert_session, assert_session_ne, delete_session as delete_session_impl,
     generate_unique_session_name, get_active_session, get_resurrectable_sessions, get_sessions,
     kill_session as kill_session_impl, this_panes_session, ActiveSession, PaneSession,
 };
 
 use miette::{Report, Result};
-use zellij_server::{os_input_output::get_server_os_input, start_server as start_server_impl};
-use zellij_utils::{
+use tessera_server::{os_input_output::get_server_os_input, start_server as start_server_impl};
+use tessera_utils::{
     cli::{AttachArgs, CliArgs, Command, Sessions},
-    data::ConnectToSession,
+    data::{ConnectToSession, PaneId},
     envs,
     input::{
         actions::{initial_panes_from_cli, Action},
@@ -26,7 +26,7 @@ use zellij_utils::{
     setup::Setup,
 };
 
-pub(crate) use zellij_utils::sessions::list_sessions;
+pub(crate) use tessera_utils::sessions::list_sessions;
 
 pub(crate) fn kill_all_sessions(yes: bool) {
     match get_sessions() {
@@ -60,7 +60,7 @@ pub(crate) fn kill_all_sessions(yes: bool) {
 
 pub(crate) fn delete_all_sessions(yes: bool, force: bool) {
     use std::collections::BTreeMap;
-    use zellij_server::background_jobs::scan_session_list_default_dirs;
+    use tessera_server::background_jobs::scan_session_list_default_dirs;
 
     let active_sessions: Vec<String> = get_sessions()
         .unwrap_or_default()
@@ -145,7 +145,7 @@ fn get_os_input<OsInputOutput>(
 
 pub(crate) fn start_server(path: PathBuf, debug: bool) {
     // Set instance-wide debug mode
-    zellij_utils::consts::DEBUG_MODE.set(debug).unwrap();
+    tessera_utils::consts::DEBUG_MODE.set(debug).unwrap();
     let os_input = get_os_input(get_server_os_input);
     start_server_impl(Box::new(os_input), path);
 }
@@ -154,7 +154,7 @@ pub(crate) fn set_keybinding_preset(opts: &CliArgs, preset: &str) -> Result<Stri
     let config_file = Config::config_file_path(opts)
         .ok_or_else(|| "There is no config folder to save the keybinding preset in".to_owned())?;
     let keybinds_dir = config_file.parent().map(|dir| dir.join("keybinds"));
-    zellij_utils::input::keybind_presets::find_keybind_preset(
+    tessera_utils::input::keybind_presets::find_keybind_preset(
         preset,
         keybinds_dir.as_deref(),
         config_file.parent(),
@@ -166,7 +166,7 @@ pub(crate) fn set_keybinding_preset(opts: &CliArgs, preset: &str) -> Result<Stri
             &Some(config_file.clone()),
         );
     }
-    zellij_utils::input::config_file_edit::set_keybinding_preset_in(&config_file, preset)?;
+    tessera_utils::input::config_file_edit::set_keybinding_preset_in(&config_file, preset)?;
     Ok(format!(
         "Keybinding preset \"{}\" saved to {}",
         preset,
@@ -187,11 +187,11 @@ fn self_attach_refusal(
         .map(|failure| failure.message)
 }
 
-/// Client entrypoint for all [`zellij_utils::cli::CliAction`]
+/// Client entrypoint for all [`tessera_utils::cli::CliAction`]
 ///
 /// Checks session to send the action to and attaches with client
 pub(crate) fn send_action_to_session(
-    cli_action: zellij_utils::cli::CliAction,
+    cli_action: tessera_utils::cli::CliAction,
     requested_session_name: Option<String>,
     config: Option<Config>,
 ) {
@@ -247,13 +247,13 @@ pub(crate) fn send_action_to_session(
     };
 }
 pub(crate) fn subscribe_to_session(
-    subscribe_cli: zellij_utils::cli::SubscribeCli,
+    subscribe_cli: tessera_utils::cli::SubscribeCli,
     requested_session_name: Option<String>,
     _config: Option<Config>,
 ) {
     let session_name = session_to_subscribe_from_here(requested_session_name);
-    let os_input = get_os_input(zellij_client::os_input_output::get_cli_client_os_input);
-    zellij_client::cli_client::start_subscribe_client(
+    let os_input = get_os_input(tessera_client::os_input_output::get_cli_client_os_input);
+    tessera_client::cli_client::start_subscribe_client(
         Box::new(os_input),
         &session_name,
         subscribe_cli,
@@ -261,12 +261,12 @@ pub(crate) fn subscribe_to_session(
 }
 
 pub(crate) fn stream_session_events(
-    events_cli: zellij_utils::cli::EventsCli,
+    events_cli: tessera_utils::cli::EventsCli,
     requested_session_name: Option<String>,
 ) {
     let session_name = session_to_subscribe_from_here(requested_session_name);
-    let os_input = get_os_input(zellij_client::os_input_output::get_cli_client_os_input);
-    zellij_client::cli_client::start_events_client(Box::new(os_input), &session_name, events_cli);
+    let os_input = get_os_input(tessera_client::os_input_output::get_cli_client_os_input);
+    tessera_client::cli_client::start_events_client(Box::new(os_input), &session_name, events_cli);
 }
 
 fn session_to_subscribe_from_here(requested_session_name: Option<String>) -> String {
@@ -339,18 +339,18 @@ fn session_to_subscribe_to(requested_session_name: Option<String>) -> String {
 }
 
 pub(crate) fn prompt_in_session(
-    prompt_cli: zellij_utils::cli::PromptCli,
+    prompt_cli: tessera_utils::cli::PromptCli,
     requested_session_name: Option<String>,
     config: Option<Config>,
 ) -> ! {
     let session_name = match requested_session_name
-        .or_else(|| session_of_this_pane(zellij_utils::prompt::EXIT_ERROR))
+        .or_else(|| session_of_this_pane(tessera_utils::prompt::EXIT_ERROR))
         .or_else(|| envs::get_session_name().ok())
     {
         Some(session_name) => session_name,
         None => {
             eprintln!("tessera prompt must be run inside a Tessera session");
-            process::exit(zellij_utils::prompt::EXIT_ERROR);
+            process::exit(tessera_utils::prompt::EXIT_ERROR);
         },
     };
     let existing_sessions: Vec<String> = get_sessions()
@@ -360,21 +360,21 @@ pub(crate) fn prompt_in_session(
         .collect();
     if !existing_sessions.contains(&session_name) {
         eprintln!("Session '{}' not found", session_name);
-        process::exit(zellij_utils::prompt::EXIT_ERROR);
+        process::exit(tessera_utils::prompt::EXIT_ERROR);
     }
     let plugin_url = match &config {
         Some(config)
             if config
                 .plugins
                 .aliases
-                .contains_key(zellij_utils::prompt::PROMPT_PLUGIN_ALIAS) =>
+                .contains_key(tessera_utils::prompt::PROMPT_PLUGIN_ALIAS) =>
         {
-            zellij_utils::prompt::PROMPT_PLUGIN_ALIAS.to_owned()
+            tessera_utils::prompt::PROMPT_PLUGIN_ALIAS.to_owned()
         },
-        _ => zellij_utils::prompt::PROMPT_PLUGIN_URL.to_owned(),
+        _ => tessera_utils::prompt::PROMPT_PLUGIN_URL.to_owned(),
     };
-    let os_input = get_os_input(zellij_client::os_input_output::get_cli_client_os_input);
-    let exit_status = zellij_client::cli_client::start_prompt_client(
+    let os_input = get_os_input(tessera_client::os_input_output::get_cli_client_os_input);
+    let exit_status = tessera_client::cli_client::start_prompt_client(
         Box::new(os_input),
         &session_name,
         prompt_cli,
@@ -384,15 +384,15 @@ pub(crate) fn prompt_in_session(
 }
 
 fn attach_with_cli_client(
-    cli_action: zellij_utils::cli::CliAction,
+    cli_action: tessera_utils::cli::CliAction,
     session_name: &str,
     config: Option<Config>,
 ) {
-    let os_input = get_os_input(zellij_client::os_input_output::get_cli_client_os_input);
+    let os_input = get_os_input(tessera_client::os_input_output::get_cli_client_os_input);
     let get_current_dir = || std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     match Action::actions_from_cli(cli_action, Box::new(get_current_dir), config) {
         Ok(actions) => {
-            let exit_status = zellij_client::cli_client::start_cli_client(
+            let exit_status = tessera_client::cli_client::start_cli_client(
                 Box::new(os_input),
                 session_name,
                 actions,
@@ -408,6 +408,22 @@ fn attach_with_cli_client(
 }
 
 pub(crate) fn start_client(opts: CliArgs) {
+    run_client(opts, None);
+}
+
+pub(crate) fn start_ssh_client(
+    mut opts: CliArgs,
+    session: String,
+    id: String,
+    pane: Option<PaneId>,
+) {
+    opts.command = None;
+    opts.ssh_session_id = Some(id);
+    opts.ssh_client = true;
+    run_client(opts, Some((session, pane)));
+}
+
+fn run_client(opts: CliArgs, mut ssh_attach: Option<(String, Option<PaneId>)>) {
     use std::io::IsTerminal;
     let terminal_optional = matches!(
         opts.command,
@@ -444,7 +460,7 @@ pub(crate) fn start_client(opts: CliArgs) {
 
     let mut reconnect_to_session: Option<ConnectToSession> = None;
     let os_input = get_os_input(get_client_os_input);
-    let mut previous_sessions = zellij_client::previous_session::ReconnectHistory::default();
+    let mut previous_sessions = tessera_client::previous_session::ReconnectHistory::default();
     loop {
         let os_input = os_input.clone();
         let mut config = config.clone();
@@ -455,42 +471,38 @@ pub(crate) fn start_client(opts: CliArgs) {
         let mut layout_info = client_layout_info.clone();
         let mut new_session_cwd = None;
 
-        opts.managed_worktree_id = reconnect_to_session
-            .as_ref()
-            .and_then(|target| target.managed_worktree_id.clone());
-        if reconnect_to_session.as_ref().is_some_and(|target| {
-            target.managed_worktree_id.is_some() && target.remote_url.is_some()
-        }) {
-            zellij_client::exit_after_managed_startup_error(
-                &os_input,
-                &config_options,
-                true,
-                "Managed worktree intent must target a local session".to_owned(),
-            );
-        }
-        if let Some(remote_target) = reconnect_to_session
-            .as_ref()
-            .filter(|target| target.remote_url.is_some())
-            .cloned()
-        {
-            {
-                reconnect_to_session = match zellij_client::start_remote_client_switch(
-                    Box::new(os_input.clone()),
-                    &remote_target,
-                    config_options.client_async_worker_tasks,
-                ) {
-                    Ok(next) => next,
-                    Err(e) => {
-                        log::error!("{}", e);
-                        None
+        if let Some((session, pane)) = ssh_attach.take() {
+            let pane_id_to_focus = pane.map(|pane| match pane {
+                PaneId::Terminal(id) => (id, false),
+                PaneId::Plugin(id) => (id, true),
+            });
+            let client = ClientInfo::Attach(session, config_options.clone());
+            reconnect_to_session = tessera_client::start_client_with_history(
+                Box::new(os_input),
+                opts,
+                config,
+                config_options,
+                client,
+                tessera_client::ClientStartup {
+                    focus: tessera_client::SessionFocus {
+                        tab_position_to_focus: None,
+                        pane_id_to_focus,
+                        switch_context: None,
                     },
-                };
-            }
+                    is_a_reconnect: false,
+                    start_detached_and_exit: false,
+                },
+                &mut previous_sessions,
+            );
             if reconnect_to_session.is_none() {
                 break;
             }
             continue;
         }
+        opts.ssh_session_id = None;
+        opts.managed_worktree_id = reconnect_to_session
+            .as_ref()
+            .and_then(|target| target.managed_worktree_id.clone());
         if let Some(reconnect_to_session) = &reconnect_to_session {
             // this is integration code to make session reconnects work with this existing,
             // untested and pretty involved function
@@ -540,14 +552,14 @@ pub(crate) fn start_client(opts: CliArgs) {
                 target.cwd.clone(),
                 None,
             );
-            reconnect_to_session = zellij_client::start_client_with_history(
+            reconnect_to_session = tessera_client::start_client_with_history(
                 Box::new(os_input),
                 opts,
                 config,
                 config_options,
                 client,
-                zellij_client::ClientStartup {
-                    focus: zellij_client::SessionFocus {
+                tessera_client::ClientStartup {
+                    focus: tessera_client::SessionFocus {
                         tab_position_to_focus: target.tab_position,
                         pane_id_to_focus: target.pane_id,
                         switch_context: switch_context.clone(),
@@ -572,113 +584,89 @@ pub(crate) fn start_client(opts: CliArgs) {
             create_background,
         })) = opts.command.clone()
         {
-            if let Some(remote_session_url) = args.remote_url() {
-                if args.options.is_some()
-                    || args.create
-                    || create_background
-                    || args.force_run_commands
-                {
-                    eprintln!("Cannot attach to remote session with options.");
-                    std::process::exit(2);
-                }
-
-                if !args.initial_command.is_empty() {
-                    eprintln!("Cannot run an initial command on a remote session.");
-                    std::process::exit(2);
-                }
-
-                if let Err(e) = zellij_client::start_remote_client(
-                    Box::new(os_input.clone()),
-                    remote_session_url,
-                    zellij_client::RemoteClientOptions {
-                        token: args.token.clone(),
-                        remember: args.remember,
-                        forget: args.forget,
-                        ca_cert: args.ca_cert.clone(),
-                        insecure: args.insecure,
-                    },
-                    config_options.client_async_worker_tasks,
-                ) {
-                    eprintln!("{}", e);
-                    std::process::exit(2);
-                }
-            } else {
-                should_create_detached = create_background;
-
-                let Resolved {
-                    mut client,
-                    config_options,
-                } = match session_resolution::resolve_attach(
-                    AttachTarget {
-                        create: args.create || should_create_detached,
-                        ..AttachTarget::from(&args)
-                    },
-                    config_options,
-                    new_session_cwd.clone(),
-                ) {
-                    Ok(resolved) => resolved,
-                    Err(failure) => failure.report_and_exit(),
-                };
-
-                let current_session = std::env::var(envs::SESSION_NAME_ENV_KEY).ok();
-                if let Some(refusal) =
-                    self_attach_refusal(&client, is_a_reconnect, current_session.as_deref())
-                {
-                    panic!("{}", refusal);
-                }
-
-                if let Some(layout_info) = layout_info {
-                    client.set_layout_info(layout_info);
-                }
-
-                if let Some(new_session_cwd) = new_session_cwd {
-                    client.set_cwd(new_session_cwd);
-                }
-
-                let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-                if let Some(initial_panes) = initial_panes_from_cli(
-                    args.initial_command.clone(),
-                    None,
-                    Some(current_dir.clone()),
-                    current_dir,
-                    args.close_on_exit,
-                    args.start_suspended,
-                ) {
-                    client.set_initial_panes(initial_panes);
-                }
-
-                let tab_position_to_focus =
-                    reconnect_to_session.as_ref().and_then(|r| r.tab_position);
-                let pane_id_to_focus = reconnect_to_session.as_ref().and_then(|r| r.pane_id);
-                reconnect_to_session = zellij_client::start_client_with_history(
-                    Box::new(os_input),
-                    opts,
-                    config,
-                    config_options,
-                    client,
-                    zellij_client::ClientStartup {
-                        focus: zellij_client::SessionFocus {
-                            tab_position_to_focus,
-                            pane_id_to_focus,
-                            switch_context: switch_context.clone(),
-                        },
-                        is_a_reconnect,
-                        start_detached_and_exit: should_create_detached,
-                    },
-                    &mut previous_sessions,
-                );
+            if args.remote_pane.is_some() || args.remote_registry.is_some() {
+                eprintln!("Remote attach options require an SSH target.");
+                process::exit(2);
             }
+            should_create_detached = create_background;
+
+            let Resolved {
+                mut client,
+                config_options,
+            } = match session_resolution::resolve_attach(
+                AttachTarget {
+                    create: args.create || should_create_detached,
+                    ..AttachTarget::from(&args)
+                },
+                config_options,
+                new_session_cwd.clone(),
+            ) {
+                Ok(resolved) => resolved,
+                Err(failure) => {
+                    if opts.ssh_client {
+                        tessera_client::restore_terminal_after_ssh_loss(&os_input);
+                    }
+                    failure.report_and_exit();
+                },
+            };
+
+            let current_session = std::env::var(envs::SESSION_NAME_ENV_KEY).ok();
+            if let Some(refusal) =
+                self_attach_refusal(&client, is_a_reconnect, current_session.as_deref())
+            {
+                panic!("{}", refusal);
+            }
+
+            if let Some(layout_info) = layout_info {
+                client.set_layout_info(layout_info);
+            }
+
+            if let Some(new_session_cwd) = new_session_cwd {
+                client.set_cwd(new_session_cwd);
+            }
+
+            let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if let Some(initial_panes) = initial_panes_from_cli(
+                args.initial_command.clone(),
+                None,
+                Some(current_dir.clone()),
+                current_dir,
+                args.close_on_exit,
+                args.start_suspended,
+            ) {
+                client.set_initial_panes(initial_panes);
+            }
+
+            let tab_position_to_focus = reconnect_to_session.as_ref().and_then(|r| r.tab_position);
+            let pane_id_to_focus = reconnect_to_session.as_ref().and_then(|r| r.pane_id);
+            reconnect_to_session = tessera_client::start_client_with_history(
+                Box::new(os_input),
+                opts,
+                config,
+                config_options,
+                client,
+                tessera_client::ClientStartup {
+                    focus: tessera_client::SessionFocus {
+                        tab_position_to_focus,
+                        pane_id_to_focus,
+                        switch_context: switch_context.clone(),
+                    },
+                    is_a_reconnect,
+                    start_detached_and_exit: should_create_detached,
+                },
+                &mut previous_sessions,
+            );
         } else {
             if let Some(session_name) = opts.session.clone() {
                 start_client_plan(session_name.clone());
-                reconnect_to_session = zellij_client::start_client_with_history(
+                reconnect_to_session = tessera_client::start_client_with_history(
                     Box::new(os_input),
                     opts,
                     config,
                     config_options,
                     ClientInfo::New(session_name, layout_info, new_session_cwd, None),
-                    zellij_client::ClientStartup {
-                        focus: zellij_client::SessionFocus {
+                    tessera_client::ClientStartup {
+                        focus: tessera_client::SessionFocus {
                             tab_position_to_focus: None,
                             pane_id_to_focus: None,
                             switch_context: switch_context.clone(),
@@ -696,7 +684,7 @@ pub(crate) fn start_client(opts: CliArgs) {
                         // This occurs for example when declaring the session name inside a layout
                         // file and then, from within this session, trying to open a new tessera
                         // session with the same layout. This causes an infinite recursion in the
-                        // `zellij_server::terminal_bytes::listen` task, flooding the server and
+                        // `tessera_server::terminal_bytes::listen` task, flooding the server and
                         // clients with infinite `Render` requests.
                         if *session_name == val {
                             eprintln!("You are trying to attach to the current session (\"{}\"). Tessera does not support nesting a session in itself.", session_name);
@@ -713,14 +701,14 @@ pub(crate) fn start_client(opts: CliArgs) {
                                 Ok(client) => client,
                                 Err(failure) => failure.report_and_exit(),
                             };
-                            reconnect_to_session = zellij_client::start_client_with_history(
+                            reconnect_to_session = tessera_client::start_client_with_history(
                                 Box::new(os_input),
                                 opts,
                                 config,
                                 config_options,
                                 client,
-                                zellij_client::ClientStartup {
-                                    focus: zellij_client::SessionFocus {
+                                tessera_client::ClientStartup {
+                                    focus: tessera_client::SessionFocus {
                                         tab_position_to_focus: None,
                                         pane_id_to_focus: None,
                                         switch_context: switch_context.clone(),
@@ -733,7 +721,7 @@ pub(crate) fn start_client(opts: CliArgs) {
                         },
                         _ => {
                             start_client_plan(session_name.clone());
-                            reconnect_to_session = zellij_client::start_client_with_history(
+                            reconnect_to_session = tessera_client::start_client_with_history(
                                 Box::new(os_input),
                                 opts,
                                 config,
@@ -744,8 +732,8 @@ pub(crate) fn start_client(opts: CliArgs) {
                                     new_session_cwd,
                                     None,
                                 ),
-                                zellij_client::ClientStartup {
-                                    focus: zellij_client::SessionFocus {
+                                tessera_client::ClientStartup {
+                                    focus: tessera_client::SessionFocus {
                                         tab_position_to_focus: None,
                                         pane_id_to_focus: None,
                                         switch_context: switch_context.clone(),
@@ -767,14 +755,14 @@ pub(crate) fn start_client(opts: CliArgs) {
 
                 let session_name = generate_unique_session_name_or_exit();
                 start_client_plan(session_name.clone());
-                reconnect_to_session = zellij_client::start_client_with_history(
+                reconnect_to_session = tessera_client::start_client_with_history(
                     Box::new(os_input),
                     opts,
                     config,
                     config_options,
                     ClientInfo::New(session_name, layout_info, new_session_cwd, None),
-                    zellij_client::ClientStartup {
-                        focus: zellij_client::SessionFocus {
+                    tessera_client::ClientStartup {
+                        focus: tessera_client::SessionFocus {
                             tab_position_to_focus: None,
                             pane_id_to_focus: None,
                             switch_context: switch_context.clone(),
@@ -852,8 +840,8 @@ pub(crate) fn watch_session(session_name: Option<String>, opts: CliArgs) {
         config,
         config_options,
         client_info,
-        zellij_client::ClientStartup {
-            focus: zellij_client::SessionFocus {
+        tessera_client::ClientStartup {
+            focus: tessera_client::SessionFocus {
                 tab_position_to_focus: None,
                 pane_id_to_focus: None,
                 switch_context: None,
@@ -886,182 +874,30 @@ pub fn get_config_options_from_cli_args(opts: &CliArgs) -> Result<Options, Strin
         .map_err(|e| e.to_string())
 }
 
-fn prompt_for_token(prompt: &str) -> String {
-    dialoguer::Password::new()
-        .with_prompt(prompt)
-        .interact()
-        .unwrap_or_else(|e| {
-            eprintln!("{}", e);
-            process::exit(2);
-        })
-}
-
-fn confirm_fingerprint(
-    prepared: &zellij_utils::remote_servers::PreparedServer,
-    expected: Option<&str>,
-) {
-    if !prepared.needs_confirmation {
-        return;
-    }
-    let found = prepared.fingerprint.clone().unwrap_or_default();
-    if let Some(expected) = expected {
-        if zellij_utils::remote_http::normalize_fingerprint(expected) != found {
-            eprintln!("The server certificate fingerprint is {}", found);
-            eprintln!("It does not match the expected fingerprint. Not adding the server.");
-            process::exit(2);
-        }
-        return;
-    }
-    println!(
-        "The certificate of {} is not signed by an authority this machine trusts.",
-        prepared.url
-    );
-    println!("Its fingerprint is:");
-    println!("  {}", found);
-    println!(
-        "Compare it with a certificate fingerprint obtained from the remote server administrator."
-    );
-    let confirmed = Confirm::new()
-        .with_prompt("Trust this certificate?")
-        .default(false)
-        .interact()
-        .unwrap_or(false);
-    if !confirmed {
-        eprintln!("Not adding the server.");
+pub(crate) fn remote_command(command: tessera_utils::cli::RemoteCli) {
+    use tessera_utils::{cli::RemoteCli, ssh};
+    let result = match command {
+        RemoteCli::Add { alias } => {
+            ssh::add_remote(&alias).map(|()| println!("Added SSH remote {alias}"))
+        },
+        RemoteCli::List => ssh::list_remotes().map(|aliases| {
+            for alias in aliases {
+                println!("{alias}");
+            }
+        }),
+        RemoteCli::Remove { alias } => ssh::remove_remote(&alias).and_then(|removed| {
+            if removed {
+                Ok(println!("Removed SSH remote {alias}"))
+            } else {
+                Err(ssh::SshError::Invalid(format!(
+                    "Unknown SSH remote '{alias}'."
+                )))
+            }
+        }),
+    };
+    if let Err(error) = result {
+        eprintln!("{error}");
         process::exit(2);
-    }
-}
-
-pub(crate) fn remote_command(command: zellij_utils::cli::RemoteCli) {
-    use zellij_utils::cli::RemoteCli;
-    use zellij_utils::remote_servers;
-    match command {
-        RemoteCli::Add {
-            url,
-            name,
-            token,
-            ca_cert,
-            insecure,
-            fingerprint,
-        } => {
-            if insecure {
-                eprintln!("WARNING: this connection will not verify the server. It is NOT secure.");
-            }
-            let prepared =
-                remote_servers::prepare_server(&url, ca_cert, insecure).unwrap_or_else(|e| {
-                    eprintln!("{}", e);
-                    process::exit(2);
-                });
-            confirm_fingerprint(&prepared, fingerprint.as_deref());
-            let token = token.unwrap_or_else(|| prompt_for_token("Login token"));
-            match remote_servers::finish_server(
-                &prepared,
-                name.as_deref().unwrap_or(""),
-                &token,
-                true,
-            ) {
-                Ok(server) => println!("Added {} ({})", server.name, server.url),
-                Err(e) => {
-                    eprintln!("{}", e);
-                    process::exit(2);
-                },
-            }
-        },
-        RemoteCli::List => match remote_servers::list_servers() {
-            Ok(servers) => {
-                for server in servers {
-                    let trust = match server.trust() {
-                        zellij_utils::remote_http::Trust::Pinned(fingerprint) => {
-                            format!("pinned {}", fingerprint)
-                        },
-                        zellij_utils::remote_http::Trust::CaFile(path) => {
-                            format!("ca {}", path.display())
-                        },
-                        zellij_utils::remote_http::Trust::System => "system".to_owned(),
-                        zellij_utils::remote_http::Trust::Insecure => "INSECURE".to_owned(),
-                    };
-                    let logged_in =
-                        zellij_utils::remote_session_tokens::get_session_token(&server.url)
-                            .ok()
-                            .flatten()
-                            .is_some();
-                    println!(
-                        "{}\t{}\t{}\t{}{}",
-                        server.name,
-                        server.url,
-                        trust,
-                        if logged_in {
-                            "logged in"
-                        } else {
-                            "login needed"
-                        },
-                        if server.polling { "" } else { "\tpaused" }
-                    );
-                }
-            },
-            Err(e) => {
-                eprintln!("{}", e);
-                process::exit(2);
-            },
-        },
-        RemoteCli::Remove { url } => {
-            let url = zellij_utils::remote::normalize_server_url(&url).unwrap_or(url);
-            match remote_servers::forget_server(&url) {
-                Ok(true) => println!("Forgot {}", url),
-                Ok(false) => {
-                    eprintln!("No remote server {}", url);
-                    process::exit(2);
-                },
-                Err(e) => {
-                    eprintln!("{}", e);
-                    process::exit(2);
-                },
-            }
-        },
-        RemoteCli::Login {
-            url,
-            token,
-            fingerprint,
-        } => {
-            let url = zellij_utils::remote::normalize_server_url(&url).unwrap_or(url);
-            let Some(existing) = remote_servers::get_server(&url).ok().flatten() else {
-                eprintln!("No remote server {}, add it with `tessera remote add`", url);
-                process::exit(2);
-            };
-            let prepared =
-                remote_servers::prepare_server(&url, existing.ca_cert.clone(), existing.insecure)
-                    .unwrap_or_else(|e| {
-                        eprintln!("{}", e);
-                        process::exit(2);
-                    });
-            if prepared.fingerprint != existing.fingerprint && existing.fingerprint.is_some() {
-                println!("The server certificate changed since it was added.");
-            }
-            confirm_fingerprint(&prepared, fingerprint.as_deref());
-            let token = token.unwrap_or_else(|| prompt_for_token("Login token"));
-            match remote_servers::finish_server(&prepared, &existing.name, &token, existing.polling)
-            {
-                Ok(server) => println!("Logged in to {} ({})", server.name, server.url),
-                Err(e) => {
-                    eprintln!("{}", e);
-                    process::exit(2);
-                },
-            }
-        },
-        RemoteCli::Rename { url, name } => {
-            let url = zellij_utils::remote::normalize_server_url(&url).unwrap_or(url);
-            match remote_servers::rename_server(&url, &name) {
-                Ok(true) => println!("Renamed {} to {}", url, name),
-                Ok(false) => {
-                    eprintln!("No remote server {}", url);
-                    process::exit(2);
-                },
-                Err(e) => {
-                    eprintln!("{}", e);
-                    process::exit(2);
-                },
-            }
-        },
     }
 }
 

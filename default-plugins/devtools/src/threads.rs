@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::plugins::short_name;
 
@@ -246,12 +246,12 @@ mod tests {
             plugins: vec![
                 PluginDiagnostics {
                     plugin_id: 1,
-                    location: "zellij:tab-bar".to_string(),
+                    location: "tessera:tab-bar".to_string(),
                     ..Default::default()
                 },
                 PluginDiagnostics {
                     plugin_id: 4,
-                    location: "file:/p/zellij-devtools".to_string(),
+                    location: "file:/p/tessera-devtools".to_string(),
                     ..Default::default()
                 },
             ],
@@ -269,7 +269,7 @@ mod tests {
                 jobs: 2,
                 plugins: vec![
                     "tab-bar".to_string(),
-                    "zellij-devtools (this)".to_string(),
+                    "tessera-devtools (this)".to_string(),
                     "plugin_9".to_string(),
                 ],
             }]

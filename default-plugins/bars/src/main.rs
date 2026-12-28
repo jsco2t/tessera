@@ -18,7 +18,7 @@ mod timers;
 mod render_tests;
 
 use std::collections::BTreeMap;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use contextual_help::ContextualHelp;
 use keybinds::{take_keybinds, KeybindStore};
@@ -244,7 +244,7 @@ impl State {
     }
 }
 
-impl ZellijSharedPlugin for State {
+impl TesseraSharedPlugin for State {
     fn slot_added(&mut self, slot: Slot) {
         let role = Role::from_configuration(&slot.configuration);
         if slot.kind == SlotKind::Pane

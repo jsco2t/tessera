@@ -1,7 +1,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Range;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 const OTHER_COMPONENT: char = '\u{fffc}';
 const RIBBON_FLAGS: [char; 10] = ['x', 'z', 'd', 'h', 'a', 'o', 'n', 'b', 'P', 'S'];
@@ -259,6 +259,6 @@ mod tests {
         ];
         let text = visible_text(&PaintedLine(&parts).opaque());
         assert_eq!(text, "日本 a");
-        assert_eq!(zellij_tile::graphemes::display_width(&text), 6);
+        assert_eq!(tessera_tile::graphemes::display_width(&text), 6);
     }
 }

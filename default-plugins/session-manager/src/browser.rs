@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Debug, Default)]
 pub struct BrowserModel {

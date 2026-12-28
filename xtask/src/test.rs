@@ -23,7 +23,7 @@ pub fn test(sh: &Shell, flags: flags::Test) -> anyhow::Result<()> {
     .context(err_context)?;
 
     // Test all plugins in a single invocation so Cargo unifies features and compiles
-    // shared crates (e.g. zellij-utils) only once, mirroring how plugins are built.
+    // shared crates (e.g. tessera-utils) only once, mirroring how plugins are built.
     {
         let plugin_names: Vec<&str> = crate::workspace_members()
             .iter()

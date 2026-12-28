@@ -1,0 +1,50 @@
+[package]
+repository.workspace = true
+name = "tessera-client"
+version.workspace = true
+authors = ["Kunal Mohan <kunalmohan99@gmail.com>"]
+edition.workspace = true
+description = "The client-side library for Tessera"
+license.workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+anyhow = { workspace = true }
+crossterm = { workspace = true, features = ["events", "bracketed-paste"] }
+lazy_static = { workspace = true }
+log = { workspace = true }
+libc = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+tessera-utils = { workspace = true }
+tokio = { workspace = true }
+
+[target.'cfg(not(windows))'.dependencies]
+signal-hook = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["fs", "term"] }
+
+[target.'cfg(windows)'.dependencies]
+crossterm = { workspace = true }
+tokio = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+] }
+
+[dev-dependencies]
+clap = { workspace = true }
+insta = "1.48"
+serde_json = "1.0"
+serial_test = "4.0"
+tempfile = "3"
+# `test-util` enables `tokio::time::pause` / `advance`, used by the
+# forward-timeout timer tests to drive virtual time deterministically.
+tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+unstable = []

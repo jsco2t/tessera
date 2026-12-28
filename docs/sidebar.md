@@ -58,6 +58,11 @@ uses that mode's configured shortcuts and help instead; the sidebar-local shortc
 resume when you return to Normal mode. Outside the sidebar, these letters keep their
 normal application or configured keybinding behavior.
 
+In TMUX mode, **Sidebar shortcuts** use the active keymap. With the stock
+bindings, press **Ctrl+Space**, then **j** or **Down** to select the next item,
+**k** or **Up** to select the previous item, **l** or **Right** to return to
+content, or **Enter** to activate the selection.
+
 When you start a global tab, pane, or session rename from content, a small editing
 cue identifies the target and shows the proposed name. An empty name shows
 `Enter name...`. The cue stays visible even with a collapsed sidebar or hidden
@@ -129,7 +134,7 @@ The `sidebar` alias can be configured in your `plugins` block:
 
 ```kdl
 plugins {
-    sidebar location="zellij:bars" {
+    sidebar location="tessera:bars" {
         role "sidebar"
         width "30"
         collapsed_width "4" // default; 3 keeps the legacy rail without a boundary
@@ -183,7 +188,7 @@ To open the sidebar collapsed on narrow terminals, add an optional column thresh
 
 ```kdl
 plugins {
-    sidebar location="zellij:bars" {
+    sidebar location="tessera:bars" {
         role "sidebar"
         auto_collapse_below "80"
     }
@@ -227,7 +232,7 @@ Run the sidebar integration checks serially because their inventories include al
 sessions created by the test process:
 
 ```sh
-ZELLIJ_TEST_SERIAL=1 cargo test -p zellij-integration-tests --test sidebar \
+TESSERA_TEST_SERIAL=1 cargo test -p tessera-integration-tests --test sidebar \
     --test sidebar_dynamic \
     --test sidebar_peer_inventory \
     -- --test-threads=1
@@ -262,6 +267,6 @@ preview, focus, or geometry requests during sidebar animation ticks.
 The sidebar groups running worktree sessions beneath their parent session. The
 expanded sidebar marks them with a `[wt]` indicator. The relationship survives
 parent renaming. If the parent is unavailable, the expanded sidebar shows its
-recorded name next to the worktree session. Open the session navigator and press
-Alt+g to create, open or remove worktrees.
+recorded name next to the worktree session. In the Session Manager’s **Sessions**
+tab, press **Ctrl+g** to create, open or remove worktrees.
 [Learn more about worktree sessions](git-worktrees.md).

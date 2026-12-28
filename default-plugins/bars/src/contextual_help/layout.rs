@@ -1,5 +1,5 @@
 use super::model::{key_label, sanitize_label, HelpEntry, MAX_LABEL_CHARS};
-use zellij_tile::graphemes::{clusters, display_width, prefix_within};
+use tessera_tile::graphemes::{clusters, display_width, prefix_within};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HelpRegion {
@@ -164,9 +164,9 @@ pub fn layout(entries: &[HelpEntry], cols: usize) -> Vec<DisplayRow> {
 mod tests {
     use super::super::model::{discover, Category};
     use super::*;
-    use zellij_tile::graphemes::display_width;
-    use zellij_tile::prelude::actions::Action;
-    use zellij_tile::prelude::*;
+    use tessera_tile::graphemes::display_width;
+    use tessera_tile::prelude::actions::Action;
+    use tessera_tile::prelude::*;
     fn entries() -> Vec<HelpEntry> {
         (0..30)
             .map(|i| HelpEntry {
@@ -252,10 +252,13 @@ mod tests {
 
     #[test]
     fn layout_never_emits_terminal_controls_from_hostile_key_text() {
-        let entries = discover(&[(
-            KeyWithModifier::new(BareKey::Char('\x1b')),
-            vec![Action::Quit],
-        )]);
+        let entries = discover(
+            &[(
+                KeyWithModifier::new(BareKey::Char('\x1b')),
+                vec![Action::Quit],
+            )],
+            false,
+        );
         let rows = layout(&entries, 40);
         assert!(!rows.is_empty());
         assert!(rows.iter().all(|r| r.text.chars().all(|c| !c.is_control())));

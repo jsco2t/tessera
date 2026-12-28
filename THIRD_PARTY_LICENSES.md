@@ -6,9 +6,9 @@ Copyright (c) 2020 Zellij contributors and licensed under the MIT license in
 
 - the Zellij logo and icons: `assets/logo.png`, `assets/logo.svg`, `assets/logo128.ico`,
   `assets/demo.gif` and the installer images in `wix/`
-- the default plugins in `default-plugins/` and `zellij-tile/`, which carry their own copy of the
+- the default plugins in `default-plugins/` and `tessera-tile/`, which carry their own copy of the
   same MIT license
-- the built-in themes in `zellij-utils/assets/themes/`. Many are named after, and use the colors
+- the built-in themes in `tessera-utils/assets/themes/`. Many are named after, and use the colors
   of, well-known color schemes (for example Dracula, Nord, Gruvbox, Catppuccin, Solarized, Tokyo
   Night). The files only contain color values written for Zellij; no code or files from those
   projects are included.
@@ -24,10 +24,10 @@ next to it.
 
 | Path | Origin | Copyright | License | License text |
 | --- | --- | --- | --- | --- |
-| `zellij-utils/src/vendored/termwiz/` | [termwiz](https://github.com/wezterm/wezterm/tree/main/termwiz), part of WezTerm, with Zellij changes | 2018 Wez Furlong | MIT | `zellij-utils/src/vendored/termwiz/LICENSE.md` |
-| `zellij-utils/src/common_path.rs` | [common-path](https://crates.io/crates/common-path) 1.0.0 | 2018 Paul Woolcock | MIT | top of the file |
-| `zellij-server/src/panes/alacritty_functions.rs` | [Alacritty](https://github.com/alacritty/alacritty) | 2020 The Alacritty Project | Apache-2.0 | top of the file |
-| `version_number` in `zellij-utils/src/shared.rs` | [Alacritty](https://github.com/alacritty/alacritty) | 2020 The Alacritty Project | Apache-2.0 | above the function; full text in `zellij-server/src/panes/alacritty_functions.rs` |
+| `tessera-utils/src/vendored/termwiz/` | [termwiz](https://github.com/wezterm/wezterm/tree/main/termwiz), part of WezTerm, with Zellij changes | 2018 Wez Furlong | MIT | `tessera-utils/src/vendored/termwiz/LICENSE.md` |
+| `tessera-utils/src/common_path.rs` | [common-path](https://crates.io/crates/common-path) 1.0.0 | 2018 Paul Woolcock | MIT | top of the file |
+| `tessera-server/src/panes/alacritty_functions.rs` | [Alacritty](https://github.com/alacritty/alacritty) | 2020 The Alacritty Project | Apache-2.0 | top of the file |
+| `version_number` in `tessera-utils/src/shared.rs` | [Alacritty](https://github.com/alacritty/alacritty) | 2020 The Alacritty Project | Apache-2.0 | above the function; full text in `tessera-server/src/panes/alacritty_functions.rs` |
 
 ## Test fixtures
 
@@ -43,9 +43,9 @@ These files are generated from sources in this repository and are covered by the
 
 | Path | Generated from | Command |
 | --- | --- | --- |
-| `zellij-utils/assets/prost/` | `zellij-utils/src/plugin_api/*.proto` | `cargo x proto`, or build with the `regenerate_protobuf` feature |
-| `zellij-utils/assets/prost_ipc/` | `zellij-utils/src/client_server_contract/*.proto` | `cargo x proto`, or build with the `regenerate_protobuf` feature |
-| `zellij-utils/assets/prost_nested_session/` | `zellij-utils/src/nested_session_contract/*.proto` | `cargo x proto`, or build with the `regenerate_protobuf` feature |
-| `zellij-server/src/unit/goldens/` | test output | tests in `zellij-server` |
+| `tessera-utils/assets/prost/` | `tessera-utils/src/plugin_api/*.proto` | `cargo x proto`, or build with the `regenerate_protobuf` feature |
+| `tessera-utils/assets/prost_ipc/` | `tessera-utils/src/client_server_contract/*.proto` | `cargo x proto`, or build with the `regenerate_protobuf` feature |
+| `tessera-utils/assets/prost_nested_session/` | `tessera-utils/src/nested_session_contract/*.proto` | `cargo x proto`, or build with the `regenerate_protobuf` feature |
+| `tessera-server/src/unit/goldens/` | test output | tests in `tessera-server` |
 | `**/snapshots/*.snap` | test output | `cargo x test` |
-| `zellij.1` and `zellij-*.1` man pages | the command-line definitions | `zellij setup --generate-man-pages DIR` or `cargo x manpage` |
+| `tessera.1` and `tessera-*.1` man pages | the command-line definitions | `tessera setup --generate-man-pages DIR` or `cargo x manpage` |

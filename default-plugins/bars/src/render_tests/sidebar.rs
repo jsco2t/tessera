@@ -3,7 +3,7 @@ use super::{fixtures::Scene, harness::Bar};
 #[test]
 fn sidebar_inbox_distinguishes_working_panes_from_running_sessions() {
     let _host = crate::test_host::bind();
-    use zellij_tile::prelude::*;
+    use tessera_tile::prelude::*;
     let items: Vec<_> = [
         AttentionStatus::Working,
         AttentionStatus::NeedsYou,
@@ -55,8 +55,8 @@ fn sidebar_inbox_distinguishes_working_panes_from_running_sessions() {
 #[test]
 fn sidebar_working_count_includes_remote_work_but_running_count_is_local() {
     let _host = crate::test_host::bind();
-    use zellij_tile::prelude::*;
-    use zellij_utils::remote::RemoteHost;
+    use tessera_tile::prelude::*;
+    use tessera_utils::remote::RemoteHost;
     let items = [None, Some(MuteScope::Pane)]
         .into_iter()
         .enumerate()
@@ -99,7 +99,7 @@ fn sidebar_working_count_includes_remote_work_but_running_count_is_local() {
 #[test]
 fn sidebar_inbox_distinguishes_disabled_tracking_from_zero_work() {
     let _host = crate::test_host::bind();
-    use zellij_tile::prelude::*;
+    use tessera_tile::prelude::*;
     let mut sidebar = Bar::new(&[("role", "sidebar")], Scene::default());
     let mut global =
         GlobalAttention::build("alpha", vec![("alpha".into(), SessionAttention::default())]);
@@ -119,7 +119,7 @@ fn sidebar_inbox_distinguishes_disabled_tracking_from_zero_work() {
 #[test]
 fn sidebar_inbox_distinguishes_large_counts_without_losing_rail_suffixes() {
     let _host = crate::test_host::bind();
-    use zellij_tile::prelude::*;
+    use tessera_tile::prelude::*;
     let mut sidebar = Bar::new(&[("role", "sidebar")], Scene::default());
     let global = GlobalAttention {
         counts: AttentionCounts {
@@ -157,8 +157,8 @@ fn sidebar_render_keeps_bracketed_mode_in_compact_width() {
 #[test]
 fn sidebar_expanded_and_compact_modes_match_existing_bar_colors() {
     let _host = crate::test_host::bind();
-    use zellij_server::styled_snapshot::plugin_grid;
-    use zellij_tile::prelude::*;
+    use tessera_server::styled_snapshot::plugin_grid;
+    use tessera_tile::prelude::*;
     let mut colors = vec![];
     for mode in [InputMode::Normal, InputMode::Locked, InputMode::Pane] {
         let scene = Scene::default().with(|s| s.mode = mode);
@@ -166,7 +166,7 @@ fn sidebar_expanded_and_compact_modes_match_existing_bar_colors() {
             &[
                 ("role", "tab-bar"),
                 ("mode_indicator", "true"),
-                ("hide_zellij", "true"),
+                ("hide_tessera", "true"),
             ],
             scene.clone(),
         );
@@ -193,8 +193,8 @@ fn sidebar_expanded_and_compact_modes_match_existing_bar_colors() {
 #[test]
 fn sidebar_cursor_and_attention_have_distinct_rendered_highlights() {
     let _host = crate::test_host::bind();
-    use zellij_server::styled_snapshot::plugin_grid;
-    use zellij_tile::prelude::*;
+    use tessera_server::styled_snapshot::plugin_grid;
+    use tessera_tile::prelude::*;
     let scene = Scene::default().with(|s| {
         s.session_name = Some("alpha".into());
         s.tabs = vec![TabInfo {
@@ -256,7 +256,7 @@ fn sidebar_round2_frame_and_pinned_inbox() {
     assert!(text[3].contains("Status:") && text[3].contains('›'));
     assert!(text[4].contains("working") && text[5].contains("running"));
     assert!(text[7].contains("Sessions"));
-    sidebar.send(zellij_tile::prelude::Event::Key("End".parse().unwrap()));
+    sidebar.send(tessera_tile::prelude::Event::Key("End".parse().unwrap()));
     let text = sidebar.text_rows(12, 22);
     assert!(text[3].contains("Status"));
     assert_eq!(sidebar.text_rows(12, 4)[0], "[N]│");
@@ -265,7 +265,7 @@ fn sidebar_round2_frame_and_pinned_inbox() {
 #[test]
 fn sidebar_round2_counts_modal_items_and_input_urgency() {
     let _host = crate::test_host::bind();
-    use zellij_tile::prelude::*;
+    use tessera_tile::prelude::*;
     let mut sidebar = Bar::new(&[("role", "sidebar")], Scene::default());
     let mut global = GlobalAttention {
         items: [
@@ -315,7 +315,7 @@ fn sidebar_round2_counts_modal_items_and_input_urgency() {
 #[test]
 fn sidebar_round2_header_spans_width_with_distinct_background() {
     let _host = crate::test_host::bind();
-    use zellij_server::styled_snapshot::plugin_grid;
+    use tessera_server::styled_snapshot::plugin_grid;
     let scene = Scene::default();
     let mut sidebar = Bar::new(&[("role", "sidebar")], scene.clone());
     let grid = plugin_grid(&sidebar.raw(12, 22), 12, 22, scene.style(), false);
@@ -331,7 +331,7 @@ fn sidebar_round2_header_spans_width_with_distinct_background() {
 #[test]
 fn sidebar_round2_all_modes_fit_the_full_header_and_compact_rail() {
     let _host = crate::test_host::bind();
-    use zellij_tile::prelude::*;
+    use tessera_tile::prelude::*;
     for mode in [
         InputMode::Normal,
         InputMode::Locked,

@@ -1,7 +1,7 @@
 //! Explicit inert host for unit tests of component state and rendering.
 use std::any::Any;
-use zellij_tile::native::{ComponentPaths, Host, HostResponse, HostScope};
-use zellij_tile::prelude::*;
+use tessera_tile::native::{ComponentPaths, Host, HostResponse, HostScope};
+use tessera_tile::prelude::*;
 struct TestHost {
     commands: Option<std::sync::Arc<std::sync::Mutex<Vec<PluginCommand>>>>,
 }
@@ -21,11 +21,11 @@ impl Host for TestHost {
             PluginCommand::RemoveWorktreeSession { .. } => HostResponse::UnitResult(Ok(())),
             PluginCommand::GetPluginIds => HostResponse::PluginIds(PluginIds {
                 plugin_id: 0,
-                zellij_pid: 0,
+                tessera_pid: 0,
                 initial_cwd: std::env::current_dir().unwrap(),
                 client_id: 1,
             }),
-            PluginCommand::GetZellijVersion => HostResponse::Text(VERSION.into()),
+            PluginCommand::GetTesseraVersion => HostResponse::Text(VERSION.into()),
             PluginCommand::GenerateRandomName => HostResponse::Text("TestNative".into()),
             PluginCommand::ReadConfig => HostResponse::Config(Box::default()),
             PluginCommand::GetSessionEnvironmentVariables => {

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use zellij_tile::prelude::set_timeout;
+use tessera_tile::prelude::set_timeout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimerOwner {

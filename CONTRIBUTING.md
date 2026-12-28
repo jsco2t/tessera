@@ -2,7 +2,7 @@
 
 Tessera is a fork of [Zellij](https://github.com/zellij-org/zellij), built on the
 excellent work of its authors and contributors. Please discuss Tessera changes
-and report bugs in [this fork's repository](https://github.com/jsco2t/zellij/issues).
+and report bugs in [this fork's repository](https://github.com/jsco2t/tessera/issues).
 Upstream community channels and roadmaps describe upstream work.
 
 Read our [Code of Conduct](CODE_OF_CONDUCT.md) before contributing. Keep changes
@@ -80,9 +80,9 @@ make build ARGS='--jobs 4'
 make build-release CARGO_FLAGS='--locked --offline'
 make run ARGS='--session work'
 make test TEST_ARGS='socket_recovery_keeps_the_tessera_namespace --nocapture'
-make test-unit TEST_SCOPE='-p zellij-utils --lib'
+make test-unit TEST_SCOPE='-p tessera-utils --lib'
 make test-integration ARGS="--test remote_machines"
-make lint-clippy ARGS='-p zellij-utils'
+make lint-clippy ARGS='-p tessera-utils'
 make test-fish FISH=/path/to/fish
 make test-smoke CARGO_TARGET_DIR=/tmp/tessera-build
 ```
@@ -182,7 +182,7 @@ log::info!("my variable is: {:?}", my_variable);
 ```
 
 Logs rotate at 16 MiB per file, controlled by `LOG_MAX_BYTES` in
-[zellij-utils/src/logging.rs](zellij-utils/src/logging.rs).
+[tessera-utils/src/logging.rs](tessera-utils/src/logging.rs).
 
 When running Tessera with the `--debug` flag, Tessera will dump a copy of all bytes received over the pty for each pane in: `/$temp_dir/tessera-<UID>/tessera-log/tessera-<pane_id>.log`. These might be useful when troubleshooting terminal issues.
 
@@ -211,16 +211,16 @@ For questions about the toolchain, open an issue in this fork's repository.
 
 ## Looking for something to work on?
 
-Review [this fork's issues](https://github.com/jsco2t/zellij/issues) and discuss
+Review [this fork's issues](https://github.com/jsco2t/tessera/issues) and discuss
 the intended behavior and verification before taking on a larger change.
-Internal crate paths retain their `zellij` spelling. Rust source consumers must
-follow the API cleanup notes in [migration](docs/MIGRATION.md#rust-source-consumers).
+When upgrading a custom distribution or native component, follow the
+[Rust migration notes](docs/MIGRATION.md#rust-source-consumers).
 
 ## Tips for Code Contributions
 
 ### Prefer returning `Result`s instead of `unwrap`ing
 
-- Add `use zellij_utils::errors::prelude::*;` to the file
+- Add `use tessera_utils::errors::prelude::*;` to the file
 - Make the function return `Result<T>`, with an appropriate `T` (Use `()` if there's nothing to return)
 - Append `.context()` to any `Result` you get with a sensible error description (see [the docs][error-docs-context])
 - Generate ad-hoc errors with `anyhow!(<SOME MESSAGE>)`
@@ -235,8 +235,8 @@ follow the API cleanup notes in [migration](docs/MIGRATION.md#rust-source-consum
 
 ### Adding Concrete Errors, Handling Specific Errors
 
-- Add a new variant to `zellij_utils::errors::ZellijError`, if needed
-- Use `anyhow::Error::downcast_ref::<ZellijError>()` to recover underlying errors
+- Add a new variant to `tessera_utils::errors::TesseraError`, if needed
+- Use `anyhow::Error::downcast_ref::<TesseraError>()` to recover underlying errors
 - *Further reading*: [See here][error-docs-zellijerror]
 
 [error-docs-context]: docs/ERROR_HANDLING.md#attaching-context
@@ -256,7 +256,7 @@ not loaded by this fork. If an API is missing for a native component, open
 [an issue][plugin-issue] describing the required behavior.
 
 [plugin-issue]:
-https://github.com/jsco2t/zellij/issues/new
+https://github.com/jsco2t/tessera/issues/new
 
 ### How Do I Submit A (Good) Bug Report?
 

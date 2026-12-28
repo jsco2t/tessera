@@ -1,6 +1,6 @@
 use super::{ErrorScreen, KeyResponse, LayoutListScreen, OptimisticUpdate, Screen};
 use crate::ui::truncate_with_ellipsis_start;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Clone)]
 pub struct RenameLayoutScreen {
@@ -68,7 +68,7 @@ impl RenameLayoutScreen {
     fn rename_line_text(&self, max_width: Option<usize>) -> (String, usize) {
         // Returns (text, cursor_position_in_line)
         let prompt = "Rename Layout: ";
-        let prompt_len = zellij_tile::graphemes::display_width(prompt);
+        let prompt_len = tessera_tile::graphemes::display_width(prompt);
 
         let input_text = self.name_input.get_text();
         let cursor_pos = self.name_input.cursor_column();
@@ -77,11 +77,11 @@ impl RenameLayoutScreen {
         let mut cursor_position_in_line = prompt_len + cursor_pos;
 
         if let Some(max_width) = max_width {
-            if zellij_tile::graphemes::display_width(&text) > max_width {
+            if tessera_tile::graphemes::display_width(&text) > max_width {
                 let truncated_name =
                     truncate_with_ellipsis_start(input_text, max_width.saturating_sub(prompt_len));
                 text = format!("{}{}", prompt, truncated_name);
-                let truncated_len = zellij_tile::graphemes::display_width(&truncated_name);
+                let truncated_len = tessera_tile::graphemes::display_width(&truncated_name);
                 cursor_position_in_line = prompt_len + cursor_pos.min(truncated_len);
             }
         }

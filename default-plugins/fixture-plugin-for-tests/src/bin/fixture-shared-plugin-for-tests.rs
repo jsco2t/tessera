@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[allow(dead_code)]
 #[derive(Default)]
@@ -52,7 +52,7 @@ fn render_line(
     )
 }
 
-impl ZellijSharedPlugin for State {
+impl TesseraSharedPlugin for State {
     fn load(&mut self, configuration: BTreeMap<String, String>) {
         self.load_count += 1;
         self.configuration = configuration;
@@ -186,6 +186,6 @@ impl ZellijSharedPlugin for State {
         if collapse {
             set_self_collapsed(true);
         }
-        zellij_tile::component_print!("{}", render_line(self, rows, cols, slot_id, client_id));
+        tessera_tile::component_print!("{}", render_line(self, rows, cols, slot_id, client_id));
     }
 }

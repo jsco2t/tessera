@@ -1,7 +1,7 @@
 use crate::tab_marker::TabMarker;
-use zellij_tile::graphemes;
-use zellij_tile::prelude::*;
-use zellij_tile::ui_components::serialize_ribbon_with_style;
+use tessera_tile::graphemes;
+use tessera_tile::prelude::*;
+use tessera_tile::ui_components::serialize_ribbon_with_style;
 
 pub(crate) fn fit_tab_text(text: String, max_width: usize) -> String {
     if max_width == 0 || graphemes::display_width(&text) <= max_width {

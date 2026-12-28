@@ -1,7 +1,7 @@
 use super::{ErrorScreen, KeyResponse, LayoutListScreen, OptimisticUpdate, Screen};
 use crate::ui::{truncate_with_ellipsis_start, LayoutDetail};
 use crate::DisplayLayout;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Clone)]
 pub struct NewLayoutFromCurrentSessionScreen {
@@ -82,7 +82,7 @@ impl NewLayoutFromCurrentSessionScreen {
 
     fn update_layout_from_session(&mut self) -> Option<Screen> {
         let Ok(focused_pane_info) = get_focused_pane_info() else {
-            zellij_tile::component_eprintln!("Cannot retrieve focused tab info");
+            tessera_tile::component_eprintln!("Cannot retrieve focused tab info");
             return None;
         };
         let focused_tab_index = focused_pane_info.0;
@@ -165,7 +165,7 @@ impl NewLayoutFromCurrentSessionScreen {
         save_layout(layout_name.to_owned(), self.session_layout.clone(), false)
             .map_err(|err| format!("Failed to save layout '{}': {}", layout_name, err))?;
 
-        zellij_tile::component_eprintln!(
+        tessera_tile::component_eprintln!(
             "Successfully saved current session as layout: {}",
             layout_name
         );
@@ -266,13 +266,13 @@ impl NewLayoutFromCurrentSessionScreen {
         };
         let mut text = format!("Save as: {} (<r> Rename)", display_name);
         let mut cursor_position_in_line = 9 + cursor_pos;
-        if zellij_tile::graphemes::display_width(&text) > width {
+        if tessera_tile::graphemes::display_width(&text) > width {
             let truncated_display_name = truncate_with_ellipsis_start(
                 display_name,
                 width.saturating_sub(22), // size of text without the display name
             );
             text = format!("Save as: {} (<r> Rename)", truncated_display_name);
-            let truncated_len = zellij_tile::graphemes::display_width(&truncated_display_name);
+            let truncated_len = tessera_tile::graphemes::display_width(&truncated_display_name);
             cursor_position_in_line = 9 + cursor_pos.min(truncated_len);
         }
         (text, cursor_position_in_line)

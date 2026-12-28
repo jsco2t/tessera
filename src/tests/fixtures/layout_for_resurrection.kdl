@@ -2,7 +2,7 @@ layout {
     cwd "/tmp"
     tab name="Tab #1" focus=true {
         pane size=1 borderless=true {
-            plugin location="zellij:tab-bar"
+            plugin location="tessera:tab-bar"
         }
         pane split_direction="vertical" {
             pane cwd="/tmp" size="50%"
@@ -36,13 +36,13 @@ layout {
     }
     tab name="Tab #2" hide_floating_panes=true {
         pane size=1 borderless=true {
-            plugin location="zellij:tab-bar"
+            plugin location="tessera:tab-bar"
         }
         pane cwd="/tmp" focus=true
     }
     tab name="Tab #3" {
         pane size=1 borderless=true {
-            plugin location="zellij:tab-bar"
+            plugin location="tessera:tab-bar"
         }
         pane cwd="/tmp"
         floating_panes {
@@ -69,20 +69,20 @@ layout {
     }
     tab name="Tab #4" hide_floating_panes=true {
         pane size=1 borderless=true {
-            plugin location="zellij:tab-bar"
+            plugin location="tessera:tab-bar"
         }
         pane cwd="/tmp" focus=true
     }
     new_tab_template {
         pane size=1 borderless=true {
-            plugin location="zellij:tab-bar"
+            plugin location="tessera:tab-bar"
         }
         pane cwd="/tmp"
     }
     swap_tiled_layout name="vertical" {
         tab max_panes=4 {
             pane size=1 borderless=true {
-                plugin location="zellij:tab-bar"
+                plugin location="tessera:tab-bar"
             }
             pane {
                 pane split_direction="vertical" {
@@ -95,7 +95,7 @@ layout {
         }
         tab max_panes=7 {
             pane size=1 borderless=true {
-                plugin location="zellij:tab-bar"
+                plugin location="tessera:tab-bar"
             }
             pane {
                 pane split_direction="vertical" {
@@ -113,7 +113,7 @@ layout {
         }
         tab max_panes=11 {
             pane size=1 borderless=true {
-                plugin location="zellij:tab-bar"
+                plugin location="tessera:tab-bar"
             }
             pane {
                 pane split_direction="vertical" {
@@ -139,7 +139,7 @@ layout {
     swap_tiled_layout name="horizontal" {
         tab max_panes=4 {
             pane size=1 borderless=true {
-                plugin location="zellij:tab-bar"
+                plugin location="tessera:tab-bar"
             }
             pane {
                 pane
@@ -148,7 +148,7 @@ layout {
         }
         tab max_panes=7 {
             pane size=1 borderless=true {
-                plugin location="zellij:tab-bar"
+                plugin location="tessera:tab-bar"
             }
             pane {
                 pane {
@@ -166,7 +166,7 @@ layout {
         }
         tab max_panes=11 {
             pane size=1 borderless=true {
-                plugin location="zellij:tab-bar"
+                plugin location="tessera:tab-bar"
             }
             pane {
                 pane {
@@ -192,7 +192,7 @@ layout {
     swap_tiled_layout name="stacked" {
         tab min_panes=4 {
             pane size=1 borderless=true {
-                plugin location="zellij:tab-bar"
+                plugin location="tessera:tab-bar"
             }
             pane {
                 pane split_direction="vertical" {

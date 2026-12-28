@@ -1,6 +1,6 @@
 use super::keybind_utils::{KeybindProcessor, TooltipEntry};
-use zellij_tile::graphemes::display_width;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes::display_width;
+use tessera_tile::prelude::*;
 
 struct NormalComponent {
     entry: TooltipEntry,

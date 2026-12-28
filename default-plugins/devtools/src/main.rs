@@ -13,7 +13,7 @@ mod ui;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use table::{MouseResult, TableState};
 use tabs::{PluginsPage, Tab};
@@ -116,7 +116,7 @@ struct DevTools {
     plugins_page: PluginsPage,
     /// `None` while the permission prompt is open.
     permission: Option<PermissionStatus>,
-    zellij_version: String,
+    tessera_version: String,
     ids: Option<PluginIds>,
     tabs: Vec<TabInfo>,
     panes: PaneManifest,
@@ -163,9 +163,9 @@ struct DevTools {
 
 register_plugin!(DevTools);
 
-impl ZellijPlugin for DevTools {
+impl TesseraPlugin for DevTools {
     fn load(&mut self, _configuration: BTreeMap<String, String>) {
-        self.zellij_version = get_zellij_version();
+        self.tessera_version = get_tessera_version();
         self.ids = Some(get_plugin_ids());
         request_permission(&PERMISSIONS);
         subscribe(&SUBSCRIPTIONS);
@@ -732,7 +732,7 @@ impl DevTools {
         let report = report_for(self.diagnostics.as_ref(), Tab::Overview);
         let unsupported = report.and_then(memory::unsupported_sections);
         let overview = ui::Overview {
-            zellij_version: &self.zellij_version,
+            tessera_version: &self.tessera_version,
             ids: self.ids.as_ref(),
             tab_count: self.tabs.len(),
             counts: session::count_panes(&self.panes),

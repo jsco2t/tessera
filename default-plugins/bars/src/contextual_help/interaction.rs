@@ -1,4 +1,4 @@
-use zellij_tile::prelude::Mouse;
+use tessera_tile::prelude::Mouse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {

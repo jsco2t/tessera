@@ -1,0 +1,6 @@
+---
+source: tessera-integration-tests/tests/no_ui_fullscreen.rs
+expression: normalized(&grid_snapshot)
+---
+  █
+                                                                                                    

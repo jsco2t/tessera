@@ -1,4 +1,4 @@
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -42,7 +42,7 @@ impl Shared {
 impl Page {
     pub fn new_main_screen(
         link_executable: Rc<RefCell<String>>,
-        zellij_version: String,
+        tessera_version: String,
         base_mode: Rc<RefCell<InputMode>>,
         is_release_notes: bool,
         keybinding_state: Rc<RefCell<KeybindingState>>,
@@ -50,13 +50,13 @@ impl Page {
         let has_missing_binds = keybinding_state.borrow().has_missing_binds();
         let main_screen_builder: Rc<dyn Fn() -> Page> = Rc::new({
             let link_executable = link_executable.clone();
-            let zellij_version = zellij_version.clone();
+            let tessera_version = tessera_version.clone();
             let base_mode = base_mode.clone();
             let keybinding_state = keybinding_state.clone();
             move || {
                 Page::new_main_screen(
                     link_executable.clone(),
-                    zellij_version.clone(),
+                    tessera_version.clone(),
                     base_mode.clone(),
                     is_release_notes,
                     keybinding_state.clone(),
@@ -71,7 +71,7 @@ impl Page {
         Page::new()
             .main_screen()
             .with_kind(PageKind::MainScreen)
-            .with_title(main_screen_title(zellij_version.clone(), is_release_notes))
+            .with_title(main_screen_title(tessera_version.clone(), is_release_notes))
             .with_bulletin_list(BulletinList::new(whats_new_title()).with_items(vec![
                 main_menu_entry("Status", &shared, Page::new_inbox),
                 main_menu_entry("Session Previews", &shared, Page::new_session_previews),
@@ -85,11 +85,11 @@ impl Page {
             .with_paragraph(vec![ComponentLine::new(vec![
                 ActiveComponent::new(TextOrCustomRender::Text(Text::from("Fork Changelog: "))),
                 ActiveComponent::new(TextOrCustomRender::Text(changelog_link_unselected(
-                    zellij_version.clone(),
+                    tessera_version.clone(),
                 )))
                 .with_hover(TextOrCustomRender::CustomRender(
-                    Box::new(changelog_link_selected(zellij_version.clone())),
-                    Box::new(changelog_link_selected_len(zellij_version.clone())),
+                    Box::new(changelog_link_selected(tessera_version.clone())),
+                    Box::new(changelog_link_selected_len(tessera_version.clone())),
                 ))
                 .with_left_click_action(ClickAction::new_open_link(
                     CHANGELOG_LINK.to_owned(),
@@ -307,12 +307,12 @@ fn cancel_text() -> Text {
 }
 
 fn confirm_key_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!("\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4my", y + 1, x + 1);
+    tessera_tile::component_print!("\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4my", y + 1, x + 1);
     1
 }
 
 fn cancel_key_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!("\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mn", y + 1, x + 1);
+    tessera_tile::component_print!("\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mn", y + 1, x + 1);
     1
 }
 
@@ -323,13 +323,13 @@ fn single_character_len() -> usize {
 pub fn link(label: impl Into<String>, action: ClickAction) -> ActiveComponent {
     let label: String = label.into();
     let hover_label = label.clone();
-    let width = zellij_tile::graphemes::display_width(&label);
+    let width = tessera_tile::graphemes::display_width(&label);
     ActiveComponent::new(TextOrCustomRender::Text(
         Text::from(label.as_str()).color_range(3, ..),
     ))
     .with_hover(TextOrCustomRender::CustomRender(
         Box::new(move |x, y| {
-            zellij_tile::component_print!(
+            tessera_tile::component_print!(
                 "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4m{}",
                 y + 1,
                 x + 1,
@@ -399,12 +399,12 @@ fn feature_sentence(shared: &Shared) -> Vec<ComponentLine> {
                 .collect(),
         };
         for word in words {
-            let width = zellij_tile::graphemes::display_width(word.trim_end());
+            let width = tessera_tile::graphemes::display_width(word.trim_end());
             if line_width > 0 && line_width + width > FEATURE_SENTENCE_WIDTH {
                 lines.push(vec![]);
                 line_width = 0;
             }
-            line_width += zellij_tile::graphemes::display_width(&word);
+            line_width += tessera_tile::graphemes::display_width(&word);
             let component = match feature {
                 Some(feature) if feature_has_page(feature) => {
                     let shared = shared.clone();
@@ -716,7 +716,7 @@ fn render_error(error: &str, y: usize) {
     );
 }
 
-const CHANGELOG_LINK: &str = "https://github.com/jsco2t/zellij/blob/main/CHANGELOG.md";
+const CHANGELOG_LINK: &str = "https://github.com/jsco2t/tessera/blob/main/CHANGELOG.md";
 
 fn changelog_link_unselected(_version: String) -> Text {
     Text::from(CHANGELOG_LINK)
@@ -724,18 +724,18 @@ fn changelog_link_unselected(_version: String) -> Text {
 
 fn changelog_link_selected(_version: String) -> Box<dyn Fn(usize, usize) -> usize> {
     Box::new(move |x, y| {
-        zellij_tile::component_print!(
+        tessera_tile::component_print!(
             "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4m{}",
             y + 1,
             x + 1,
             CHANGELOG_LINK
         );
-        zellij_tile::graphemes::display_width(CHANGELOG_LINK)
+        tessera_tile::graphemes::display_width(CHANGELOG_LINK)
     })
 }
 
 fn changelog_link_selected_len(_version: String) -> Box<dyn Fn() -> usize> {
-    Box::new(move || zellij_tile::graphemes::display_width(CHANGELOG_LINK))
+    Box::new(move || tessera_tile::graphemes::display_width(CHANGELOG_LINK))
 }
 
 fn sponsors_link_text_unselected() -> Text {
@@ -743,7 +743,7 @@ fn sponsors_link_text_unselected() -> Text {
 }
 
 fn sponsors_link_text_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
+    tessera_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://github.com/sponsors/imsnif",
         y + 1,
         x + 1
@@ -865,11 +865,11 @@ impl TextOrCustomRender {
                 // This is drawn with raw escape sequences, so it gets a raw
                 // OSC 8 hyperlink around it.
                 if let Some(url) = link {
-                    zellij_tile::component_print!("\u{1b}]8;;{}\u{1b}\\", url);
+                    tessera_tile::component_print!("\u{1b}]8;;{}\u{1b}\\", url);
                 }
                 let text_len = render_fn(x, y);
                 if link.is_some() {
-                    zellij_tile::component_print!("\u{1b}]8;;\u{1b}\\");
+                    tessera_tile::component_print!("\u{1b}]8;;\u{1b}\\");
                 }
                 text_len
             },

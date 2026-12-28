@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use zellij_tile::prelude::*;
-use zellij_utils::input::config_blocks::mousebind_change_kdl_for;
-use zellij_utils::input::mousebinds::MouseBehaviour;
+use tessera_tile::prelude::*;
+use tessera_utils::input::config_blocks::mousebind_change_kdl_for;
+use tessera_utils::input::mousebinds::MouseBehaviour;
 
 use crate::action_picker::{ActionPicker, PickerResponse, DELETE_WIDTH};
 use crate::bindings_list::{scope_text, BindingsList, ListEntry, ListResponse, ListTexts};
@@ -1242,14 +1242,14 @@ mod action_parts_tests {
 
     #[test]
     fn the_quick_parser_reads_every_default_action_like_the_kdl_parser() {
-        let config = zellij_utils::input::config::Config::from_default_assets().unwrap();
+        let config = tessera_utils::input::config::Config::from_default_assets().unwrap();
         let mut texts: Vec<String> =
-            zellij_utils::input::config_blocks::keybinding_entries(&config, &config, None)
+            tessera_utils::input::config_blocks::keybinding_entries(&config, &config, None)
                 .into_iter()
                 .flat_map(|entry| entry.actions)
                 .collect();
         texts.extend(
-            zellij_utils::input::config_blocks::mousebinding_entries(&config, &config)
+            tessera_utils::input::config_blocks::mousebinding_entries(&config, &config)
                 .into_iter()
                 .flat_map(|entry| entry.actions),
         );
@@ -1281,7 +1281,7 @@ mod action_parts_tests {
         assert_eq!(
             behaviour_of("ResizeScroll \"increase\""),
             Some(MouseBehaviour::ResizeScroll(
-                zellij_utils::input::mousebinds::ResizeScrollDirection::Increase
+                tessera_utils::input::mousebinds::ResizeScrollDirection::Increase
             ))
         );
         assert_eq!(action_parts(""), None);

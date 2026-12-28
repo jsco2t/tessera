@@ -1,0 +1,6 @@
+---
+source: tessera-integration-tests/tests/initial_command.rs
+expression: normalized(&grid_snapshot)
+---
+initial-command output
+█

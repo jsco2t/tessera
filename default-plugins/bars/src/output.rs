@@ -1,6 +1,6 @@
 #[cfg(not(test))]
 pub fn emit(text: &str) {
-    zellij_tile::component_print!("{}", text);
+    tessera_tile::component_print!("{}", text);
 }
 
 #[cfg(test)]

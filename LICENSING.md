@@ -15,10 +15,9 @@ code, icons and other assets. Their copyright notices and license texts
 remain in their original files, including the vendored termwiz license.
 Retain applicable notices when redistributing Tessera.
 
-Historical references to Zellij, upstream release notes, contributor names,
-source URLs, Rust crate/API names, environment variables and `zellij:` component
-URLs are intentional. They preserve provenance or documented compatibility,
-as explained in [the migration guide](docs/MIGRATION.md).
+Historical Zellij references, upstream release notes, contributor names and
+source URLs document the origin of this code. For current Tessera names and
+configuration, see the [migration guide](docs/MIGRATION.md).
 
 The current Tessera pane/mosaic artwork replaces the active application logo and
 installer images. The original Zellij logo, theme and sponsor attributions in

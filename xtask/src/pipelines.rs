@@ -255,7 +255,7 @@ pub fn publish(sh: &Shell, flags: flags::Publish) -> anyhow::Result<()> {
         // Update default config
         sh.copy_file(
             project_dir
-                .join("zellij-utils")
+                .join("tessera-utils")
                 .join("assets")
                 .join("config")
                 .join("default.kdl"),
@@ -306,7 +306,7 @@ pub fn publish(sh: &Shell, flags: flags::Publish) -> anyhow::Result<()> {
 
                 let more_args = match *crate_name {
                     // This is needed for tessera to pick up the plugins from the assets included in
-                    // the released zellij-utils binary
+                    // the released tessera-utils binary
                     "." => Some("--no-default-features"),
                     _ => None,
                 };

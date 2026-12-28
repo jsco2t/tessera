@@ -2,8 +2,8 @@ use super::fixtures::Scene;
 use crate::output::take_captured;
 use crate::State;
 use std::collections::BTreeMap;
-use zellij_server::styled_snapshot::{plugin_grid, render_plugin_output};
-use zellij_tile::prelude::*;
+use tessera_server::styled_snapshot::{plugin_grid, render_plugin_output};
+use tessera_tile::prelude::*;
 
 pub const SLOT: SlotId = 1;
 pub const CLIENT: ClientId = 1;
@@ -170,7 +170,7 @@ impl Bar {
     pub fn column_of(&mut self, rows: usize, cols: usize, needle: &str) -> usize {
         for row in self.text_rows(rows, cols) {
             if let Some(byte_index) = row.find(needle) {
-                return zellij_tile::graphemes::display_width(&row[..byte_index]);
+                return tessera_tile::graphemes::display_width(&row[..byte_index]);
             }
         }
         panic!("{:?} is not on screen", needle);

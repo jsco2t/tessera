@@ -1,4 +1,4 @@
-use zellij_tile::prelude::{InputMode, SlotId};
+use tessera_tile::prelude::{InputMode, SlotId};
 
 pub fn automatic_mode(mode: InputMode, base: InputMode) -> bool {
     mode != base
@@ -23,6 +23,7 @@ pub struct Visit {
     pub pending: bool,
     pub slot: Option<SlotId>,
     pub due: Option<u64>,
+    pub saw_sidebar_focus: bool,
 }
 
 impl Visit {

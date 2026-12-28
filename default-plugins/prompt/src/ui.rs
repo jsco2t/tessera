@@ -1,7 +1,7 @@
 use serde_json::Value;
-use zellij_tile::graphemes;
-use zellij_tile::prelude::*;
-use zellij_utils::prompt::{ChoiceItem, MENU_CHOICE_FIELD, MENU_REMEMBER_FIELD};
+use tessera_tile::graphemes;
+use tessera_tile::prelude::*;
+use tessera_utils::prompt::{ChoiceItem, MENU_CHOICE_FIELD, MENU_REMEMBER_FIELD};
 
 use crate::form::FormScreen;
 use crate::outcome::{Answer, Outcome};
@@ -929,7 +929,7 @@ pub struct NumberScreen {
     error: Option<String>,
 }
 
-pub use zellij_utils::prompt::range_error;
+pub use tessera_utils::prompt::range_error;
 
 impl NumberScreen {
     pub fn new(
@@ -2187,7 +2187,7 @@ mod tests {
 
     #[test]
     fn a_confirm_grows_to_keep_a_long_path_on_one_line() {
-        let path = "/tmp/zellij-test/1234/config/tessera/layouts/team-workspace.kdl";
+        let path = "/tmp/tessera-test/1234/config/tessera/layouts/team-workspace.kdl";
         let message = StyledText::plain(format!("Deletes:\n{}", path));
         let wide = ConfirmScreen::new("Remove".to_owned(), &message, "Yes", "No", None);
         let (width, _) = wide.desired_size();

@@ -2,7 +2,7 @@ use crate::app::Effect;
 use crate::outcome::{reply_for, Answer, Outcome};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use zellij_utils::prompt::{
+use tessera_utils::prompt::{
     FormFieldKind, PipePrompt, PromptResult, PromptSpec, PromptValue, EXIT_ANSWERED,
     EXIT_CANCELLED, MENU_CHOICE_FIELD, MENU_REMEMBER_FIELD,
 };

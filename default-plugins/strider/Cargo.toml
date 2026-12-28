@@ -9,7 +9,7 @@ description = "A simplified ranger clone written as a Tessera plugin"
 license.workspace = true
 
 [dependencies]
-zellij-tile = { path = "../../zellij-tile" }
+tessera-tile = { path = "../../tessera-tile" }
 fuzzy-matcher = { workspace = true }
 unicode-width = { workspace = true }
 

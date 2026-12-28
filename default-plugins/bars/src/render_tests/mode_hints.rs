@@ -1,7 +1,7 @@
 use super::fixtures::*;
 use super::harness::{Bar, Report};
 use insta::assert_snapshot;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[test]
 fn hidden_bar_mode_hints_show_tmux_shortcuts() {

@@ -2,26 +2,26 @@ use std::collections::BTreeMap;
 
 use crate::painting::{Ink, PaintStyle, PaintedLine};
 use crate::session_indicator::SessionIndicator;
-use zellij_tile::graphemes::display_width;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes::display_width;
+use tessera_tile::prelude::*;
 
 pub(crate) const BRAND: &str = " Tessera ";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct BarPrefix {
-    pub hide_zellij: bool,
+    pub hide_tessera: bool,
     // None preserves each bar's original mode display.
     pub mode_indicator: Option<bool>,
 }
 
 impl BarPrefix {
     pub fn is_customized(self) -> bool {
-        self.hide_zellij || self.mode_indicator.is_some()
+        self.hide_tessera || self.mode_indicator.is_some()
     }
 
     pub fn from_configuration(configuration: &BTreeMap<String, String>) -> Self {
         Self {
-            hide_zellij: configuration.get("hide_zellij").map(String::as_str) == Some("true"),
+            hide_tessera: configuration.get("hide_tessera").map(String::as_str) == Some("true"),
             mode_indicator: configuration
                 .get("mode_indicator")
                 .and_then(|value| value.parse().ok()),
@@ -29,7 +29,7 @@ impl BarPrefix {
     }
 
     pub fn minimum_width(self) -> usize {
-        (if self.hide_zellij {
+        (if self.hide_tessera {
             0
         } else {
             display_width(BRAND)

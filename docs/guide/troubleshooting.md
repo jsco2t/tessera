@@ -29,8 +29,8 @@ shows the locations Tessera searches. See the [configuration paths](configuratio
 for the normal locations.
 
 If a command supplies `--config` or `--config-dir`, repeat the check with
-that option. The environment variables `ZELLIJ_CONFIG_FILE` and
-`ZELLIJ_CONFIG_DIR` can also set the paths. These names remain valid in
+that option. The environment variables `TESSERA_CONFIG_FILE` and
+`TESSERA_CONFIG_DIR` can also set the paths. These names remain valid in
 Tessera.
 
 ### Check an edited file
@@ -89,7 +89,7 @@ the selected layout in [Configuration](configuration.md).
 
 Run `tessera list-sessions` in the same environment and on the same
 machine where you started the session. If you opened it over SSH, list
-sessions over that SSH connection. An override such as `ZELLIJ_SOCKET_DIR`
+sessions over that SSH connection. An override such as `TESSERA_SOCKET_DIR`
 can also change which local sessions Tessera sees.
 
 - If the session is active, run `tessera attach` with its name.
@@ -106,9 +106,8 @@ reconnect, and restoration.
 
 ## A configuration comes from Zellij
 
-Start with the [migration guide](../MIGRATION.md). Tessera uses its own
-configuration and runtime paths. Some environment variable and component
-names retain their previous spelling. Verify the active paths before you
-copy settings.
+Start with the [migration guide](../MIGRATION.md). Verify Tessera's active paths
+before copying settings. Use Tessera's `TESSERA_*` variables and `tessera:`
+component URLs when adapting the copies.
 
 [Guide index](README.md) · [Configuration](configuration.md)

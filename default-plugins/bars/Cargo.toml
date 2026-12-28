@@ -14,14 +14,14 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 unicode-width = { workspace = true }
-zellij-tile = { path = "../../zellij-tile" }
+tessera-tile = { path = "../../tessera-tile" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 regex = { workspace = true }
 insta = "1.48"
-zellij-server = { workspace = true }
-zellij-utils = { workspace = true }
+tessera-server = { workspace = true }
+tessera-utils = { workspace = true }
 
 [lib]
 path = "src/main.rs"

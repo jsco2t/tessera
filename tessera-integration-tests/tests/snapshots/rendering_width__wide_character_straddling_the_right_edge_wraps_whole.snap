@@ -1,0 +1,8 @@
+---
+source: tessera-integration-tests/tests/rendering_width.rs
+expression: normalized(&grid_snapshot)
+---
+ Tessera  NORMAL (test)  Tab #1  + 
+$                                                                                                                    AB
+世界
+FIXTURE-END█

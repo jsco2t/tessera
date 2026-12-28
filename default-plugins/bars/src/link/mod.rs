@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 macro_rules! path_char {
     () => {
@@ -245,7 +245,7 @@ impl Link {
         let host_path = if absolute_path.is_absolute() {
             absolute_path.clone()
         } else {
-            zellij_tile::native::paths().cwd.join(&absolute_path)
+            tessera_tile::native::paths().cwd.join(&absolute_path)
         };
         let metadata = std::fs::metadata(&host_path).ok()?;
         Some((absolute_path, metadata))
@@ -819,7 +819,7 @@ mod tests {
     #[test]
     fn scan_directory_returns_entries() {
         use std::fs;
-        let dir = std::env::temp_dir().join("zellij_test_scan_dir");
+        let dir = std::env::temp_dir().join("tessera_test_scan_dir");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("file1.txt"), "").unwrap();

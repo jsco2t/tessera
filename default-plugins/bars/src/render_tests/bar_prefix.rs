@@ -2,8 +2,8 @@ use super::fixtures::{tabs, Scene, Theme, ALL_MODES};
 use super::harness::{Bar, Report};
 use crate::painting::visible_text;
 use insta::assert_snapshot;
-use zellij_tile::graphemes::display_width;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes::display_width;
+use tessera_tile::prelude::*;
 
 fn scene(mode: InputMode, simplified_ui: bool) -> Scene {
     Scene::default().with(|s| {
@@ -19,11 +19,28 @@ fn bar(style: &str, scene: Scene, show_mode: bool) -> Bar {
         &[
             ("role", "tab-bar"),
             ("tab_style", style),
-            ("hide_zellij", "true"),
+            ("hide_tessera", "true"),
             ("mode_indicator", if show_mode { "true" } else { "false" }),
         ],
         scene,
     )
+}
+
+#[test]
+fn the_tessera_brand_option_has_no_old_alias() {
+    let _host = crate::test_host::bind();
+    for (option, brand_visible) in [("hide_tessera", false), ("hide_zellij", true)] {
+        let mut bar = Bar::new(
+            &[("role", "tab-bar"), (option, "true")],
+            scene(InputMode::Normal, true),
+        );
+        let text = visible_text(&bar.raw(1, 120));
+        assert_eq!(
+            text.contains("Tessera"),
+            brand_visible,
+            "{option}: {text:?}"
+        );
+    }
 }
 
 #[test]
@@ -139,7 +156,7 @@ fn responsive_prefix_tracks_mode_events_and_slot_configuration() {
             &[
                 ("role", "tab-bar"),
                 ("tab_style", style),
-                ("hide_zellij", "false"),
+                ("hide_tessera", "false"),
                 ("mode_indicator", "false"),
             ],
         );

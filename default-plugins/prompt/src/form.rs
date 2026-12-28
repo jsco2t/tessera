@@ -1,6 +1,6 @@
 use serde_json::{Map, Value};
-use zellij_tile::prelude::*;
-use zellij_utils::prompt::{FormField, FormFieldKind, FormSpec};
+use tessera_tile::prelude::*;
+use tessera_utils::prompt::{FormField, FormFieldKind, FormSpec};
 
 use crate::outcome::{Answer, Outcome};
 use crate::request::Pattern;
@@ -683,7 +683,7 @@ impl FormScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zellij_utils::prompt::parse_form_spec;
+    use tessera_utils::prompt::parse_form_spec;
 
     fn key(bare_key: BareKey) -> KeyWithModifier {
         KeyWithModifier::new(bare_key)

@@ -1,11 +1,11 @@
 use regex::Regex;
 use serde_json::Value;
 use std::time::Duration;
-use zellij_utils::data::{PaneId, StyledText};
-pub use zellij_utils::prompt::split_lines;
+use tessera_utils::data::{PaneId, StyledText};
+pub use tessera_utils::prompt::split_lines;
 #[cfg(test)]
-use zellij_utils::prompt::strip_line_ending;
-use zellij_utils::prompt::{
+use tessera_utils::prompt::strip_line_ending;
+use tessera_utils::prompt::{
     self, parse_bool, ChoiceItem, FormSpec, PipePrompt, PromptElement, PromptSpec,
 };
 

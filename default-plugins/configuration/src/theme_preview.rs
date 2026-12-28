@@ -1,4 +1,4 @@
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 pub const PREVIEWED_THEME_SETTINGS: [SettingKey; 3] = [
     SettingKey::Theme,

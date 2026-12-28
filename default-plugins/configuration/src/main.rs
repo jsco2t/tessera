@@ -16,7 +16,7 @@ mod theme_sample;
 mod themes_screen;
 mod ui_components;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use keys_screen::KeysScreen;
 use settings_screen::SettingsScreen;
@@ -48,7 +48,7 @@ const WIZARD_EVENTS: [EventType; 6] = [
 
 register_plugin!(State);
 
-impl ZellijPlugin for State {
+impl TesseraPlugin for State {
     fn load(&mut self, configuration: BTreeMap<String, String>) {
         let is_setup_wizard = configuration
             .get("is_setup_wizard")

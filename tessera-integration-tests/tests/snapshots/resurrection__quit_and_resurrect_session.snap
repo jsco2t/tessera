@@ -1,0 +1,28 @@
+---
+source: tessera-integration-tests/tests/resurrection.rs
+expression: normalized(&grid_snapshot)
+---
+ Tessera (test)  alpha  beta  + 
+                           Pane #1                         │                           Pane #2
+                                                           │█
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │

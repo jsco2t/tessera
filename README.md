@@ -32,14 +32,11 @@ cargo install --path . --locked
 Or clone the current fork repository first:
 
 ```sh
-git clone https://github.com/jsco2t/zellij.git tessera
+git clone https://github.com/jsco2t/tessera.git tessera
 cd tessera
 cargo install --path . --locked
 ```
 
-The repository URL still contains `zellij`. Repository renaming, registry names
-and operating-system package registrations are separate maintainer actions;
-this documentation does not assume a published Tessera package or release.
 Upstream Zellij packages and the upstream download/launch script install Zellij.
 See [installation and packaging](docs/THIRD_PARTY_INSTALL.md) for details.
 
@@ -68,22 +65,25 @@ To return to an earlier local session automatically after a disconnection or ses
 closure, opt into [`reconnect_to_previous_session`](docs/session-reconnection.md).
 Deliberate Quit and Detach still return to your terminal.
 
-## Configuration and compatibility
+## Configuration
 
 Start with `tessera setup --check` to see the actual configuration and cache
 locations. On Linux, the usual configuration file is
-`~/.config/tessera/config.kdl`. To generate a fresh configuration:
+`~/.config/tessera/config.kdl`. If you are upgrading an earlier Tessera
+build or reusing settings from Zellij, review the
+[migration guide](docs/MIGRATION.md) before changing your configuration.
+
+To generate a configuration when the file does not exist:
 
 ```sh
 mkdir -p ~/.config/tessera
-tessera setup --dump-config > ~/.config/tessera/config.kdl
+(
+    set -C
+    tessera setup --dump-config > ~/.config/tessera/config.kdl
+)
 ```
 
-Review an existing configuration before replacing it. Existing users should read
-the [migration guide](docs/MIGRATION.md): default state paths are separate, live
-Zellij sessions are not transferred, and inherited legacy environment overrides
-need attention. The `ZELLIJ*` environment variables, `zellij:` builtin URLs and
-some Rust API names remain intentional compatibility interfaces.
+Tessera uses `TESSERA_*` environment variables and `tessera:` component URLs.
 
 Tessera's bundled UI components are statically linked Rust components. This fork
 does not load standalone WebAssembly plugins. See the [migration guide](docs/MIGRATION.md)
@@ -129,7 +129,7 @@ foundation on which Tessera is built. Its [documentation](https://zellij.dev/doc
 and [tutorials](https://zellij.dev/screencasts/) are useful background for shared
 concepts. They describe upstream Zellij and may differ from this fork.
 
-Report Tessera issues to [this fork's repository](https://github.com/jsco2t/zellij/issues).
+Report Tessera issues to [this fork's repository](https://github.com/jsco2t/tessera/issues).
 Upstream maintainers, community channels and sponsors do not imply support for or
 endorsement of Tessera. [GOVERNANCE.md](GOVERNANCE.md) preserves the upstream
 governance record as historical context. [CHANGELOG.md](CHANGELOG.md) retains

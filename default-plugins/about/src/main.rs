@@ -3,7 +3,7 @@ mod keybindings;
 mod onboarding;
 mod pages;
 mod tips;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use pages::Page;
 use rand::prelude::*;
@@ -25,7 +25,7 @@ const UI_COLUMNS: usize = 90;
 struct App {
     active_page: Page,
     link_executable: Rc<RefCell<String>>,
-    zellij_version: Rc<RefCell<String>>,
+    tessera_version: Rc<RefCell<String>>,
     base_mode: Rc<RefCell<InputMode>>,
     keybinding_state: Rc<RefCell<KeybindingState>>,
     tab_rows: usize,
@@ -41,7 +41,7 @@ struct App {
 impl Default for App {
     fn default() -> Self {
         let link_executable = Rc::new(RefCell::new("".to_owned()));
-        let zellij_version = Rc::new(RefCell::new("".to_owned()));
+        let tessera_version = Rc::new(RefCell::new("".to_owned()));
         let base_mode = Rc::new(RefCell::new(Default::default()));
         let keybinding_state = Rc::new(RefCell::new(Default::default()));
         App {
@@ -53,7 +53,7 @@ impl Default for App {
                 keybinding_state.clone(),
             ),
             link_executable,
-            zellij_version,
+            tessera_version,
             base_mode,
             keybinding_state,
             tab_rows: 0,
@@ -70,7 +70,7 @@ impl Default for App {
 
 register_plugin!(App);
 
-impl ZellijPlugin for App {
+impl TesseraPlugin for App {
     fn load(&mut self, configuration: BTreeMap<String, String>) {
         self.is_release_notes = configuration
             .get("is_release_notes")
@@ -91,7 +91,7 @@ impl ZellijPlugin for App {
         ]);
         let own_plugin_id = get_plugin_ids().plugin_id;
         self.own_plugin_id = Some(own_plugin_id);
-        *self.zellij_version.borrow_mut() = get_zellij_version();
+        *self.tessera_version.borrow_mut() = get_tessera_version();
         self.query_link_executable();
         self.active_page = if self.is_startup_tip {
             self.tip_index = rng().random_range(0..=MAX_TIP_INDEX);
@@ -133,7 +133,7 @@ impl ZellijPlugin for App {
                         },
                         None => "Failed to write config to disk.".to_string(),
                     };
-                    zellij_tile::component_eprintln!("{}", error);
+                    tessera_tile::component_eprintln!("{}", error);
                     self.error = Some(error);
                     should_render = true;
                 }
@@ -208,7 +208,7 @@ impl App {
     fn main_screen(&self) -> Page {
         Page::new_main_screen(
             self.link_executable.clone(),
-            self.zellij_version.borrow().clone(),
+            self.tessera_version.borrow().clone(),
             self.base_mode.clone(),
             self.is_release_notes,
             self.keybinding_state.clone(),
@@ -216,14 +216,14 @@ impl App {
     }
     fn main_screen_builder(&self) -> Rc<dyn Fn() -> Page> {
         let link_executable = self.link_executable.clone();
-        let zellij_version = self.zellij_version.clone();
+        let tessera_version = self.tessera_version.clone();
         let base_mode = self.base_mode.clone();
         let keybinding_state = self.keybinding_state.clone();
         let is_release_notes = self.is_release_notes;
         Rc::new(move || {
             Page::new_main_screen(
                 link_executable.clone(),
-                zellij_version.borrow().clone(),
+                tessera_version.borrow().clone(),
                 base_mode.clone(),
                 is_release_notes,
                 keybinding_state.clone(),
@@ -287,7 +287,7 @@ impl App {
             if self.is_release_notes {
                 rename_plugin_pane(
                     own_plugin_id,
-                    format!("Release Notes {}", self.zellij_version.borrow()),
+                    format!("Release Notes {}", self.tessera_version.borrow()),
                 );
             } else {
                 rename_plugin_pane(own_plugin_id, "About Tessera");

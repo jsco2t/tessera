@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use zellij_utils::prompt::{parse_bool, EXIT_ANSWERED, EXIT_CANCELLED, EXIT_ERROR, EXIT_TIMEOUT};
+use tessera_utils::prompt::{parse_bool, EXIT_ANSWERED, EXIT_CANCELLED, EXIT_ERROR, EXIT_TIMEOUT};
 
 use crate::request::{Request, Spec};
 

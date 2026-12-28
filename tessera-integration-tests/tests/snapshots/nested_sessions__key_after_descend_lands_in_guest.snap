@@ -1,0 +1,26 @@
+---
+source: tessera-integration-tests/tests/nested_sessions.rs
+expression: normalized(&guest_end_state)
+---
+ Tessera  NORMAL (test)  Tab #1  + 
+            Pane #1          │           Pane #2
+$                            │█
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │

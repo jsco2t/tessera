@@ -1,0 +1,548 @@
+use super::*;
+use tessera_utils::input::command::RunCommand;
+
+fn make_server() -> ServerOsInputOutput {
+    get_server_os_input().expect("failed to create server os input")
+}
+
+// --- Cross-platform command helpers ---
+
+#[allow(dead_code)]
+#[cfg(not(windows))]
+fn long_running_cmd() -> Command {
+    let mut cmd = Command::new("sleep");
+    cmd.arg("60");
+    cmd
+}
+
+#[allow(dead_code)]
+#[cfg(windows)]
+fn long_running_cmd() -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("timeout");
+    cmd.args(&["/T", "60"]);
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    cmd
+}
+
+#[allow(dead_code)]
+#[cfg(not(windows))]
+fn echo_cmd(msg: &str) -> Command {
+    let mut cmd = Command::new("echo");
+    cmd.arg(msg);
+    cmd
+}
+
+#[allow(dead_code)]
+#[cfg(windows)]
+fn echo_cmd(msg: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("cmd");
+    cmd.args(&["/C", "echo", msg]);
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    cmd
+}
+
+#[allow(dead_code)]
+#[cfg(not(windows))]
+fn stdin_reader_cmd() -> Command {
+    let mut cmd = Command::new("cat");
+    cmd.stdin(std::process::Stdio::piped());
+    cmd
+}
+
+#[allow(dead_code)]
+#[cfg(windows)]
+fn stdin_reader_cmd() -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("findstr");
+    cmd.arg("/R").arg(".*");
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    cmd
+}
+
+#[test]
+fn get_cwd() {
+    let server = make_server();
+
+    let pid = std::process::id();
+    assert!(
+        server.get_cwd(pid).is_some(),
+        "Get current working directory from PID {}",
+        pid
+    );
+}
+
+// --- Signal delivery tests ---
+
+#[cfg(not(windows))]
+fn assert_child_signal<E: std::fmt::Debug>(
+    mut child: std::process::Child,
+    signal_result: std::result::Result<(), E>,
+    expected_signal: i32,
+) {
+    use std::os::unix::process::ExitStatusExt;
+    let cleanup = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        child.wait().expect("failed to reap signal-test child");
+    };
+    if let Err(error) = signal_result {
+        cleanup(&mut child);
+        panic!("failed to send signal: {error:?}");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                assert_eq!(status.signal(), Some(expected_signal));
+                return;
+            },
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            },
+            other => {
+                cleanup(&mut child);
+                panic!("child did not exit after signal: {other:?}");
+            },
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn kill_sends_sighup_to_process() {
+    let server = make_server();
+    let child = long_running_cmd()
+        .spawn()
+        .expect("failed to spawn long-running process");
+    let sent = server.kill(child.id());
+    assert_child_signal(child, sent, libc::SIGHUP);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn force_kill_sends_sigkill_to_process() {
+    let server = make_server();
+    let child = long_running_cmd()
+        .spawn()
+        .expect("failed to spawn long-running process");
+    let sent = server.force_kill(child.id());
+    assert_child_signal(child, sent, libc::SIGKILL);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn send_sigint_to_process() {
+    let server = make_server();
+    let child = stdin_reader_cmd()
+        .spawn()
+        .expect("failed to spawn stdin-reader process");
+    let sent = server.send_sigint(child.id());
+    assert_child_signal(child, sent, libc::SIGINT);
+}
+
+#[test]
+fn spawn_and_read_output() {
+    use crate::panes::PaneId;
+    use tessera_utils::input::command::TerminalAction;
+
+    let server = make_server();
+    let test_message = "hello_tessera_test";
+
+    #[cfg(not(windows))]
+    let cmd = RunCommand {
+        command: PathBuf::from("echo"),
+        args: vec![test_message.to_string()],
+        ..Default::default()
+    };
+    #[cfg(windows)]
+    let cmd = RunCommand {
+        command: PathBuf::from("cmd"),
+        args: vec![
+            "/K".to_string(),
+            "echo".to_string(),
+            test_message.to_string(),
+        ],
+        ..Default::default()
+    };
+
+    let action = TerminalAction::RunCommand(cmd);
+    let quit_cb: Box<dyn Fn(PaneId, Option<i32>, RunCommand) + Send> =
+        Box::new(|_pane_id, _exit_status, _run_command| {});
+
+    let (_terminal_id, mut reader, _child_pid) = server
+        .spawn_terminal(action, quit_cb, None, &Default::default())
+        .expect("spawn_terminal should succeed");
+
+    // Read output from the spawned terminal
+    let mut output = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        loop {
+            if std::time::Instant::now() > deadline {
+                break;
+            }
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                reader.read_chunk(4096),
+            )
+            .await
+            {
+                Ok(Ok(bytes)) if bytes.is_empty() => break,
+                Ok(Ok(bytes)) => {
+                    output.extend_from_slice(&bytes);
+                    let s = String::from_utf8_lossy(&output);
+                    if s.contains(test_message) {
+                        break;
+                    }
+                },
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    // timeout — check if we already have enough
+                    let s = String::from_utf8_lossy(&output);
+                    if s.contains(test_message) {
+                        break;
+                    }
+                },
+            }
+        }
+    });
+
+    let output_str = String::from_utf8_lossy(&output);
+    assert!(
+        output_str.contains(test_message),
+        "expected output to contain '{}', got: '{}'",
+        test_message,
+        output_str
+    );
+}
+
+// Run with the server process's stdin redirected to NUL. Its pane must still read the pseudo console.
+#[cfg(windows)]
+#[test]
+#[ignore = "run by a_pane_shell_reads_the_pseudo_console_even_when_the_server_input_is_redirected"]
+fn an_interactive_shell_in_a_pane_waits_for_input() {
+    use crate::panes::PaneId;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tessera_utils::input::command::TerminalAction;
+
+    let server = make_server();
+    let exited = Arc::new(AtomicBool::new(false));
+    let quit_cb: Box<dyn Fn(PaneId, Option<i32>, RunCommand) + Send> = Box::new({
+        let exited = exited.clone();
+        move |_pane_id, _exit_status, _run_command| exited.store(true, Ordering::SeqCst)
+    });
+    let cmd = RunCommand {
+        command: PathBuf::from("cmd"),
+        ..Default::default()
+    };
+    let (_terminal_id, _reader, child_pid) = server
+        .spawn_terminal(
+            TerminalAction::RunCommand(cmd),
+            quit_cb,
+            None,
+            &Default::default(),
+        )
+        .expect("spawn_terminal should succeed");
+
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let still_running = !exited.load(Ordering::SeqCst);
+    if let Some(child_pid) = child_pid {
+        let _ = server.force_kill(child_pid);
+    }
+    assert!(
+        still_running,
+        "the shell exited at once: it read the server's own stdin instead of the pseudo console"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_pane_shell_reads_the_pseudo_console_even_when_the_server_input_is_redirected() {
+    let module = module_path!()
+        .split_once("::")
+        .map_or(module_path!(), |(_crate, path)| path);
+    let output = Command::new(std::env::current_exe().expect("the test binary has a path"))
+        .args([
+            "--exact",
+            &format!("{}::an_interactive_shell_in_a_pane_waits_for_input", module),
+            "--ignored",
+            "--nocapture",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("failed to run the test binary with its stdin on NUL");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn tcgetpgrp_returns_foreground_group() {
+    use crate::panes::PaneId;
+    use tessera_utils::input::command::TerminalAction;
+
+    let server = make_server();
+
+    // `login_tty` in the child makes the spawned command the controlling terminal's
+    // foreground process group, so tcgetpgrp(master) should return its pid
+    let cmd = RunCommand {
+        command: PathBuf::from("sleep"),
+        args: vec!["60".to_string()],
+        ..Default::default()
+    };
+    let quit_cb: Box<dyn Fn(PaneId, Option<i32>, RunCommand) + Send> = Box::new(|_, _, _| {});
+    let (terminal_id, _reader, child_pid) = server
+        .spawn_terminal(
+            TerminalAction::RunCommand(cmd),
+            quit_cb,
+            None,
+            &Default::default(),
+        )
+        .expect("spawn_terminal should succeed");
+
+    // poll (bounded to ~2s) for the child to finish setting up its controlling terminal
+    let mut fpgid = None;
+    for _ in 0..100 {
+        fpgid = server.pty_backend.tcgetpgrp(terminal_id);
+        let ready = match (fpgid, child_pid) {
+            (Some(p), Some(child_pid)) => p > 0 && p as u32 == child_pid,
+            (Some(p), None) => p > 0,
+            _ => false,
+        };
+        if ready {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        matches!(fpgid, Some(p) if p > 0),
+        "tcgetpgrp should return the foreground process group, got {:?}",
+        fpgid
+    );
+    if let (Some(fpgid), Some(child_pid)) = (fpgid, child_pid) {
+        assert_eq!(
+            fpgid as u32, child_pid,
+            "the spawned command leads its own foreground group"
+        );
+    }
+
+    // An unknown terminal id has no fd and must not panic.
+    assert_eq!(server.pty_backend.tcgetpgrp(u32::MAX), None);
+
+    if let Some(child_pid) = child_pid {
+        let _ = server.force_kill(child_pid);
+    }
+}
+
+#[test]
+fn client_buffer_refuses_messages_when_limit_is_reached() {
+    let (buffer, receiver) = client_buffer(CLIENT_BUFFER_LIMIT);
+    let msg = || ServerToClientMsg::Exit {
+        exit_reason: ExitReason::Normal,
+    };
+    for _ in 0..CLIENT_BUFFER_LIMIT {
+        assert!(buffer.try_send(msg()).is_ok());
+    }
+    assert!(matches!(
+        buffer.try_send(msg()).unwrap_err().as_ref(),
+        TrySendError::Full(_)
+    ));
+    assert!(matches!(
+        buffer.try_send(msg()).unwrap_err().as_ref(),
+        TrySendError::Full(_)
+    ));
+    assert!(receiver.recv().is_some());
+    assert!(buffer.try_send(msg()).is_ok());
+    assert!(matches!(
+        buffer.try_send(msg()).unwrap_err().as_ref(),
+        TrySendError::Full(_)
+    ));
+}
+
+#[test]
+fn the_backlog_counts_messages_not_yet_written_to_the_client() {
+    let (buffer, receiver) = client_buffer(CLIENT_BUFFER_LIMIT);
+    let msg = || ServerToClientMsg::Exit {
+        exit_reason: ExitReason::Normal,
+    };
+    assert_eq!(buffer.backlog(), 0);
+    for _ in 0..3 {
+        buffer.try_send(msg()).unwrap();
+    }
+    assert_eq!(buffer.backlog(), 3);
+    assert!(receiver.recv().is_some());
+    assert_eq!(buffer.backlog(), 2);
+}
+
+#[test]
+fn client_buffer_reports_disconnect_when_receiver_is_gone() {
+    let (buffer, receiver) = client_buffer(CLIENT_BUFFER_LIMIT);
+    drop(receiver);
+    let result = buffer.try_send(ServerToClientMsg::Exit {
+        exit_reason: ExitReason::Normal,
+    });
+    assert!(matches!(
+        result.unwrap_err().as_ref(),
+        TrySendError::Disconnected(_)
+    ));
+    assert_eq!(buffer.queued.load(Ordering::Acquire), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_pane_environment_is_added_to_and_removed_from_the_child_environment() {
+    use crate::os_input_output::PaneEnv;
+    use crate::panes::PaneId;
+    use tessera_utils::input::command::TerminalAction;
+
+    let server = make_server();
+    let cmd = RunCommand {
+        command: PathBuf::from("sh"),
+        args: vec![
+            "-c".to_string(),
+            "echo \"start:${TESSERA_PANE_ENV_TEST}:${HOME-unset}:end\"".to_string(),
+        ],
+        ..Default::default()
+    };
+    let mut pane_env = PaneEnv::new();
+    pane_env.insert(
+        "TESSERA_PANE_ENV_TEST".to_owned(),
+        Some("from the config".to_owned()),
+    );
+    pane_env.insert("HOME".to_owned(), None);
+    let quit_cb: Box<dyn Fn(PaneId, Option<i32>, RunCommand) + Send> = Box::new(|_, _, _| {});
+    let (_terminal_id, mut reader, _child_pid) = server
+        .spawn_terminal(TerminalAction::RunCommand(cmd), quit_cb, None, &pane_env)
+        .expect("spawn_terminal should succeed");
+    let expected = "start:from the config:unset:end";
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let output = rt.block_on(async {
+        let mut output = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline
+            && !String::from_utf8_lossy(&output).contains(expected)
+        {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                reader.read_chunk(4096),
+            )
+            .await
+            {
+                Ok(Ok(bytes)) if bytes.is_empty() => break,
+                Ok(Ok(bytes)) => output.extend_from_slice(&bytes),
+                Ok(Err(_)) => break,
+                Err(_) => {},
+            }
+        }
+        String::from_utf8_lossy(&output).to_string()
+    });
+    assert!(output.contains(expected), "got: '{}'", output);
+    assert!(std::env::var("TESSERA_PANE_ENV_TEST").is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn the_resurrect_hook_keeps_the_quotes_in_its_command() {
+    let output = run_command_hook("vim foo.txt", r#"echo "%RESURRECT_COMMAND%""#).unwrap();
+    assert_eq!(output, r#""vim foo.txt""#);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_resurrect_hook_runs_only_for_the_commands_in_panes() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("hook-runs.log");
+    let hook = format!(r#"echo x>>"{}" & echo %RESURRECT_COMMAND%"#, log.display());
+    // This test process stands in for a pane's shell, and the child for its command.
+    let mut child = stdin_reader_cmd().spawn().unwrap();
+    let cmds = make_server().get_foreground_cmds(&[(1, std::process::id())], &Some(hook));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(cmds.contains_key(&1), "{:?}", cmds);
+    let runs = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(runs.lines().count(), 1, "{}", runs);
+}
+
+#[test]
+fn full_client_buffer_preserves_rejected_payload_and_recovers_capacity() {
+    let (buffer, receiver) = client_buffer(1);
+    let first = ServerToClientMsg::Render {
+        content: "first\nframe".into(),
+    };
+    let rejected = ServerToClientMsg::Render {
+        content: "retry\n\u{1b}[31mframe".into(),
+    };
+    buffer.try_send(first.clone()).unwrap();
+    let error = buffer.try_send(rejected.clone()).unwrap_err();
+    match error.as_ref() {
+        TrySendError::Full(message) => assert_eq!(message, &rejected),
+        other => panic!("wrong send failure: {other:?}"),
+    }
+    assert_eq!(buffer.backlog(), 1);
+    assert_eq!(receiver.recv(), Some(first));
+    assert_eq!(buffer.backlog(), 0);
+    buffer.try_send(rejected.clone()).unwrap();
+    assert_eq!(receiver.recv(), Some(rejected));
+    assert_eq!(buffer.backlog(), 0);
+}
+
+#[test]
+fn disconnected_client_buffer_preserves_rejected_payload_and_rolls_back_backlog() {
+    let (buffer, receiver) = client_buffer(1);
+    drop(receiver);
+    let rejected = ServerToClientMsg::Render {
+        content: "disconnected\nframe".into(),
+    };
+    for _ in 0..2 {
+        let error = buffer.try_send(rejected.clone()).unwrap_err();
+        match error.as_ref() {
+            TrySendError::Disconnected(message) => assert_eq!(message, &rejected),
+            other => panic!("wrong send failure: {other:?}"),
+        }
+        assert_eq!(buffer.backlog(), 0);
+    }
+}
+
+#[test]
+fn a_full_client_buffer_keeps_full_priority_when_the_receiver_also_disconnects() {
+    let (buffer, receiver) = client_buffer(1);
+    buffer.try_send(ServerToClientMsg::Connected).unwrap();
+    drop(receiver);
+    let rejected = ServerToClientMsg::Render {
+        content: "full before disconnected".into(),
+    };
+    let error = buffer.try_send(rejected.clone()).unwrap_err();
+    match error.as_ref() {
+        TrySendError::Full(message) => assert_eq!(message, &rejected),
+        other => panic!("wrong send failure priority: {other:?}"),
+    }
+    assert_eq!(buffer.backlog(), 1);
+}
+
+#[test]
+fn rejected_client_messages_do_not_enlarge_every_send_result() {
+    let (buffer, receiver) = client_buffer(1);
+    drop(receiver);
+    let error = buffer.try_send(ServerToClientMsg::Connected).unwrap_err();
+    assert!(
+        std::mem::size_of_val(&error) <= 128,
+        "send error size: {}",
+        std::mem::size_of_val(&error)
+    );
+}

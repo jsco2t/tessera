@@ -3,7 +3,7 @@ mod layout_list;
 mod new_layout_from_session;
 mod rename_layout;
 
-use zellij_tile::prelude::LayoutMetadata;
+use tessera_tile::prelude::LayoutMetadata;
 
 pub use import_layout::ImportLayoutScreen;
 pub use layout_list::LayoutListScreen;

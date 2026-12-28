@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 thread_local! {
     static COLORS: RefCell<Vec<(AttentionStatus, [u8; 3])>> = const { RefCell::new(vec![]) };

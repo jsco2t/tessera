@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TreeNode {

@@ -1,6 +1,6 @@
 use crate::DisplayLayout;
-use zellij_tile::graphemes;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes;
+use tessera_tile::prelude::*;
 
 pub fn truncate_with_ellipsis(text: &str, max_width: usize) -> String {
     if max_width <= 3 {

@@ -1,4 +1,4 @@
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -402,58 +402,58 @@ impl Page {
             .main_screen()
             .with_title(Text::from("Tessera Tip #9").color_range(0, ..))
             .with_paragraph(vec![
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("For resources from the upstream Zellij community, see:"),
+                ))]),
                 ComponentLine::new(vec![
                     ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("For plugins, integrations and tutorials created by the community, check out the")
-                    ))
-                ]),
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("Awesome-tessera repository: ")
-                            .color_range(2, ..=39)
+                        Text::from("Upstream Awesome Zellij: ").color_range(2, ..),
                     )),
-                    ActiveComponent::new(TextOrCustomRender::Text(Text::from("https://github.com/zellij-org/awesome-zellij")))
-                        .with_hover(TextOrCustomRender::CustomRender(
-                            Box::new(awesome_zellij_link_text_selected),
-                            Box::new(awesome_zellij_link_text_selected_len),
-                        ))
-                        .with_left_click_action(ClickAction::new_open_link(
-                            "https://github.com/zellij-org/awesome-zellij".to_owned(),
-                            link_executable.clone(),
-                        )),
+                    ActiveComponent::new(TextOrCustomRender::Text(Text::from(
+                        "https://github.com/zellij-org/awesome-zellij",
+                    )))
+                    .with_hover(TextOrCustomRender::CustomRender(
+                        Box::new(upstream_awesome_link_text_selected),
+                        Box::new(upstream_awesome_link_text_selected_len),
+                    ))
+                    .with_left_click_action(ClickAction::new_open_link(
+                        "https://github.com/zellij-org/awesome-zellij".to_owned(),
+                        link_executable.clone(),
+                    )),
                 ]),
             ])
             .with_paragraph(vec![
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("Upstream Zellij community:")
-                            .color_range(2, ..)
-                    ))
-                ]),
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("Upstream Zellij community:").color_range(2, ..),
+                ))]),
                 ComponentLine::new(vec![
                     ActiveComponent::new(TextOrCustomRender::Text(Text::from("Discord: "))),
-                    ActiveComponent::new(TextOrCustomRender::Text(Text::from("https://discord.com/invite/CrUAFH3")))
-                        .with_hover(TextOrCustomRender::CustomRender(
-                            Box::new(discord_link_text_selected),
-                            Box::new(discord_link_text_selected_len),
-                        ))
-                        .with_left_click_action(ClickAction::new_open_link(
-                            "https://discord.com/invite/CrUAFH3".to_owned(),
-                            link_executable.clone(),
-                        )),
+                    ActiveComponent::new(TextOrCustomRender::Text(Text::from(
+                        "https://discord.com/invite/CrUAFH3",
+                    )))
+                    .with_hover(TextOrCustomRender::CustomRender(
+                        Box::new(discord_link_text_selected),
+                        Box::new(discord_link_text_selected_len),
+                    ))
+                    .with_left_click_action(ClickAction::new_open_link(
+                        "https://discord.com/invite/CrUAFH3".to_owned(),
+                        link_executable.clone(),
+                    )),
                 ]),
                 ComponentLine::new(vec![
                     ActiveComponent::new(TextOrCustomRender::Text(Text::from("Matrix: "))),
-                    ActiveComponent::new(TextOrCustomRender::Text(Text::from("https://matrix.to/#/#zellij_general:matrix.org")))
-                        .with_hover(TextOrCustomRender::CustomRender(
-                            Box::new(matrix_link_text_selected),
-                            Box::new(matrix_link_text_selected_len),
-                        ))
-                        .with_left_click_action(ClickAction::new_open_link(
-                            "https://matrix.to/#/#zellij_general:matrix.org".to_owned(),
-                            link_executable.clone(),
-                        )),
-                ])
+                    ActiveComponent::new(TextOrCustomRender::Text(Text::from(
+                        "https://matrix.to/#/#zellij_general:matrix.org",
+                    )))
+                    .with_hover(TextOrCustomRender::CustomRender(
+                        Box::new(matrix_link_text_selected),
+                        Box::new(matrix_link_text_selected_len),
+                    ))
+                    .with_left_click_action(ClickAction::new_open_link(
+                        "https://matrix.to/#/#zellij_general:matrix.org".to_owned(),
+                        link_executable.clone(),
+                    )),
+                ]),
             ])
             .with_paragraph(vec![ComponentLine::new(vec![
                 ActiveComponent::new(TextOrCustomRender::Text(support_the_developer_text())),
@@ -584,14 +584,14 @@ impl Page {
                 ]),
             ])
             .with_paragraph(vec![ComponentLine::new(vec![
-                ActiveComponent::new(TextOrCustomRender::Text(Text::from("To learn more about plugins: ").color_range(2, ..))),
-                ActiveComponent::new(TextOrCustomRender::Text(Text::from("https://zellij.dev/documentation/plugins")))
+                ActiveComponent::new(TextOrCustomRender::Text(Text::from("To learn more: ").color_range(2, ..))),
+                ActiveComponent::new(TextOrCustomRender::Text(Text::from(NATIVE_COMPONENTS_GUIDE)))
                     .with_hover(TextOrCustomRender::CustomRender(
                         Box::new(plugin_docs_link_text_selected),
                         Box::new(plugin_docs_link_text_selected_len),
                     ))
                     .with_left_click_action(ClickAction::new_open_link(
-                        "https://zellij.dev/documentation/plugins".to_owned(),
+                        concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/MIGRATION.md#native-components-and-rust-apis").to_owned(),
                         link_executable.clone(),
                     )),
             ])])
@@ -618,7 +618,7 @@ fn sponsors_link_text_unselected() -> Text {
 }
 
 fn sponsors_link_text_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
+    tessera_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://github.com/sponsors/imsnif",
         y + 1,
         x + 1
@@ -630,21 +630,24 @@ fn sponsors_link_text_selected_len() -> usize {
     34
 }
 
+const NATIVE_COMPONENTS_GUIDE: &str = "Tessera native component guide";
+
 fn plugin_docs_link_text_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
-        "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://zellij.dev/documentation/plugins",
+    tessera_tile::component_print!(
+        "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4m{}",
         y + 1,
-        x + 1
+        x + 1,
+        NATIVE_COMPONENTS_GUIDE,
     );
-    40
+    NATIVE_COMPONENTS_GUIDE.len()
 }
 
 fn plugin_docs_link_text_selected_len() -> usize {
-    40
+    NATIVE_COMPONENTS_GUIDE.len()
 }
 
-fn awesome_zellij_link_text_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
+fn upstream_awesome_link_text_selected(x: usize, y: usize) -> usize {
+    tessera_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://github.com/zellij-org/awesome-zellij",
         y + 1,
         x + 1
@@ -652,12 +655,12 @@ fn awesome_zellij_link_text_selected(x: usize, y: usize) -> usize {
     44
 }
 
-fn awesome_zellij_link_text_selected_len() -> usize {
+fn upstream_awesome_link_text_selected_len() -> usize {
     44
 }
 
 fn discord_link_text_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
+    tessera_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://discord.com/invite/CrUAFH3",
         y + 1,
         x + 1
@@ -670,7 +673,7 @@ fn discord_link_text_selected_len() -> usize {
 }
 
 fn matrix_link_text_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
+    tessera_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://matrix.to/#/#zellij_general:matrix.org",
         y + 1,
         x + 1
@@ -683,7 +686,7 @@ fn matrix_link_text_selected_len() -> usize {
 }
 
 fn stacked_resize_screencast_link_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
+    tessera_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://zellij.dev/tutorials/stacked-resize",
         y + 1,
         x + 1
@@ -696,7 +699,7 @@ fn stacked_resize_screencast_link_selected_len() -> usize {
 }
 
 fn theme_link_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
+    tessera_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://zellij.dev/documentation/themes",
         y + 1,
         x + 1
@@ -708,7 +711,7 @@ fn theme_link_selected_len() -> usize {
 }
 
 fn theme_list_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
+    tessera_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://zellij.dev/documentation/theme-list",
         y + 1,
         x + 1
@@ -726,7 +729,7 @@ fn support_the_developer_text() -> Text {
 
 fn screencasts_link_selected() -> Box<dyn Fn(usize, usize) -> usize> {
     Box::new(move |x, y| {
-        zellij_tile::component_print!(
+        tessera_tile::component_print!(
             "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://zellij.dev/screencasts",
             y + 1,
             x + 1,

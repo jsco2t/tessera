@@ -1,9 +1,9 @@
 plugins {
-    example-plugin location="zellij:example-plugin"
+    example-plugin location="tessera:example-plugin"
 }
 
 load_plugins {
-    "zellij:example-plugin"
+    "tessera:example-plugin"
 }
 
 keybinds {

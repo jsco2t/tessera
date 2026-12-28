@@ -5,7 +5,7 @@ component. Its settings apply to the pane that loads the alias.
 
 | Plugin option | Behavior |
 | --- | --- |
-| `hide_zellij true` | Remove the ` Tessera ` prefix and reclaim its columns. Defaults to `false`. |
+| `hide_tessera true` | Remove the ` Tessera ` prefix and reclaim its columns. Defaults to `false`. |
 | `mode_indicator true` | Put a responsive, colored mode indicator at the start of the bar, after branding if branding is enabled. |
 | `mode_indicator false` | Hide the mode indicator. |
 | `tab_style "powerline"` | Draw powerline separators between tabs. |
@@ -48,9 +48,9 @@ to the existing `plugins` block in `~/.config/tessera/config.kdl`.
 
 ```kdl
 plugins {
-    tab-bar location="zellij:bars" {
+    tab-bar location="tessera:bars" {
         role "tab-bar"
-        hide_zellij true
+        hide_tessera true
         mode_indicator true
         tab_style "simple"
         contextual_help true
@@ -58,7 +58,7 @@ plugins {
 }
 ```
 
-The alias can also set `hide_zellij true` for either bundled top layout. In a
+The alias can also set `hide_tessera true` for either bundled top layout. In a
 custom layout, combine it with `mode_indicator false` to hide both labels.
 Each attached client renders its own current input mode and width.
 
@@ -85,5 +85,4 @@ cargo fmt --all -- --check
 
 The bars tests cover all 15 modes, Unicode tab names, attention, optional
 branding and mode display, resize behavior down to one column, RGB and indexed
-theme colors, mode updates, and click regions. The legacy `hide_zellij` option
-name is retained for configuration compatibility; it controls the Tessera prefix.
+theme colors, mode updates, and click regions.

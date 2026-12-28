@@ -1,6 +1,6 @@
 //! Memory tab: the diagnostics report's Panes and Memory sections.
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::session::{pane_label, tab_name};
 

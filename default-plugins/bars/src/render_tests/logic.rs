@@ -1,7 +1,7 @@
 use super::fixtures::*;
 use super::harness::{Bar, Report};
 use insta::assert_snapshot;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 fn layout_scenes() -> Vec<(&'static str, Scene)> {
     vec![

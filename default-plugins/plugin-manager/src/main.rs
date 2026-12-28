@@ -1,7 +1,7 @@
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
-use zellij_tile::graphemes;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes;
+use tessera_tile::prelude::*;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -96,7 +96,8 @@ impl NewPluginScreen {
             Text::from(text).color_range(2, ..=16).color_range(0, 18..)
         };
         print_text_with_coordinates(url_field, 0, 2, None, None);
-        let url_helper = NestedListItem::new(Text::from("Use zellij:<name> or a configured alias"));
+        let url_helper =
+            NestedListItem::new(Text::from("Use tessera:<name> or a configured alias"));
         print_nested_list_with_coordinates(vec![url_helper], 0, 3, None, None);
     }
     fn render_configuration_title(&self) {
@@ -274,7 +275,7 @@ impl NewPluginScreen {
             PaletteColor::Rgb((r, g, b)) => format!("\u{1b}[48;2;{};{};{}m\u{1b}[0K", r, g, b),
             PaletteColor::EightBit(color) => format!("\u{1b}[48;5;{}m\u{1b}[0K", color),
         };
-        zellij_tile::component_println!(
+        tessera_tile::component_println!(
             "\u{1b}[{};{}H{}",
             y_coordinates + 1,
             key_shortcuts_text_len + 1,
@@ -492,7 +493,7 @@ struct State {
 
 register_plugin!(State);
 
-impl ZellijPlugin for State {
+impl TesseraPlugin for State {
     fn load(&mut self, configuration: BTreeMap<String, String>) {
         self.userspace_configuration = configuration;
         subscribe(&[

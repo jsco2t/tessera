@@ -1,4 +1,4 @@
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 pub struct MultiLineErrorMessage {
     message: Vec<String>,

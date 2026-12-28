@@ -1,6 +1,6 @@
 //! Shared attention presentation. Timers advance frames, never session discovery.
 use std::collections::BTreeMap;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 pub const FRAME_MS: u64 = 100;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mark {
@@ -326,7 +326,7 @@ mod lifecycle_tests {
                         },
                         ..item.clone()
                     },
-                    host: Some(zellij_tile::prelude::remote::RemoteHost::new(
+                    host: Some(tessera_tile::prelude::remote::RemoteHost::new(
                         "https://peer",
                         "peer",
                     )),
@@ -364,7 +364,7 @@ mod frame_width_tests {
         for simplified in [true, false] {
             for tick in 0..10 {
                 assert_eq!(
-                    zellij_tile::graphemes::display_width(frame(tick * FRAME_MS, simplified)),
+                    tessera_tile::graphemes::display_width(frame(tick * FRAME_MS, simplified)),
                     1,
                     "frame at tick {tick}, simplified={simplified}"
                 );

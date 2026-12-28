@@ -1,0 +1,6 @@
+---
+source: tessera-integration-tests/tests/tabs.rs
+expression: normalized(&grid_snapshot)
+---
+ Tessera  NORMAL (test)  Tab #1  Tab #3  Tab #2  + 
+$ █

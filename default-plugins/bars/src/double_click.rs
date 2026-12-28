@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use zellij_tile::prelude::actions::Action;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::actions::Action;
+use tessera_tile::prelude::*;
 
 const CONFIG_DOUBLE_CLICK_TAB: &str = "double_click_tab";
 const CONFIG_DOUBLE_CLICK_EMPTY: &str = "double_click_empty";

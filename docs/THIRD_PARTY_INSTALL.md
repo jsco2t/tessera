@@ -7,7 +7,7 @@ cargo install --path . --locked
 tessera --version
 ```
 
-The current repository is [jsco2t/zellij](https://github.com/jsco2t/zellij).
+The current repository is [jsco2t/tessera](https://github.com/jsco2t/tessera).
 The source package and command are named `tessera`.
 This rename does not register a Cargo package, Homebrew formula, Linux package,
 winget ID or other external distribution. Check the fork's release assets before

@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
-const DEFAULT_CONFIG: &str = include_str!("../../../zellij-utils/assets/config/default.kdl");
+const DEFAULT_CONFIG: &str = include_str!("../../../tessera-utils/assets/config/default.kdl");
 
 fn section_for(path: &[String]) -> Option<SettingSection> {
     let path: Vec<&str> = path.iter().map(|name| name.as_str()).collect();
@@ -338,7 +338,7 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
             } else {
                 format!("{} {}", line, word)
             };
-            if zellij_tile::graphemes::display_width(&candidate) > width && !line.is_empty() {
+            if tessera_tile::graphemes::display_width(&candidate) > width && !line.is_empty() {
                 lines.push(line);
                 line = format!("{}{}", indent, word);
             } else {

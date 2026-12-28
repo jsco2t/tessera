@@ -2,7 +2,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::list_editor::Section;
 use crate::page::Effect;

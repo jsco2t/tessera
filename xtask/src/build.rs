@@ -21,7 +21,7 @@ pub fn build(sh: &Shell, flags: flags::Build) -> anyhow::Result<()> {
         std::process::exit(1);
     }
 
-    // zellij-utils requires protobuf definition files to be present. Usually these are
+    // tessera-utils requires protobuf definition files to be present. Usually these are
     // auto-generated with `build.rs`-files, but this is currently broken for us.
     // See [this PR][1] for details.
     //
@@ -103,8 +103,8 @@ pub fn manpage(sh: &Shell) -> anyhow::Result<()> {
 }
 
 fn run_proto_codegen(sh: &Shell, force: bool) {
-    let zellij_utils_basedir = crate::project_root().join("zellij-utils");
-    let _pd = sh.push_dir(&zellij_utils_basedir);
+    let tessera_utils_basedir = crate::project_root().join("tessera-utils");
+    let _pd = sh.push_dir(&tessera_utils_basedir);
 
     for (out_subdir, src_subdir, include_file) in crate::protobuf_codegen::PROTOBUF_SETS {
         let out_dir = sh.current_dir().join(out_subdir);

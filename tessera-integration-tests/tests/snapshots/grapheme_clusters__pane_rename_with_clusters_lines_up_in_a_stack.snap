@@ -1,0 +1,8 @@
+---
+source: tessera-integration-tests/tests/grapheme_clusters.rs
+expression: normalized(&grid_snapshot)
+---
+ Tessera  NORMAL (test)  ab👨‍👩‍👧cé  + 
+                                                       │ Pane #1 │
+                                                     > │ ab👨‍👩‍👧cé  │
+$ █

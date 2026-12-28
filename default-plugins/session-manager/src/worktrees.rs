@@ -1,13 +1,24 @@
 //! Worktree controls inside the session navigator, including interrupted creations.
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
+
+use crate::help::{self, hint, Hint};
+
+const MANAGER_KEY: BareKey = BareKey::Char('g');
 
 #[derive(Default)]
 pub struct WorktreePanel {
     pub open: bool,
+    pub direct_entry: bool,
     pub records: Vec<WorktreeSession>,
     selected: usize,
     branch: Option<String>,
     remove: Option<String>,
+    mode: InputMode,
+    base_mode: Option<InputMode>,
+    resolved_keybinds: Option<KeybindsVec>,
+    manager_key: Option<KeyWithModifier>,
+    help_key: Option<BareKey>,
+    help_scroll: Option<usize>,
     pub error: Option<String>,
 }
 pub enum Action {
@@ -22,9 +33,80 @@ impl WorktreePanel {
         self.selected = 0;
         self.error = None;
     }
+    pub fn update_shortcuts(&mut self, mode: &ModeInfo) {
+        self.mode = mode.mode;
+        self.base_mode = mode.base_mode;
+        let bindings = self.resolved_keybinds.as_ref().unwrap_or(&mode.keybinds);
+        (self.manager_key, self.help_key) =
+            Self::available_shortcuts(self.mode, self.base_mode, bindings);
+    }
+
+    pub fn update_resolved_keybinds(&mut self, bindings: KeybindsVec) {
+        (self.manager_key, self.help_key) =
+            Self::available_shortcuts(self.mode, self.base_mode, &bindings);
+        self.resolved_keybinds = Some(bindings);
+    }
+
+    fn available_shortcuts(
+        mode: InputMode,
+        base_mode: Option<InputMode>,
+        keybinds: &KeybindsVec,
+    ) -> (Option<KeyWithModifier>, Option<BareKey>) {
+        // A floating plugin receives unbound keys in the base mode. A
+        // configured binding takes priority over the panel shortcut.
+        if mode != base_mode.unwrap_or(InputMode::Normal) && mode != InputMode::Locked {
+            return (None, None);
+        }
+        let bindings = keybinds.iter().find(|(input_mode, _)| *input_mode == mode);
+        let manager_key = [
+            KeyWithModifier::new(MANAGER_KEY).with_ctrl_modifier(),
+            KeyWithModifier::new(MANAGER_KEY).with_alt_modifier(),
+        ]
+        .into_iter()
+        .find(|candidate| {
+            !bindings.is_some_and(|(_, bindings)| bindings.iter().any(|(key, _)| key == candidate))
+        });
+        let help_key = (1..=12).map(BareKey::F).find(|candidate| {
+            !bindings.is_some_and(|(_, bindings)| {
+                bindings
+                    .iter()
+                    .any(|(key, _)| key.is_key_without_modifier(*candidate))
+            })
+        });
+        (manager_key, help_key)
+    }
+
+    pub fn manager_hint(&self) -> Option<Hint> {
+        self.manager_key
+            .as_ref()
+            .map(|key| hint(format!("<{key}>"), "Git worktrees"))
+    }
+
+    pub fn opens_from_sessions(key: &KeyWithModifier) -> bool {
+        key.bare_key == MANAGER_KEY
+            && (key.has_only_modifiers(&[KeyModifier::Ctrl]) || Self::opens_with_legacy_key(key))
+    }
+
+    pub fn opens_with_legacy_key(key: &KeyWithModifier) -> bool {
+        key.bare_key == MANAGER_KEY && key.has_only_modifiers(&[KeyModifier::Alt])
+    }
+
     pub fn key(&mut self, key: &KeyWithModifier) -> Option<Action> {
         self.selected = self.selected.min(self.records.len().saturating_sub(1));
-        if !key.has_no_modifiers() {
+        let plain = key.has_no_modifiers();
+        if let Some(scroll) = self.help_scroll {
+            self.help_scroll = match key.bare_key {
+                BareKey::Up if plain => Some(scroll.saturating_sub(1)),
+                BareKey::Down if plain => Some(scroll.saturating_add(1)),
+                _ => None,
+            };
+            return None;
+        }
+        if !plain {
+            return None;
+        }
+        if self.help_key == Some(key.bare_key) {
+            self.help_scroll = Some(0);
             return None;
         }
         if let Some(id) = self.remove.clone() {
@@ -75,11 +157,59 @@ impl WorktreePanel {
     fn empty_message() -> &'static str {
         "This session has no worktree. Start a Tessera session in a Git repository, then press n here to create a worktree."
     }
-    pub fn render(&self, rows: usize, cols: usize) {
+    fn shortcuts(&self) -> Vec<Hint> {
+        if self.remove.is_some() {
+            return vec![
+                hint("<y>", "remove worktree"),
+                hint("<n>/<Esc>", "cancel removal"),
+            ];
+        }
+        if let Some(branch) = &self.branch {
+            let mut shortcuts = vec![hint("<type>", "enter branch suffix")];
+            if !branch.is_empty() {
+                shortcuts.push(hint("<Backspace>", "erase a character"));
+                shortcuts.push(hint("<Enter>", "create worktree"));
+            }
+            shortcuts.push(hint("<Esc>", "cancel branch entry"));
+            return shortcuts;
+        }
+        let mut shortcuts = vec![hint("<n>", "new worktree branch")];
+        let selected = self.selected.min(self.records.len().saturating_sub(1));
+        if let Some(record) = self.records.get(selected) {
+            shortcuts.push(hint("<Up>/<Down>", "select a worktree"));
+            if record.state == "ready" {
+                shortcuts.push(hint("<Enter>", "open selected worktree"));
+            }
+            shortcuts.push(hint("<Delete>", "request removal"));
+        }
+        let back = if self.direct_entry {
+            "close worktrees"
+        } else {
+            "back to Session Manager"
+        };
+        shortcuts.push(hint("<Esc>", back));
+        shortcuts
+    }
+    pub fn render(&mut self, rows: usize, cols: usize) {
         for y in 0..rows {
             print_text_with_coordinates(Text::from(" ".repeat(cols)), 0, y, Some(cols), None);
         }
-        let mut lines = vec!["Git worktrees".to_owned()];
+        if let Some(mut scroll) = self.help_scroll {
+            help::render_all_keys(
+                "Git worktree keys",
+                &self.shortcuts(),
+                rows,
+                cols,
+                &mut scroll,
+            );
+            self.help_scroll = Some(scroll);
+            return;
+        }
+        let width = cols.saturating_sub(4).max(1);
+        let mut lines = vec![match self.help_key {
+            Some(key) => format!("Git worktrees   <{key}> all keys"),
+            None => "Git worktrees".to_owned(),
+        }];
         if let Some(record) = self
             .remove
             .as_ref()
@@ -97,14 +227,15 @@ impl WorktreePanel {
         if let Some(error) = &self.error {
             lines.push(format!("Error: {error}"));
         }
-        lines.extend([
-            "n: new branch   Enter: open   Delete: remove stopped worktree   Esc: back".into(),
-            String::new(),
-        ]);
+        if self.remove.is_none() && self.branch.is_none() {
+            lines.extend(help::hint_lines(&self.shortcuts(), width, 2));
+        }
+        lines.push(String::new());
         if let Some(branch) = &self.branch {
             lines.push(format!("New worktree branch: {branch}_"));
             lines.push(
-                "Creates a new tessera/<identity>/<branch> branch from this session's HEAD.".into(),
+                "Press Enter to create the branch from this session's HEAD and open its session."
+                    .into(),
             );
         }
         if self.records.is_empty() {
@@ -125,7 +256,12 @@ impl WorktreePanel {
             ));
             lines.push(format!("  path: {}", r.path.display()));
         }
-        let width = cols.saturating_sub(4).max(1);
+        if self.remove.is_none() && self.branch.is_none() && !self.records.is_empty() {
+            lines.push(String::new());
+            lines.push("Open Sessions from the parent or another related session.".into());
+            lines.push("Select the worktree session and press Delete, then y to stop it.".into());
+            lines.push("Back here, Delete then y removes the stopped worktree from disk.".into());
+        }
         let mut y = 1;
         for line in lines {
             for wrapped in crate::wrap_words(&sanitize_display_text(&line), width) {
@@ -150,6 +286,56 @@ mod tests {
     use super::*;
     fn key(bare: BareKey) -> KeyWithModifier {
         KeyWithModifier::new(bare)
+    }
+
+    #[test]
+    fn a_modified_key_dismisses_worktree_help_without_leaving_worktrees() {
+        let mut panel = WorktreePanel::default();
+        panel.show(vec![]);
+        panel.update_shortcuts(&ModeInfo::default());
+        panel.key(&key(BareKey::F(1)));
+        assert_eq!(panel.help_scroll, Some(0));
+
+        panel.key(&key(MANAGER_KEY).with_ctrl_modifier());
+
+        assert!(panel.open);
+        assert_eq!(panel.help_scroll, None);
+    }
+
+    #[test]
+    fn hides_worktree_help_hint_if_every_function_key_is_bound() {
+        let mut panel = WorktreePanel::default();
+        let bindings = (1..=12)
+            .map(|number| (key(BareKey::F(number)), vec![actions::Action::NoOp]))
+            .collect();
+        let mode = ModeInfo {
+            mode: InputMode::Normal,
+            keybinds: vec![(InputMode::Normal, bindings)],
+            ..Default::default()
+        };
+        panel.update_shortcuts(&mode);
+        assert!(panel.help_key.is_none());
+        let host = crate::test_host::bind();
+        panel.render(12, 70);
+        let (_, output) = host.finish();
+        let output = String::from_utf8(output).unwrap();
+        assert!(!output.contains("all keys"));
+    }
+
+    #[test]
+    fn the_selected_worktree_stays_visible_in_a_short_navigator() {
+        let mut panel = WorktreePanel::default();
+        panel.show(vec![WorktreeSession {
+            session_id: "child123".into(),
+            name: "feature".into(),
+            state: "ready".into(),
+            ..Default::default()
+        }]);
+        let host = crate::test_host::bind();
+        panel.render(8, 31);
+        let (_, output) = host.finish();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains(&Text::from("> feature [ready]").serialize()));
     }
 
     #[test]
@@ -178,6 +364,14 @@ mod tests {
             state: "ready".into(),
             ..Default::default()
         }]);
+        panel.records.push(WorktreeSession {
+            session_id: "child456".into(),
+            state: "ready".into(),
+            ..Default::default()
+        });
+        panel.key(&key(BareKey::Down));
+        assert!(matches!(panel.key(&key(BareKey::Enter)),Some(Action::Open(id)) if id=="child456"));
+        panel.key(&key(BareKey::Up));
         assert!(matches!(panel.key(&key(BareKey::Enter)),Some(Action::Open(id)) if id=="child123"));
         assert!(panel
             .key(&key(BareKey::Delete).with_shift_modifier())

@@ -2,8 +2,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::Hasher;
 use std::io::{self, Write};
-use zellij_tile::prelude::actions::{Action, SearchDirection, SearchOption};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::actions::{Action, SearchDirection, SearchOption};
+use tessera_tile::prelude::*;
 
 pub const MAX_LABEL_CHARS: usize = 160;
 const MAX_HASH_BYTES: usize = 64 * 1024;
@@ -11,6 +11,7 @@ const MAX_DESCRIBED_ACTIONS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Category {
+    Sidebar,
     Navigation,
     Creation,
     Panes,
@@ -25,6 +26,7 @@ pub enum Category {
 impl Category {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Sidebar => "Sidebar shortcuts",
             Self::Navigation => "Navigation",
             Self::Creation => "Create panes / tabs",
             Self::Panes => "Manage panes",
@@ -96,30 +98,45 @@ fn fingerprint(actions: &[Action]) -> Option<u64> {
     Some(digest.hasher.finish())
 }
 
-pub fn discover(bindings: &[(KeyWithModifier, Vec<Action>)]) -> Vec<HelpEntry> {
+pub fn discover(bindings: &[(KeyWithModifier, Vec<Action>)], tmux_sidebar: bool) -> Vec<HelpEntry> {
     let mut ordered: Vec<_> = bindings.iter().collect();
     ordered.sort_by(|a, b| a.0.cmp(&b.0));
     let mut entries: Vec<HelpEntry> = Vec::new();
     let mut candidates: HashMap<u64, Vec<usize>> = HashMap::new();
     for (key, actions) in ordered {
+        let sidebar_label = tmux_sidebar
+            .then(|| tmux_sidebar_label(key, actions))
+            .flatten();
+        // Activating a sidebar item needs the physical Enter key. Clicking a
+        // help row only runs its resolved actions.
+        let runnable_actions = if sidebar_label.is_some()
+            && matches!(actions.as_slice(), [Action::SwitchToMode { .. }])
+        {
+            &[][..]
+        } else {
+            actions.as_slice()
+        };
         let hash = fingerprint(actions);
         let identical = hash
             .and_then(|hash| candidates.get(&hash))
             .and_then(|indices| {
-                indices
-                    .iter()
-                    .copied()
-                    .find(|i| entries[*i].actions == *actions)
+                indices.iter().copied().find(|i| {
+                    (entries[*i].category == Category::Sidebar) == sidebar_label.is_some()
+                        && entries[*i].actions == runnable_actions
+                })
             });
         if let Some(index) = identical {
             entries[index].keys.push(key.clone());
             continue;
         }
         let index = entries.len();
-        let (label, category) = describe_sequence(actions);
+        let (label, category) = match sidebar_label {
+            Some(label) => (label.into(), Category::Sidebar),
+            None => describe_sequence(actions),
+        };
         entries.push(HelpEntry {
             keys: vec![key.clone()],
-            actions: actions.clone(),
+            actions: runnable_actions.to_vec(),
             label,
             category,
         });
@@ -134,6 +151,24 @@ pub fn discover(bindings: &[(KeyWithModifier, Vec<Action>)]) -> Vec<HelpEntry> {
             .then_with(|| a.keys.cmp(&b.keys))
     });
     entries
+}
+
+fn tmux_sidebar_label(key: &KeyWithModifier, actions: &[Action]) -> Option<&'static str> {
+    match actions {
+        [Action::MoveFocus { direction }]
+        | [Action::MoveFocus { direction }, Action::SwitchToMode {
+            input_mode: InputMode::Normal,
+        }] => match direction {
+            Direction::Up => Some("Select previous sidebar item"),
+            Direction::Down => Some("Select next sidebar item"),
+            Direction::Right => Some("Focus content pane"),
+            Direction::Left => None,
+        },
+        [Action::SwitchToMode {
+            input_mode: InputMode::Normal,
+        }] if key.bare_key == BareKey::Enter => Some("Activate selected sidebar item"),
+        _ => None,
+    }
 }
 
 fn direction(direction: Direction) -> &'static str {
@@ -277,11 +312,14 @@ fn describe(action: &Action) -> (String, Category) {
             ScrollSearch,
         ),
         Action::Copy => ("Copy selection".to_owned(), ScrollSearch),
+        Action::CopyLastCommandOutput => ("Copy last command output".to_owned(), ScrollSearch),
+        Action::FocusGuestSession => ("Control nested session".to_owned(), Session),
+        Action::FocusHostSession => ("Return to outer session".to_owned(), Session),
+        Action::ToggleHostFullscreen => ("Toggle fullscreen for outer pane".to_owned(), Session),
         Action::Detach => ("Detach session".to_owned(), Session),
         Action::ToggleSessionCard => ("Toggle session manager".to_owned(), Session),
-        Action::SwitchSession { .. } | Action::ToggleSession => {
-            ("Switch configured session".to_owned(), Session)
-        },
+        Action::SwitchSession { .. } => ("Switch configured session".to_owned(), Session),
+        Action::ToggleSession => ("Switch to previous or next session".to_owned(), Session),
         Action::GoToPreviousSession => ("Previous session".to_owned(), Session),
         Action::GoToNextSession => ("Next session".to_owned(), Session),
         Action::Run { .. } => ("Run configured command".to_owned(), Miscellaneous),
@@ -302,7 +340,7 @@ fn describe(action: &Action) -> (String, Category) {
             plugin: Some(plugin),
             name: Some(name),
             ..
-        } if matches!(plugin.as_str(), "sidebar" | "tab-bar" | "zellij:bars")
+        } if matches!(plugin.as_str(), "sidebar" | "tab-bar" | "tessera:bars")
             && matches!(
                 name.as_str(),
                 "contextual_help_toggle"
@@ -325,11 +363,25 @@ fn describe(action: &Action) -> (String, Category) {
         Action::KeybindPipe { .. } | Action::CliPipe { .. } => {
             ("Message configured plugin".to_owned(), Miscellaneous)
         },
-        Action::LaunchPlugin { .. } | Action::LaunchOrFocusPlugin { .. }
+        Action::LaunchPlugin { plugin, .. } | Action::LaunchOrFocusPlugin { plugin, .. }
             if action.launches_plugin("session-manager")
-                || action.launches_plugin("zellij:session-manager") =>
+                || action.launches_plugin("tessera:session-manager") =>
         {
-            ("Open session manager".to_owned(), Session)
+            let label = match (
+                plugin.configuration_value("role"),
+                plugin.configuration_value("initial_view"),
+            ) {
+                (Some("card_startup"), _) => "Open session manager",
+                (_, Some("worktrees")) if action.launches_plugin("tessera:session-manager") => {
+                    "Open Git worktrees"
+                },
+                // An unresolved alias can be configured to open any component.
+                (_, Some("worktrees")) => {
+                    return ("Open configured plugin".to_owned(), Miscellaneous)
+                },
+                _ => "Open session manager",
+            };
+            (label.to_owned(), Session)
         },
         Action::LaunchPlugin { .. }
         | Action::LaunchOrFocusPlugin { .. }
@@ -419,7 +471,7 @@ pub fn key_label(key: &KeyWithModifier) -> String {
     if let BareKey::Char(character) = key.bare_key {
         if forbidden(character)
             || (character.is_whitespace() && character != ' ')
-            || zellij_tile::graphemes::display_width(&character.to_string()) == 0
+            || tessera_tile::graphemes::display_width(&character.to_string()) == 0
         {
             let mut parts: Vec<String> =
                 key.key_modifiers.iter().map(ToString::to_string).collect();
@@ -438,7 +490,10 @@ pub fn key_label(key: &KeyWithModifier) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zellij_utils::input::config::Config;
+    use tessera_utils::input::config::Config;
+    fn discover(bindings: &[(KeyWithModifier, Vec<Action>)]) -> Vec<HelpEntry> {
+        super::discover(bindings, false)
+    }
     fn key(c: char) -> KeyWithModifier {
         KeyWithModifier::new(BareKey::Char(c))
     }
@@ -478,6 +533,154 @@ mod tests {
         assert_eq!(alias.label, "Focus pane left");
         assert!(entries.iter().any(|e| e.label.contains("Resize")));
     }
+
+    #[test]
+    fn tmux_sidebar_hints_follow_rebounds_without_guessing_compound_actions() {
+        let up = Action::MoveFocus {
+            direction: Direction::Up,
+        };
+        let down = Action::MoveFocus {
+            direction: Direction::Down,
+        };
+        let enter = KeyWithModifier::new(BareKey::Enter);
+        let mut bindings = vec![
+            (key('u'), vec![up.clone()]),
+            ("Ctrl y".parse().unwrap(), vec![up, normal()]),
+            (key('j'), vec![down.clone(), normal()]),
+            (key('k'), vec![Action::ToggleTab, down]),
+            (key('r'), vec![Action::ToggleTab]),
+            (enter.clone(), vec![Action::SwitchFocus, normal()]),
+        ];
+        let entries = super::discover(&bindings, true);
+        let sidebar: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.category == Category::Sidebar)
+            .collect();
+        assert_eq!(sidebar.len(), 3);
+        assert!(sidebar.iter().any(|entry| entry.keys == [key('u')]));
+        assert!(sidebar
+            .iter()
+            .any(|entry| entry.keys == ["Ctrl y".parse().unwrap()]));
+        assert!(sidebar.iter().any(|entry| entry.keys == [key('j')]));
+
+        bindings.last_mut().unwrap().1 = vec![normal()];
+        let alt_enter = "Alt Enter".parse().unwrap();
+        bindings.push((alt_enter, vec![normal()]));
+        let entries = super::discover(&bindings, true);
+        let activate = entries
+            .iter()
+            .find(|entry| entry.label == "Activate selected sidebar item")
+            .unwrap();
+        assert_eq!(activate.keys.len(), 2);
+        assert!(activate.keys.contains(&enter));
+        assert!(activate.keys.contains(&"Alt Enter".parse().unwrap()));
+        assert!(activate.actions.is_empty());
+    }
+
+    #[test]
+    fn stock_ssh_and_clipboard_chords_have_action_labels() {
+        let modes = Config::from_default_assets()
+            .unwrap()
+            .keybinds
+            .to_keybinds_vec();
+        let bindings = &modes
+            .iter()
+            .find(|(mode, _)| *mode == InputMode::Tmux)
+            .unwrap()
+            .1;
+        let entries = discover(bindings);
+        for (chord, label) in [
+            ("Alt [", "Control nested session"),
+            ("Alt ]", "Return to outer session"),
+            ("Shift c", "Copy selection"),
+        ] {
+            let key = chord.parse().unwrap();
+            assert!(entries
+                .iter()
+                .any(|entry| entry.keys.contains(&key) && entry.label == label));
+        }
+    }
+
+    #[test]
+    fn worktree_help_uses_the_configured_launch_and_active_keys() {
+        let stock = Config::from_default_assets().unwrap();
+        let stock_modes = stock.keybinds.to_keybinds_vec();
+        let stock_tmux = &stock_modes
+            .iter()
+            .find(|(m, _)| *m == InputMode::Tmux)
+            .unwrap()
+            .1;
+        let entries = discover(stock_tmux);
+        assert!(entries
+            .iter()
+            .any(|entry| entry.label == "Open Git worktrees"
+                && entry.keys == ["Ctrl g".parse().unwrap()]));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.label == "Open session manager" && entry.keys.contains(&key('o'))));
+
+        let configured = Config::from_kdl(
+            r#"keybinds {
+                tmux {
+                    unbind "Ctrl g";
+                    bind "F8" {
+                        LaunchOrFocusPlugin "tessera:session-manager" { initial_view "worktrees"; }
+                        SwitchToMode "Normal";
+                    }
+                    bind "F9" {
+                        LaunchOrFocusPlugin "session-manager" { initial_view "worktrees"; }
+                        SwitchToMode "Normal";
+                    }
+                    bind "F10" {
+                        LaunchOrFocusPlugin "tessera:session-manager" {
+                            initial_view "worktrees"
+                            role "card_startup"
+                        }
+                        SwitchToMode "Normal";
+                    }
+                }
+            }"#,
+            Some(stock),
+        )
+        .unwrap();
+        let modes = configured.keybinds.to_keybinds_vec();
+        let tmux = &modes.iter().find(|(m, _)| *m == InputMode::Tmux).unwrap().1;
+        let worktree_keys: Vec<_> = discover(tmux)
+            .into_iter()
+            .filter(|entry| entry.label == "Open Git worktrees")
+            .flat_map(|entry| entry.keys)
+            .collect();
+        assert_eq!(worktree_keys, ["F8".parse().unwrap()]);
+    }
+
+    #[test]
+    fn review_worktree_help_does_not_assume_a_remapped_alias_opens_worktrees() {
+        let config = Config::from_kdl(
+            r#"plugins {
+                session-manager location="tessera:about"
+            }
+            keybinds {
+                tmux {
+                    bind "F9" {
+                        LaunchOrFocusPlugin "session-manager" { initial_view "worktrees"; }
+                        SwitchToMode "Normal";
+                    }
+                }
+            }"#,
+            Some(Config::from_default_assets().unwrap()),
+        )
+        .unwrap();
+        let modes = config.keybinds.to_keybinds_vec();
+        let tmux = &modes.iter().find(|(m, _)| *m == InputMode::Tmux).unwrap().1;
+        let key = "F9".parse().unwrap();
+        let entries = discover(tmux);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.keys.contains(&key))
+            .unwrap();
+        assert_eq!(entry.label, "Open configured plugin");
+    }
+
     #[test]
     fn fixture_uses_resolved_bindings_and_correct_stacked_action() {
         let config = fixture();

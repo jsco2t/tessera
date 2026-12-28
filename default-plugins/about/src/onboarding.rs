@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use zellij_tile::prelude::actions::Action;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::actions::Action;
+use tessera_tile::prelude::*;
 
 use crate::active_component::{ActiveComponent, ClickAction};
 use crate::keybindings::Feature;
@@ -12,7 +12,8 @@ use crate::pages::{
 
 pub const FIRST_ONBOARDING_TIP_INDEX: usize = 12;
 pub const LAST_ONBOARDING_TIP_INDEX: usize = 15;
-pub const INTEGRATIONS_URL: &str = "https://zellij.dev/documentation/inbox-integrations.html";
+pub const STATUS_GUIDE_URL: &str =
+    concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/sidebar.md");
 pub const HOME_MANAGER_NOTE: &str =
     "For Home Manager, update the declarative source of this Tessera config.";
 
@@ -84,11 +85,11 @@ impl Page {
                 line("programs to find out when they are done or have errored."),
             ])
             .with_paragraph(vec![ComponentLine::new(vec![
-                text_piece("Many programs will work out of the box. For others, see "),
+                text_piece("Read more about Status in the "),
                 link(
-                    "our integrations",
+                    "sidebar guide",
                     ClickAction::new_open_link(
-                        INTEGRATIONS_URL.to_owned(),
+                        STATUS_GUIDE_URL.to_owned(),
                         shared.link_executable.clone(),
                     ),
                 ),
@@ -295,7 +296,12 @@ pub fn open_settings(page: Option<&str>) {
     if let Some(page) = page {
         configuration.insert("page".to_owned(), page.to_owned());
     }
-    open_plugin_pane_floating("zellij:configuration", configuration, None, BTreeMap::new());
+    open_plugin_pane_floating(
+        "tessera:configuration",
+        configuration,
+        None,
+        BTreeMap::new(),
+    );
 }
 
 pub fn kdl_for_binds(binds: &[(InputMode, KeyWithModifier, Vec<Action>)]) -> Vec<String> {

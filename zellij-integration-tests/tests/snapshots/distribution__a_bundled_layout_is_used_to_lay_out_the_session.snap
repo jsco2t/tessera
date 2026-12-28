@@ -1,7 +1,0 @@
----
-source: zellij-integration-tests/tests/distribution.rs
-expression: normalized(&grid_snapshot)
----
- Tessera (test)  Tab #1  + 
-$ █
-Rows: 10, Cols: 120, Received events: []

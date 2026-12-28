@@ -1,0 +1,158 @@
+use crate::os_input_output::{ConnectWait, SignalEvent};
+
+use signal_hook::consts::signal::*;
+use signal_hook::iterator::Signals;
+
+use anyhow::{Context, Result};
+use std::io;
+use std::io::Write;
+use std::path::Path;
+use std::sync::{atomic::AtomicBool, Arc};
+use tessera_utils::ipc::{IpcReceiverWithContext, IpcSenderWithContext};
+
+/// Blocking signal iterator that maps Unix signals to `SignalEvent` variants.
+/// Used by the local client on a dedicated thread.
+pub(crate) struct BlockingSignalIterator {
+    signals: Signals,
+}
+
+impl BlockingSignalIterator {
+    pub fn new(
+        _resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
+        _stopped: Arc<AtomicBool>,
+    ) -> io::Result<(Self, impl FnOnce() + Send + 'static)> {
+        let signals = Signals::new([SIGWINCH, SIGTERM, SIGINT, SIGQUIT, SIGHUP])?;
+        let handle = signals.handle();
+        Ok((Self { signals }, move || handle.close()))
+    }
+}
+
+impl Iterator for BlockingSignalIterator {
+    type Item = SignalEvent;
+
+    fn next(&mut self) -> Option<SignalEvent> {
+        for signal in self.signals.forever() {
+            match signal {
+                SIGWINCH => return Some(SignalEvent::Resize),
+                SIGTERM | SIGINT | SIGQUIT | SIGHUP => return Some(SignalEvent::Quit),
+                _ => {},
+            }
+        }
+        None
+    }
+}
+
+/// Set up client IPC channels from a connected socket.
+///
+/// On Unix a single socket is cloned for both send and receive directions.
+/// Connects to the server at `path`, waiting for it to start listening.
+pub(crate) fn connect_ipc(
+    path: &Path,
+    wait: ConnectWait,
+) -> std::io::Result<(
+    IpcSenderWithContext<tessera_utils::ipc::ClientToServerMsg>,
+    IpcReceiverWithContext<tessera_utils::ipc::ServerToClientMsg>,
+)> {
+    let started = std::time::Instant::now();
+    let socket = loop {
+        match tessera_utils::consts::ipc_connect(path) {
+            Ok(socket) => break socket,
+            Err(e) => {
+                if (matches!(wait, ConnectWait::Running(_)) && e.kind() == io::ErrorKind::NotFound)
+                    || wait
+                        .timeout()
+                        .is_some_and(|limit| started.elapsed() >= limit)
+                {
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            },
+        }
+    };
+    let sender = IpcSenderWithContext::new(socket);
+    let receiver = sender.get_receiver();
+    Ok((sender, receiver))
+}
+
+pub(crate) fn enable_mouse_support(stdout: &mut dyn Write) -> Result<()> {
+    let err_context = "failed to enable mouse mode";
+    stdout
+        .write_all(super::os_input_output::ENABLE_MOUSE_SUPPORT.as_bytes())
+        .context(err_context)?;
+    stdout.flush().context(err_context)?;
+    Ok(())
+}
+
+pub(crate) fn disable_mouse_support(stdout: &mut dyn Write) -> Result<()> {
+    let err_context = "failed to disable mouse mode";
+    stdout
+        .write_all(super::os_input_output::DISABLE_MOUSE_SUPPORT.as_bytes())
+        .context(err_context)?;
+    stdout.flush().context(err_context)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn managed_startup_waits_for_the_socket_until_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = Duration::from_millis(150);
+        let started = Instant::now();
+        let error = connect_ipc(
+            &dir.path().join("not-yet-bound"),
+            ConnectWait::Startup(Some(limit)),
+        )
+        .err()
+        .expect("the server never bound a socket");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(started.elapsed() >= limit);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_session_whose_socket_is_gone_is_reported_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let error = connect_ipc(
+            &dir.path().join("gone"),
+            ConnectWait::Running(Duration::from_secs(30)),
+        )
+        .err()
+        .expect("there is nothing to connect to");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            crate::connect_error_message(error),
+            "Error: the session is not running"
+        );
+    }
+
+    #[test]
+    fn a_socket_nobody_listens_on_is_given_up_on_after_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stale");
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(path.exists());
+        let limit = Duration::from_millis(300);
+        let started = Instant::now();
+        let error = connect_ipc(&path, ConnectWait::Running(limit))
+            .err()
+            .expect("nobody listens on a stale socket");
+        assert_ne!(error.kind(), io::ErrorKind::NotFound);
+        assert!(started.elapsed() >= limit);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(crate::connect_error_message(error).starts_with("Error: cannot connect"));
+    }
+
+    #[test]
+    fn a_server_that_is_listening_is_reached_within_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(connect_ipc(&path, ConnectWait::Running(Duration::from_secs(5))).is_ok());
+    }
+}

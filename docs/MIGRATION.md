@@ -1,9 +1,8 @@
 # Migrating from Zellij to Tessera
 
 Tessera is a fork of [Zellij](https://github.com/zellij-org/zellij), built on the
-excellent work of the Zellij authors and contributors. The rename gives this
-fork a distinct public identity while preserving upstream attribution and
-selected interfaces that existing configurations and components use.
+excellent work of the Zellij authors and contributors. Tessera has its own
+configuration, environment variables, native component API, and releases.
 
 Tessera started its own application version sequence at **0.1.0**. Earlier fork
 builds used the upstream **0.47.0** version; the lower number starts independent
@@ -24,38 +23,38 @@ retired app. Tessera skips those entries and applies the remaining terminal
 settings and actions. The `badge_colors` block under `attention` controls
 Status indicator colors.
 
-A running server continues to use the executable and native components it started
-with. Detaching and starting a new client does not upgrade that server. Quit old
-sessions cleanly after saving work before switching versions.
+A running Tessera server continues using the executable and native components
+it started with. Save your work and quit all sessions before switching versions.
+Use the same Tessera version for the client and the server.
 
 ## Start from a fresh environment
 
-Default Tessera paths are separate from Zellij's. **An explicit legacy environment
-override still wins.** `ZELLIJ_SOCKET_DIR` can point either executable at the same
-socket directory, and inherited session names, IDs and pane IDs can affect action
-routing. Sharing a runtime directory or attaching one executable to the other's
-server is unsupported, even if their displayed version numbers match.
+Start from a fresh shell outside the old session. Tessera reads `TESSERA_*`
+variables for explicit overrides and pane identity. Use separate runtime
+directories for the two applications.
 
-Switch from a fresh shell outside the old session. If necessary, clear the
-following inherited values before starting Tessera:
+If you are switching between Tessera sessions from a reused shell, clear any
+inherited session metadata first:
 
 ```sh
-unset ZELLIJ ZELLIJ_SOCKET_DIR ZELLIJ_SESSION_NAME ZELLIJ_SESSION_ID ZELLIJ_PANE_ID
+unset TESSERA TESSERA_SOCKET_DIR TESSERA_SESSION_NAME TESSERA_SESSION_ID TESSERA_PANE_ID
 tessera setup --check
 tessera --session work
 ```
 
-In PowerShell, remove the corresponding `Env:` entries before launching. Review
-`ZELLIJ_CONFIG_FILE`, `ZELLIJ_CONFIG_DIR` and `ZELLIJ_LAYOUT_DIR` separately: keep
-them only when deliberately reusing those locations. A persistent shell profile
-can set these again; update that profile too. For an intentional socket override,
-choose a new Tessera-only directory. Never copy socket or named-pipe files.
+In PowerShell, remove the corresponding `Env:` entries before launching. If your
+shell profile sets `ZELLIJ_CONFIG_FILE`, `ZELLIJ_CONFIG_DIR`
+or `ZELLIJ_SOCKET_DIR` for an earlier Tessera build, give those Tessera
+settings the `TESSERA_` prefix. Set the layout directory with `layout_dir` in
+`config.kdl`. Choose a Tessera-only socket directory and
+leave any upstream Zellij settings separate. Keep socket and named-pipe files
+in their original runtime directories.
 
 ## Configuration, data and cache paths
 
 `tessera setup --check` reports the actual directories for the current process.
 The following table lists defaults; platform environment settings, compile-time
-`PREFIX`, `--config`, `--config-dir`, `--data-dir` and legacy environment overrides
+`PREFIX`, `--config`, `--config-dir`, `--data-dir` and Tessera environment overrides
 can change them.
 
 | Purpose | Zellij location | Tessera location |
@@ -86,25 +85,24 @@ Windows logs use `<temporary-directory>/tessera/tessera-log/tessera.log`.
 
 ### Reuse settings explicitly
 
-Back up both old and new directories first. To copy the common Unix settings,
-without overwriting any existing Tessera files:
+Back up both directories first. To copy common Unix settings into a separate
+Tessera directory while keeping any files already there:
 
 ```sh
 mkdir -p ~/.config/tessera
 cp -an ~/.config/zellij/. ~/.config/tessera/
-tessera setup --check
 ```
 
 Use your platform's copy tool for the paths in the table. Copy `config.kdl`,
-`layouts/`, `themes/` and keybinding presets as needed. Review embedded absolute
-paths and command lines after copying. Existing session names, pane layout syntax
-and the `zellij:` URL prefix are retained. A copied option
-such as `hide_zellij` keeps that spelling while controlling Tessera's branding.
+`layouts/`, `themes/` and keybinding presets as needed. Edit your Tessera copies
+and existing Tessera settings to use the current component names. For example,
+change `plugin location="zellij:bars"` to `plugin location="tessera:bars"` and
+`hide_zellij true` to `hide_tessera true`. Review embedded absolute paths and
+commands. Run `tessera setup --check` against the intended configuration, then
+start a fresh session with the layout you updated to verify its components.
 
-Alternatively, `tessera --config-dir /path/to/old/config setup --check` deliberately
-uses the old settings without moving them. A shared configuration can be rewritten
-by configuration UI actions; use separate copies if both applications remain in
-use. This flag does not migrate runtime sockets or attach to an old server.
+Set `--config-dir` to use a separate copied directory. Tessera's configuration
+editor can write to that directory.
 
 ## Shortcuts and interface layout
 
@@ -127,7 +125,7 @@ selects a retired bundled layout, including `classic`, `compact`, or
 Remove old `status-bar` and `compact-bar` panes from custom layouts and swap
 layouts. Loading older layouts drops those panes and retains their content
 siblings. Use the sidebar or the top tab bar for contextual help and
-`MessagePlugin "zellij:bars"` for manual help messages. Existing pane splits,
+`MessagePlugin "tessera:bars"` for manual help messages. Existing pane splits,
 floating panes, stacks, and tabs still work.
 
 ## Sessions and saved state
@@ -139,65 +137,51 @@ session IDs and cache filenames remain the same. This release uses client/server
 contract version 2 and stores its sockets and saved sessions under
 `contract_version_2` within Tessera's runtime and cache directories.
 
-For users of an earlier build of **this fork** with the same contract version,
-optional saved-layout migration is possible after all old and new servers have
-stopped. Back up both caches. The contract directory under the cache contains
-`session_info/<session-id>/session-layout.kdl`, metadata, and
-`session_index.sqlite`. Copy that saved contract directory as a unit into the new
-cache only when the destination is empty. Retain the IDs and matching index;
-do not merge two indexes or replace an active database. A socket override can
-produce a `session_index-<suffix>.sqlite` file tied to that socket directory;
-start fresh rather than renaming such an index to guess a match.
+For an earlier Tessera build with the same contract version, stop the servers
+and back up the cache before editing its saved layouts. The contract directory
+under the Tessera cache contains `session_info/<session-id>/session-layout.kdl`,
+metadata, and `session_index.sqlite`. Keep the session IDs and matching index.
+Custom socket directories may have an index named `session_index-<suffix>.sqlite`.
+Keep those indexes with their corresponding runtime configuration.
 
-Inspect saved layouts for obsolete commands, paths and unsupported plugins before
-using `tessera list-sessions` and `tessera attach <name>` to resurrect one. A
-resurrected layout starts new processes; it does not restore process memory or
-unsaved shell/program state. A failed or incompatible resurrection should leave
-your backup available; use a fresh session and migrate the layout manually.
-Tessera does not automatically copy, delete or convert Zellij caches.
+Update old component URLs in the saved `session-layout.kdl` files, then inspect
+their commands, paths and components. Use `tessera list-sessions` and
+`tessera attach <name>` to resurrect the updated layout. Resurrecting starts
+fresh processes. The saved layout and index stay on disk when the layout cannot
+be read, so you can correct it and retry. Start fresh if your old cache belongs
+to upstream Zellij.
 
-The plugin permission cache `permissions.kdl` also moves with the cache root.
-Retain it only if the relevant component identities and trust decisions still
-apply. Review permissions rather than blindly importing another installation's
-trust settings.
+Review permission grants in `permissions.kdl` separately. Grant access to a
+component after checking its current identity and the permissions it requests.
 
-## Plugins, native components and Rust API compatibility
+## Native components and Rust APIs
 
-This fork supports **statically linked native components**, registered with
-`Distribution::with_plugin` and a Rust component descriptor. Standalone WASM,
-file and downloaded plugin execution is unsupported. The upstream plugin API
-and plugin catalogue therefore do not guarantee that an upstream plugin runs
-here; port a required plugin to a native component and rebuild the distribution.
+Tessera runs **statically linked Rust components**. Port upstream plugins to
+Tessera's native API, register them with `Distribution::with_plugin`, then
+rebuild the distribution.
 
-The component URL prefix is still `zellij:`. For example,
-`plugin location="zellij:bars"` and the `sidebar` and `tab-bar` aliases select
+Native component locations use `tessera:`. For example,
+`plugin location="tessera:bars"` and the `sidebar` and `tab-bar` aliases select
 bundled components. Launching the retired `status-bar` or `compact-bar` roles
 returns an error.
 
-Internal workspace crates and source directories remain named `zellij-client`,
-`zellij-server`, `zellij-utils`, `zellij-tile` and
-`zellij-integration-tests`. The root package is `tessera`; its Rust library is
-still `zellij`, including `run_zellij` and `Distribution::zellij` compatibility
-entry points. A custom distribution can keep its source imports with a Cargo
-alias such as:
+The Rust library is `tessera`. Workspace crates include `tessera-client`,
+`tessera-server`, `tessera-utils`, `tessera-tile` and
+`tessera-integration-tests`. For a custom distribution, use a local dependency:
 
 ```toml
-zellij = { package = "tessera", path = "../path/to/checkout" }
+tessera = { path = "../path/to/checkout" }
 ```
 
-This alias selects a local package; it is not a claim that a registry package has
-been published. Protocol names and types such as `ZellijError` are retained.
-Review and rebuild native components against this checkout when upgrading.
+Use `tessera::run(distribution)` and `Distribution::tessera()` when starting or
+extending the stock distribution. Update imports, component traits such as
+`TesseraPlugin`, and generated protocol types when you rebuild.
 
 ## Environment and shell integration
 
-The application deliberately retains the `ZELLIJ*` environment namespace,
-including `ZELLIJ`, `ZELLIJ_SESSION_NAME`, `ZELLIJ_SESSION_ID`, `ZELLIJ_PANE_ID`,
-`ZELLIJ_SOCKET_DIR`, `ZELLIJ_CONFIG_FILE`, `ZELLIJ_CONFIG_DIR`,
-`ZELLIJ_LAYOUT_DIR`. Existing scripts and native
-component interfaces rely on these values. No automatic `TESSERA_*` aliases are
-introduced. The values identify the current Tessera process/session when set by
-Tessera; their legacy spelling does not mean an upstream server owns them.
+Use `TESSERA`, `TESSERA_SESSION_NAME`, `TESSERA_SESSION_ID` and `TESSERA_PANE_ID`
+to identify Tessera sessions and panes in scripts. Update scripts written for
+an earlier Tessera build to reference those names.
 
 Regenerate completions and auto-start integration with the new executable:
 
@@ -207,15 +191,23 @@ tessera setup --generate-auto-start bash
 ```
 
 Install each generated script in the appropriate location for your shell and
-remove or disable old `zellij` auto-start hooks. Commands emitted by Tessera use
-`tessera`, while environment and component URL compatibility names stay stable.
+remove outdated copies.
+
+## Remote workspaces
+
+SSH uses a separate `ssh-remotes.db` registry. You can find the previous HTTP
+host and token database in `remote_sessions.db` in the per-user data directory.
+Register each remote by its OpenSSH alias with `tessera remote add <alias>`.
+Update scripts to use `tessera attach ssh://<alias>/<session>` and add
+`--create` where they should start a missing session or restore a saved one.
+For SSH setup and the Session Manager workflow, see the
+[command-line guide](guide/command-line.md#use-a-workspace-on-another-machine).
 
 ## External follow-ups
 
-The current fork repository is [jsco2t/zellij](https://github.com/jsco2t/zellij).
+The fork repository is [jsco2t/tessera](https://github.com/jsco2t/tessera).
 External actions remain separate maintainer work:
 
-- Rename the hosted repository and update redirects/links if desired.
 - Select and register available Cargo and OS-package names, including any
   internally named crates, before publishing; upstream registrations do not
   grant publishing rights for this fork.
@@ -227,25 +219,10 @@ External actions remain separate maintainer work:
 Upstream documentation, historical release links, authors and sponsors continue
 to identify upstream Zellij. They do not imply endorsement or fork support.
 
-## Remaining Zellij references
-
-Repository searches intentionally retain these categories:
-
-| Category | Examples and reason |
-| --- | --- |
-| Attribution and legal | Original MIT notice, third-party license texts, contributor names and upstream acknowledgment. |
-| History and recorded content | Historical CHANGELOG entries, upstream governance record, recorded terminal fixtures and snapshot provenance. |
-| Compatibility | `ZELLIJ*`, `zellij:` URLs, KDL options, Rust crate/module/type/API names and generated protocol names. |
-| Real source locations and upstream background | The current `jsco2t/zellij` repository URL and explicitly labeled upstream docs, commits and issue links. |
-
-Current CLI invocations, help, visible application branding and distribution
-artifacts use Tessera. The retained names above must be reviewed by meaning,
-rather than removed with a global substitution.
-
 ## Rust source consumers
 
 The lint cleanup changes Rust source APIs. Rebuild native components and update
-callers when rebasing code onto this checkout. Crate names remain `zellij-*`.
+callers when rebasing code onto this checkout.
 
 Long argument lists now use named inputs such as `PluginPaneInit`, `PaneCreation`,
 `LayoutApplication`, `GridResources` and `SessionStartup`. Construct these records
@@ -255,9 +232,11 @@ with the corresponding fields at the call site. Read-only helpers accept slices,
 Large diagnostic and message payloads now use `Box<T>` (or `Option<Box<T>>`).
 Construct these with `Box::new(payload)` and dereference when taking ownership
 from a matched variant. Prefer the existing configuration error constructors or
-`From<KdlError>` over directly constructing diagnostic variants. Serde tags,
-protobuf field numbers, KDL syntax and session metadata text retain their existing
-formats; the boxed payload contracts have regression tests.
+`From<KdlError>` over directly constructing diagnostic variants. Boxing changes
+ownership in Rust and leaves the encoded payload shape intact. Tessera's naming
+change renames the component location's Serde tag and its KDL URL scheme.
+Protobuf numbers for retained fields and enum values stay the same. The retired
+HTTP `remote_url` field was removed from `ConnectToSession`, and tag 8 is reserved.
 
 Builder and conversion names follow Rust conventions.
 `entry_from_values` and the pane-frame builder's `with_pinned` replace their old

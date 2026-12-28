@@ -31,14 +31,14 @@ def main():
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/tessera").resolve()
     with tempfile.TemporaryDirectory(prefix="tessera-worktree-smoke-") as scratch:
         root = Path(scratch)
-        env = {key: value for key, value in os.environ.items() if not key.startswith("ZELLIJ")}
+        env = {key: value for key, value in os.environ.items() if not key.startswith("TESSERA")}
         for key, name in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
                           ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"),
                           ("XDG_RUNTIME_DIR", "runtime"), ("TMPDIR", "tmp")]:
             path = root / name
             path.mkdir(mode=0o700)
             env[key] = str(path)
-        env.update(TERM="xterm-256color", SHELL="/bin/sh", TESSERA_HANDOFF_DIR=str(root), ZELLIJ_SOCKET_DIR=str(root / "sockets"))
+        env.update(TERM="xterm-256color", SHELL="/bin/sh", TESSERA_HANDOFF_DIR=str(root), TESSERA_SOCKET_DIR=str(root / "sockets"))
         historical = root / "sockets/contract_version_1"
         historical.mkdir(parents=True)
         (historical / "preserve-old-contract").write_text("untouched")
@@ -93,13 +93,47 @@ serialization_interval 1
                 command + " > " + shlex.quote(str(file)) + "\n")
             return wait_for(str(file.name), lambda: file.exists() and file.read_text().strip())
 
-        def navigator(client):
+        def open_sessions(client):
             before = len(client.output)
             send(client, b"\x00o")
             wait_for("session navigator", lambda: b"Sessions (" in client.output[before:])
+
+        def navigator(client):
+            open_sessions(client)
             before = len(client.output)
-            send(client, b"\x1bg")
-            wait_for("Git worktree controls", lambda: b"Git worktrees" in client.output[before:])
+            send(client, b"\x07")
+            wait_for("Ctrl+g opens Git worktrees in Sessions",
+                     lambda: b"new worktree branch" in client.output[before:])
+
+        def git_registration():
+            listing = subprocess.check_output(
+                ["git", "-C", str(source), "worktree", "list", "--porcelain"], env=env, text=True
+            )
+            return {line.removeprefix("worktree ") for line in listing.splitlines()
+                    if line.startswith("worktree ")}
+
+        def stop_worktree_session(record):
+            stopper = TerminalClient(
+                [str(binary), "--config", str(config), "attach", parent_name], env, source
+            )
+            clients.append(stopper)
+            wait_for("stopper attached to parent", lambda: parent_name.encode() in stopper.output)
+            open_sessions(stopper)
+            child_name = record["name"].encode()
+            before = len(stopper.output)
+            send(stopper, child_name)
+            wait_for("search finds the worktree session", lambda: child_name in stopper.output[before:])
+            before = len(stopper.output)
+            send(stopper, b"\x1b[B\x1b[3~")  # Down, Delete
+            wait_for("confirmation names the selected worktree session",
+                     lambda: b"This will stop the session " in stopper.output[before:]
+                     and child_name in stopper.output[before:])
+            send(stopper, b"y")
+            endpoint = root / "sockets/contract_version_2" / record["session_id"]
+            wait_for("worktree session stopped through Sessions", lambda: not endpoint.exists())
+            assert Path(record["path"]).exists(), "stopping retained the checkout"
+            assert record["path"] in git_registration(), "stopping retained the Git registration"
+            send(stopper, b"\x03\x1b[27u")  # Clear the search and close Sessions.
 
         try:
             client = TerminalClient([str(binary), "--config", str(config), "--session", parent_name], env, source)
@@ -141,10 +175,8 @@ serialization_interval 1
                 saved_tab in layout.read_text() for layout in
                 (root / "cache").rglob(record["session_id"] + "/session-layout.kdl")))
             child_endpoint = root / "sockets/contract_version_2" / record["session_id"]
-            cli("kill-session", child_name)
+            stop_worktree_session(record)
             wait_for("child shell process released", lambda: not alive(child_pid))
-            wait_for("worktree session stopped", lambda: not child_endpoint.exists())
-            assert Path(record["path"]).exists(), "ordinary stop retained checkout"
 
             reopener = TerminalClient([str(binary), "--config", str(config), "attach", parent_name], env, source)
             clients.append(reopener)
@@ -153,8 +185,7 @@ serialization_interval 1
             send(reopener, b"\r")
             wait_for("stopped worktree reopened with its saved tab", lambda: saved_tab in
                      cli("--session", child_name, "action", "list-tabs", "--json", check=False).stdout)
-            cli("kill-session", child_name)
-            wait_for("reopened worktree stopped", lambda: not child_endpoint.exists())
+            stop_worktree_session(record)
 
             lease = Path(record["path"]).parent / "leases" / record["session_id"]
             saved_lease = lease.with_suffix(".fixture")
@@ -186,6 +217,7 @@ serialization_interval 1
             wait_for("removed tombstone", lambda: any(r["state"] == "removed" for r in records()))
             assert not Path(record["path"]).exists()
             assert not Path(record["admin_dir"]).exists()
+            assert record["path"] not in git_registration()
             assert alive(parent_pid), "parent process preserved"
             branches = subprocess.check_output(["git", "-C", str(source), "branch", "--list"], env=env, text=True)
             assert record["branch"] not in branches
@@ -233,7 +265,10 @@ fi
             assert not Path(stale["path"]).exists()
             assert alive(parent_pid)
             assert (historical / "preserve-old-contract").read_text() == "untouched"
-            print("PASS: real PTY creation/cwd/name, shell teardown, explicit cleanup, parent preservation, contract2 isolation, and stale Create root reconnect rejected without replacement ID")
+            print(
+                "PASS: real PTY Sessions shortcut, worktree creation and reopen, keyboard stop, "
+                "checkout and Git cleanup, parent preservation, and stale handoff rejection"
+            )
         except Exception:
             for client in clients:
                 print(bytes(client.output[-4000:]).decode(errors="replace"), file=sys.stderr)

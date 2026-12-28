@@ -1,9 +1,8 @@
 use std::collections::BTreeSet;
-use zellij_tile::prelude::remote::{
-    ConnectionLine, RemoteCommand, RemoteConnections, RemoteServerInfo, RemoteServerStatus,
-    RemoteSessionSummary, Secret,
+use tessera_tile::prelude::remote::{
+    RemoteCommand, RemoteConnections, RemoteServerInfo, RemoteServerStatus, RemoteSessionSummary,
 };
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::panel::truncate_plain;
 
@@ -14,7 +13,9 @@ const FORM_LABEL_WIDTH: usize = 14;
 const BUTTON_GAP: usize = 2;
 const ROW_INDENT: usize = 2;
 pub const MANAGE_KEY: &str = "<Ctrl e>";
+pub const MANAGE_HINT: &str = "remote machines: manage SSH hosts";
 pub const TITLE: &str = "Remote machines";
+pub const ATTACH_HINT: &str = "attach in a new SSH tab";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteSessionRef {
@@ -46,7 +47,7 @@ impl Page {
     }
     fn description(&self) -> &'static str {
         match self {
-            Page::Servers => "Other machines whose sessions and notifications show up here, next to your own. Their sessions appear in the Sessions list as name/session.",
+            Page::Servers => "SSH machines and their sessions. Enter an alias to attach to a named session or start one.",
         }
     }
 }
@@ -126,53 +127,47 @@ enum Confirm {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
-    Address,
-    Name,
-    Token,
-    Submit,
+    Alias,
+    Session,
+    Add,
+    Attach,
+    Start,
     Test,
-    Pause,
     Forget,
     Cancel,
 }
 
 impl Field {
-    fn is_text(&self) -> bool {
-        matches!(self, Field::Address | Field::Name | Field::Token)
-    }
-    fn label(&self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Field::Address => "Address",
-            Field::Name => "Name",
-            _ => "Login token",
+            Self::Alias => "SSH alias",
+            Self::Session => "Session name",
+            _ => "",
         }
     }
-    fn description(&self, editing: bool) -> &'static str {
+
+    fn description(self) -> &'static str {
         match self {
-            Field::Address => "The address supplied by the remote server administrator. Pasting a connection line here fills in the whole form.",
-            Field::Name => "A short name shown before its sessions, as in name/session. Leave it empty to use the host name.",
-            Field::Token if editing => "Only needed to log in again, for example after the old token was revoked. Leave it empty to keep the current login.",
-            Field::Token => "A login token supplied by the remote server administrator. It is kept on this machine only, and works like a password.",
-            Field::Submit if editing => "Saves the name, and logs in again if you entered a token.",
-            Field::Submit => "Connects to the server, checks its certificate and logs in. Nothing is saved if that fails.",
-            Field::Test => "Checks that the address can be reached, without logging in or saving anything.",
-            Field::Pause => "Stops or resumes checking this server for sessions and notifications.",
-            Field::Forget => "Removes this server and its login from this machine.",
-            Field::Cancel => "Closes this without saving.",
+            Self::Alias => "Use a host or an alias from your OpenSSH configuration.",
+            Self::Session => "Enter the exact name of a session on this machine.",
+            Self::Add => "Save this alias so its sessions appear here.",
+            Self::Attach => "Attach to an existing session in a new local tab.",
+            Self::Start => "Start the named session, or reconnect if it already exists.",
+            Self::Test => {
+                "Check whether background SSH discovery can connect using your SSH credentials."
+            },
+            Self::Forget => "Remove this alias from Tessera.",
+            Self::Cancel => "Return to the list of remote machines.",
         }
     }
 }
 
 struct ServerForm {
-    editing: Option<String>,
+    url: Option<String>,
     group: FocusGroup<Field>,
-    original_name: String,
-    waiting: bool,
-    error: Option<String>,
-    trust: Option<ConfirmDialog>,
-    trust_url: Option<String>,
-    expected_fingerprint: Option<String>,
+    registration: Option<String>,
     testing: bool,
+    error: Option<String>,
     test_message: Option<(bool, String)>,
 }
 
@@ -180,82 +175,45 @@ impl ServerForm {
     fn add() -> Self {
         let mut group = FocusGroup::new();
         group.add(
-            Field::Address,
+            Field::Alias,
             TextInput::empty()
-                .placeholder("https://box.lan:8082")
+                .placeholder("dev-server")
                 .accent_brackets(),
         );
-        group.add(
-            Field::Name,
-            TextInput::empty()
-                .placeholder("optional, for example work-laptop")
-                .accent_brackets(),
-        );
-        group.add(
-            Field::Token,
-            TextInput::empty()
-                .placeholder("made on the other machine")
-                .masked()
-                .accent_brackets(),
-        );
-        group.add(Field::Submit, Button::new("Add").accent_brackets());
-        group.add(
-            Field::Test,
-            Button::new("Test connection").accent_brackets(),
-        );
+        group.add(Field::Add, Button::new("Add").accent_brackets());
         group.add(Field::Cancel, Button::new("Cancel").accent_brackets());
-        group.focus(&Field::Address);
-        ServerForm {
-            editing: None,
+        group.focus(&Field::Alias);
+        Self {
+            url: None,
             group,
-            original_name: String::new(),
-            waiting: false,
-            error: None,
-            trust: None,
-            trust_url: None,
-            expected_fingerprint: None,
+            registration: None,
             testing: false,
+            error: None,
             test_message: None,
         }
     }
 
-    fn edit(server: &RemoteServerInfo) -> Self {
+    fn open(server: &RemoteServerInfo) -> Self {
         let mut group = FocusGroup::new();
         group.add(
-            Field::Name,
-            TextInput::new(server.host.name.clone()).accent_brackets(),
+            Field::Session,
+            TextInput::empty().placeholder("work").accent_brackets(),
         );
+        group.add(Field::Attach, Button::new("Attach").accent_brackets());
+        group.add(Field::Start, Button::new("Start").accent_brackets());
         group.add(
-            Field::Token,
-            TextInput::empty()
-                .placeholder("only to log in again")
-                .masked()
-                .accent_brackets(),
-        );
-        group.add(Field::Submit, Button::new("Save").accent_brackets());
-        group.add(
-            Field::Pause,
-            Button::new(if server.polling { "Pause" } else { "Resume" }).accent_brackets(),
+            Field::Test,
+            Button::new("Test connection").accent_brackets(),
         );
         group.add(Field::Forget, Button::new("Forget").accent_brackets());
         group.add(Field::Cancel, Button::new("Close").accent_brackets());
-        group.focus(&if server.status == RemoteServerStatus::LoginNeeded
-            || server.status == RemoteServerStatus::CertificateChanged
-        {
-            Field::Token
-        } else {
-            Field::Name
-        });
-        ServerForm {
-            editing: Some(server.host.url.clone()),
+        group.focus(&Field::Session);
+        Self {
+            url: Some(server.host.url.clone()),
             group,
-            original_name: server.host.name.clone(),
-            waiting: false,
-            error: None,
-            trust: None,
-            trust_url: None,
-            expected_fingerprint: None,
+            registration: None,
             testing: false,
+            error: None,
             test_message: None,
         }
     }
@@ -263,105 +221,73 @@ impl ServerForm {
     fn text(&self, field: Field) -> String {
         self.group
             .text_input(&field)
-            .map(|input| input.get_text().trim().to_owned())
+            .map(|input| input.get_text().to_owned())
             .unwrap_or_default()
     }
 
-    fn fill_from_line(&mut self, line: ConnectionLine) {
-        if let Some(input) = self.group.text_input_mut(&Field::Address) {
-            input.set_text(line.url);
+    fn field(&self) -> Field {
+        if self.url.is_some() {
+            Field::Session
+        } else {
+            Field::Alias
         }
-        if let Some(input) = self.group.text_input_mut(&Field::Token) {
-            input.set_text(line.token);
-        }
-        self.expected_fingerprint = line.fingerprint;
-        self.error = None;
-        self.group.focus(&Field::Name);
-    }
-
-    fn take_line_from_address(&mut self) {
-        let text = self.text(Field::Address);
-        if let Some(line) = ConnectionLine::parse(&text) {
-            self.fill_from_line(line);
-        }
-    }
-
-    fn fields(&self) -> Vec<Field> {
-        self.group
-            .keys()
-            .into_iter()
-            .filter(|key| key.is_text())
-            .collect()
-    }
-
-    fn buttons(&self) -> Vec<Field> {
-        self.group
-            .keys()
-            .into_iter()
-            .filter(|key| !key.is_text())
-            .collect()
-    }
-
-    fn focused_text(&self) -> Option<(Field, bool)> {
-        let field = self.group.focused_key().copied().filter(|f| f.is_text())?;
-        let empty = self
-            .group
-            .text_input(&field)
-            .map(|input| input.get_text().is_empty())
-            .unwrap_or(true);
-        Some((field, empty))
     }
 
     fn clear_focused(&mut self) -> bool {
-        match self.focused_text() {
-            Some((field, false)) => {
-                if let Some(input) = self.group.text_input_mut(&field) {
+        let field = self.field();
+        if self.group.focused_key() == Some(&field) {
+            if let Some(input) = self.group.text_input_mut(&field) {
+                if !input.get_text().is_empty() {
                     input.clear();
+                    self.error = None;
+                    return true;
                 }
-                if field == Field::Address {
-                    self.expected_fingerprint = None;
-                }
-                self.error = None;
-                self.test_message = None;
-                true
-            },
-            _ => false,
+            }
         }
+        false
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
-        if self.trust.is_some() {
-            return vec![
-                ("<←→>", "choose"),
-                ("<Enter>", "confirm"),
-                ("<Esc>", "don't trust"),
-            ];
-        }
-        let mut hints = vec![("<↓↑>", "field")];
-        match self.focused_text() {
-            Some((field, empty)) => {
-                let last = self.fields().last().copied() == Some(field);
-                hints.push((
-                    "<Enter>",
-                    if last {
-                        if self.editing.is_some() {
-                            "save"
-                        } else {
-                            "add"
-                        }
-                    } else {
-                        "next field"
-                    },
-                ));
-                hints.push(("<Esc>", if empty { "cancel" } else { "clear" }));
-            },
-            None => {
-                hints.push(("<Enter>", "press"));
-                hints.push(("<Esc>", "cancel"));
-            },
-        }
-        hints
+        let field = self.field();
+        let (action, escape) = if self.group.focused_key() == Some(&field) {
+            let escape = if self.text(field).is_empty() {
+                "cancel"
+            } else {
+                "clear"
+            };
+            let action = if field == Field::Alias {
+                "add"
+            } else {
+                "choose action"
+            };
+            (action, escape)
+        } else {
+            ("press", "cancel")
+        };
+        vec![
+            ("<Tab>/<Shift Tab>", "move"),
+            ("<Enter>", action),
+            ("<Esc>/<Ctrl c>", escape),
+        ]
     }
+}
+
+pub fn open_remote_session(
+    url: &str,
+    session: &str,
+    create: bool,
+    pane: Option<PaneId>,
+) -> Result<(), String> {
+    let command = ssh_command(url, session, create, pane)?;
+    let (tab, pane) = open_command_pane_in_new_tab(command, Default::default());
+    let tab = tab.ok_or_else(|| "Could not open an SSH tab in this workspace.".to_owned())?;
+    let alias = url.strip_prefix("ssh://").unwrap_or(url);
+    let name = format!("{alias}/{session}");
+    rename_tab_with_id(tab as u64, &name);
+    if let Some(pane) = pane {
+        rename_pane_with_id(pane, name);
+    }
+    Ok(())
 }
 
 enum Dialog {
@@ -378,7 +304,6 @@ pub struct Remote {
     confirm: Option<(Confirm, ConfirmDialog)>,
     row_lines: Vec<(usize, usize)>,
     seen_outcome: u64,
-    trusted: BTreeSet<String>,
     page: Page,
     menu: Option<SideMenu>,
     menu_focused: bool,
@@ -403,54 +328,30 @@ impl Remote {
             return false;
         }
         let outcome = connections.outcome.clone();
-        let pending = connections.pending_trust.clone();
         let tested = connections.test_result.clone();
         self.connections = Some(connections);
         let mut back_to_list = false;
         if let Some(Dialog::Form(form)) = self.dialog.as_mut() {
-            if form.waiting {
-                if let Some(pending) = pending.filter(|p| !self.trusted.contains(&p.url)) {
-                    if form.trust.is_none() {
-                        let what = if pending.changed {
-                            "The certificate of this server CHANGED since it was added."
-                        } else {
-                            "This server's certificate is not signed by an authority this machine trusts."
-                        };
-                        let check = match pending.matches_expected() {
-                            Some(true) => "It matches the fingerprint in the connection line you pasted.",
-                            _ => "Compare it with the fingerprint supplied by the administrator of the remote server.",
-                        };
-                        let message = format!(
-                            "{}\n\nFingerprint:\n{}\n\n{}",
-                            what, pending.fingerprint, check
-                        );
-                        form.trust = Some(
-                            ConfirmDialog::new("Trust this certificate?", message)
-                                .buttons(vec!["Trust", "Don't trust"])
-                                .selected(1)
-                                .opened(),
-                        );
-                        form.trust_url = Some(pending.url.clone());
-                    }
-                }
-                if let Some(outcome) = outcome.filter(|o| o.id > self.seen_outcome) {
-                    self.seen_outcome = outcome.id;
-                    form.waiting = false;
-                    form.trust = None;
-                    if outcome.ok {
-                        back_to_list = true;
-                    } else {
-                        form.error = Some(outcome.message);
-                    }
+            if let Some(outcome) = outcome.filter(|outcome| {
+                outcome.id > self.seen_outcome
+                    && form.registration.as_deref() == Some(outcome.url.as_str())
+            }) {
+                self.seen_outcome = outcome.id;
+                form.registration = None;
+                if outcome.ok {
+                    back_to_list = true;
+                } else {
+                    form.error = Some(outcome.message);
                 }
             }
-            if form.testing && !back_to_list {
-                if let Some(tested) = tested.filter(|t| t.id > self.seen_outcome) {
-                    self.seen_outcome = tested.id;
-                    form.testing = false;
-                    form.error = None;
-                    form.test_message = Some((tested.ok, tested.message));
-                }
+            if let Some(tested) = tested.filter(|tested| {
+                form.testing
+                    && tested.id > self.seen_outcome
+                    && form.url.as_deref() == Some(tested.url.as_str())
+            }) {
+                self.seen_outcome = tested.id;
+                form.testing = false;
+                form.test_message = Some((tested.ok, tested.message));
             }
         }
         if back_to_list {
@@ -505,7 +406,7 @@ impl Remote {
                     s.status,
                     RemoteServerStatus::Offline
                         | RemoteServerStatus::LoginNeeded
-                        | RemoteServerStatus::CertificateChanged
+                        | RemoteServerStatus::HostKeyRejected
                 )
             })
             .count()
@@ -571,12 +472,18 @@ impl Remote {
 
     fn ask(&mut self, confirm: Confirm) {
         let Confirm::Forget(url) = &confirm;
-        let message = format!("{} and its login will be removed from this machine. Its sessions will no longer be listed here.", self.server(url).map(|s| s.host.label()).unwrap_or_else(|| url.clone()));
+        let message = format!(
+            "Tessera will remove this alias ({}) and stop listing its sessions.",
+            self.server(url)
+                .map(|s| s.host.label())
+                .unwrap_or_else(|| url.clone())
+        );
         self.confirm = Some((
             confirm,
             ConfirmDialog::new("Forget this server?", message)
                 .buttons(vec!["Forget", "Cancel"])
                 .selected(1)
+                .footer_rows(2)
                 .opened(),
         ));
     }
@@ -591,7 +498,7 @@ impl Remote {
         match self.rows().get(self.selected).cloned() {
             Some(Row::Server(url)) => {
                 if let Some(server) = self.server(&url) {
-                    self.dialog = Some(Dialog::Form(Box::new(ServerForm::edit(server))));
+                    self.dialog = Some(Dialog::Form(Box::new(ServerForm::open(server))));
                 }
             },
             Some(Row::AddServer) => self.dialog = Some(Dialog::Form(Box::new(ServerForm::add()))),
@@ -671,22 +578,6 @@ impl Remote {
         let Some(Dialog::Form(form)) = self.dialog.as_mut() else {
             return DialogOutcome::Kept;
         };
-        if let Some(trust) = form.trust.as_mut() {
-            let answer = match trust.handle_key(key) {
-                UiResponse::Submitted(UiValue::Choice { index, .. }) => Some(index == 0),
-                UiResponse::Cancelled => Some(false),
-                _ => None,
-            };
-            if let Some(trust) = answer {
-                let url = form.trust_url.take().unwrap_or_default();
-                form.trust = None;
-                if trust {
-                    self.trusted.insert(url.clone());
-                }
-                remote_connections(RemoteCommand::TrustCertificate { url, trust });
-            }
-            return DialogOutcome::Kept;
-        }
         if key.is_key_without_modifier(BareKey::Esc)
             || key.is_key_with_ctrl_modifier(BareKey::Char('c'))
         {
@@ -695,129 +586,87 @@ impl Remote {
             }
             return DialogOutcome::Kept;
         }
-        let focused = form.group.focused_key().copied();
-        let on_text = focused.map(|f| f.is_text()).unwrap_or(false);
         if key.is_key_without_modifier(BareKey::Down) {
             form.group.focus_next();
-            return DialogOutcome::Kept;
-        }
-        if key.is_key_without_modifier(BareKey::Up) {
+        } else if key.is_key_without_modifier(BareKey::Up) {
             form.group.focus_prev();
-            return DialogOutcome::Kept;
-        }
-        if on_text && key.is_key_without_modifier(BareKey::Enter) {
-            let fields = form.fields();
-            let position = fields.iter().position(|f| Some(*f) == focused);
-            match position {
-                Some(position) if position + 1 < fields.len() => {
-                    form.group.focus(&fields[position + 1]);
+        } else if key.is_key_without_modifier(BareKey::Enter) {
+            match form.group.focused_key() {
+                Some(Field::Alias) => self.press(Field::Add),
+                Some(Field::Session) => {
+                    form.group.focus(&Field::Attach);
                 },
-                _ => self.press(Field::Submit),
+                _ => {
+                    if let FocusEvent::Element {
+                        key: field,
+                        response: UiResponse::Activated | UiResponse::Submitted(_),
+                    } = form.group.handle_key(key)
+                    {
+                        self.press(field);
+                    }
+                },
             }
-            return DialogOutcome::Kept;
-        }
-        match form.group.handle_key(key) {
-            FocusEvent::Element {
-                key: field,
-                response: UiResponse::Activated,
-            }
-            | FocusEvent::Element {
-                key: field,
-                response: UiResponse::Submitted(_),
-            } => self.press(field),
-            _ => {},
+        } else if let FocusEvent::Element {
+            key: field,
+            response: UiResponse::Activated | UiResponse::Submitted(_),
+        } = form.group.handle_key(key)
+        {
+            self.press(field);
         }
         DialogOutcome::Kept
     }
 
     fn press(&mut self, field: Field) {
-        let current_outcome = self
+        let latest_outcome = self
             .connections
             .as_ref()
-            .and_then(|c| c.outcome.as_ref())
-            .map(|o| o.id)
-            .unwrap_or(0);
+            .into_iter()
+            .flat_map(|connections| {
+                [
+                    connections.outcome.as_ref(),
+                    connections.test_result.as_ref(),
+                ]
+            })
+            .flatten()
+            .map(|outcome| outcome.id)
+            .max()
+            .unwrap_or_default();
         let Some(Dialog::Form(form)) = self.dialog.as_mut() else {
             return;
         };
-        if form.waiting {
-            return;
-        }
-        match (field, form.editing.clone()) {
+        match (field, form.url.clone()) {
             (Field::Cancel, _) => self.dialog = Some(Dialog::List),
-            (Field::Test, None) => {
-                form.take_line_from_address();
-                let url = form.text(Field::Address);
-                if url.is_empty() {
-                    form.error = Some("Enter the address of the server".to_owned());
+            (Field::Add, None) if form.registration.is_none() => {
+                let alias = form.text(Field::Alias).trim().to_owned();
+                if alias.is_empty() {
+                    form.error = Some("Enter an SSH alias.".to_owned());
+                    form.group.focus(&Field::Alias);
                     return;
                 }
+                form.error = None;
+                form.registration = Some(format!("ssh://{alias}"));
+                self.seen_outcome = latest_outcome;
+                remote_connections(RemoteCommand::AddServer { alias });
+            },
+            (Field::Attach | Field::Start, Some(url)) => {
+                let session = form.text(Field::Session);
+                match open_remote_session(&url, &session, field == Field::Start, None) {
+                    Ok(()) => {
+                        self.close();
+                        close_self();
+                    },
+                    Err(error) => {
+                        form.error = Some(error);
+                        form.group.focus(&Field::Session);
+                    },
+                }
+            },
+            (Field::Test, Some(url)) if !form.testing => {
                 form.error = None;
                 form.test_message = None;
                 form.testing = true;
-                self.seen_outcome = current_outcome.max(
-                    self.connections
-                        .as_ref()
-                        .and_then(|c| c.test_result.as_ref())
-                        .map(|t| t.id)
-                        .unwrap_or(0),
-                );
+                self.seen_outcome = latest_outcome;
                 remote_connections(RemoteCommand::TestServer { url });
-            },
-            (Field::Submit, None) => {
-                form.take_line_from_address();
-                let url = form.text(Field::Address);
-                let token = form.text(Field::Token);
-                if url.is_empty() {
-                    form.error = Some("Enter the address of the server".to_owned());
-                    form.group.focus(&Field::Address);
-                    return;
-                }
-                if token.is_empty() {
-                    form.error = Some("Enter the login token".to_owned());
-                    form.group.focus(&Field::Token);
-                    return;
-                }
-                form.error = None;
-                form.waiting = true;
-                self.seen_outcome = current_outcome;
-                form.test_message = None;
-                remote_connections(RemoteCommand::AddServer {
-                    url,
-                    name: form.text(Field::Name),
-                    token: Secret(token),
-                    expected_fingerprint: form.expected_fingerprint.clone(),
-                });
-            },
-            (Field::Submit, Some(url)) => {
-                let name = form.text(Field::Name);
-                if !name.is_empty() && name != form.original_name {
-                    remote_connections(RemoteCommand::RenameServer {
-                        url: url.clone(),
-                        name: name.clone(),
-                    });
-                    form.original_name = name;
-                }
-                let token = form.text(Field::Token);
-                if token.is_empty() {
-                    self.dialog = Some(Dialog::List);
-                    return;
-                }
-                form.error = None;
-                form.waiting = true;
-                self.seen_outcome = current_outcome;
-                remote_connections(RemoteCommand::LogInAgain {
-                    url,
-                    token: Secret(token),
-                });
-            },
-            (Field::Pause, Some(url)) => {
-                let polling = self.server(&url).map(|s| s.polling).unwrap_or(true);
-                remote_connections(RemoteCommand::SetPolling {
-                    url,
-                    polling: !polling,
-                });
-                self.dialog = Some(Dialog::List);
             },
             (Field::Forget, Some(url)) => self.ask(Confirm::Forget(url)),
             _ => {},
@@ -828,20 +677,13 @@ impl Remote {
         let Some(Dialog::Form(form)) = self.dialog.as_mut() else {
             return false;
         };
-        if form.trust.is_some() || self.confirm.is_some() {
-            return false;
-        }
         let Some(field) = form.group.focused_key().copied() else {
             return false;
         };
-        if let Some(line) = ConnectionLine::parse(text).filter(|_| form.editing.is_none()) {
-            form.fill_from_line(line);
-            return true;
-        }
         let Some(input) = form.group.text_input_mut(&field) else {
             return false;
         };
-        for c in text.trim().chars().filter(|c| !c.is_control()) {
+        for c in text.chars().filter(|c| !c.is_control()) {
             input.insert_char(c);
         }
         true
@@ -896,21 +738,6 @@ impl Remote {
                 _ => {},
             },
             Some(Dialog::Form(form)) => {
-                if let Some(trust) = form.trust.as_mut() {
-                    let answer = match trust.handle_mouse(mouse) {
-                        UiResponse::Submitted(UiValue::Choice { index, .. }) => Some(index == 0),
-                        _ => None,
-                    };
-                    if let Some(trust) = answer {
-                        let url = form.trust_url.take().unwrap_or_default();
-                        form.trust = None;
-                        if trust {
-                            self.trusted.insert(url.clone());
-                        }
-                        remote_connections(RemoteCommand::TrustCertificate { url, trust });
-                    }
-                    return DialogOutcome::Kept;
-                }
                 if let FocusEvent::Element {
                     key: field,
                     response: UiResponse::Activated,
@@ -932,6 +759,18 @@ impl Remote {
         }
         if let Some((_, dialog)) = self.confirm.as_mut() {
             dialog.render_centered(rows, cols);
+            if let Some(area) = dialog.footer_area() {
+                let hints = key_hints(
+                    &[
+                        ("<Tab>/<Shift Tab>", "move"),
+                        ("<Enter>", "choose"),
+                        ("<Esc>", "cancel"),
+                    ],
+                    area.width,
+                    area.height,
+                );
+                render_key_hints(hints, area.x, area.y, area.width);
+            }
         }
     }
 
@@ -943,11 +782,8 @@ impl Remote {
         lines.push(Line::Heading("Servers".to_owned()));
         for server in self.servers() {
             let (status, style) = match server.status {
-                RemoteServerStatus::Online if server.read_only => {
-                    ("● online, read-only".to_owned(), Style::Good)
-                },
                 RemoteServerStatus::Online => ("● online".to_owned(), Style::Good),
-                RemoteServerStatus::Connecting | RemoteServerStatus::Paused => {
+                RemoteServerStatus::Connecting => {
                     (format!("○ {}", server.status.label()), Style::Dim)
                 },
                 _ => (format!("⚠ {}", server.status.label()), Style::Bad),
@@ -957,10 +793,6 @@ impl Remote {
                 1 => "1 session".to_owned(),
                 count => format!("{} sessions", count),
             };
-            let mut url = server.host.url.clone();
-            if server.insecure {
-                url.push_str("  (not secure)");
-            }
             if let Some(index) = index_of(&Row::Server(server.host.url.clone())) {
                 lines.push(Line::Row(
                     index,
@@ -968,7 +800,6 @@ impl Remote {
                         (server.host.label(), Style::Name),
                         (status, style),
                         (sessions, Style::Plain),
-                        (url, Style::Dim),
                     ],
                 ));
             }
@@ -988,18 +819,20 @@ impl Remote {
 
     fn row_description(&self, row: &Row) -> String {
         match row {
-            Row::Server(url) => match self.server(url) {
-                Some(server) if server.status == RemoteServerStatus::Online => format!("Its sessions are in the Sessions list as {}/<session>. Enter to rename it, log in again or pause it.", key_label(&server.host.label())),
-                Some(server) if server.status == RemoteServerStatus::LoginNeeded => "Its login stopped working. Enter to log in again with a new token.".to_owned(),
-                _ => "Enter to see its details, rename it, log in again or pause it.".to_owned(),
+            Row::Server(_) => {
+                "Enter to attach by exact name, start a session, or check the SSH connection."
+                    .to_owned()
             },
-            Row::AddServer => "Connect to an external Tessera server using its address and login token or connection line.".to_owned(),
+            Row::AddServer => {
+                "Add an SSH host alias so its sessions can appear in the Sessions list.".to_owned()
+            },
         }
     }
 
     fn row_hints(&self) -> Vec<(&'static str, &'static str)> {
+        let close = ("<Esc>/<Ctrl c>/<Ctrl e>", "close");
         if self.menu_focused {
-            return vec![("<→>", "open"), ("<Esc>", "close")];
+            return vec![("<→>/<Enter>", "host list"), close];
         }
         let mut hints = vec![("<↓↑>", "select")];
         match self.rows().get(self.selected) {
@@ -1010,7 +843,8 @@ impl Remote {
             Some(Row::AddServer) => hints.push(("<Enter>", "add")),
             None => {},
         }
-        hints.push(("<Esc>", "close"));
+        hints.push(("<←>", "menu"));
+        hints.push(close);
         hints
     }
 
@@ -1050,12 +884,15 @@ impl Remote {
             .max()
             .unwrap_or(0)
             .max(Page::ALL.len());
-        let height = (body + 9).min(rows.saturating_sub(1)).max(12.min(rows));
+        let inner = width.saturating_sub(4);
+        let hints = key_hints(&self.row_hints(), inner, rows.saturating_sub(9).max(1));
+        let height = (body + 8 + hints.len())
+            .min(rows.saturating_sub(1))
+            .max(12.min(rows));
         let x = cols.saturating_sub(width) / 2;
         let y = rows.saturating_sub(height) / 2;
         render_frame(TITLE, x, y, width, height);
-        let inner = width.saturating_sub(4);
-        let hints_y = y + height.saturating_sub(2);
+        let hints_y = y + height.saturating_sub(1 + hints.len());
         let description_y = hints_y.saturating_sub(3);
         let notice_y = description_y.saturating_sub(1);
         let body_top = y + 2;
@@ -1195,201 +1032,120 @@ impl Remote {
                 .unwrap_or_default()
         };
         render_description(&description, x + 2, description_y, inner);
-        print_text_with_coordinates(
-            key_hints(&self.row_hints(), inner),
-            x + 2,
-            hints_y,
-            Some(inner),
-            None,
-        );
+        render_key_hints(hints, x + 2, hints_y, inner);
     }
 
     fn render_form(&mut self, rows: usize, cols: usize) {
-        let editing_server = match self.dialog.as_ref() {
+        let server = match self.dialog.as_ref() {
             Some(Dialog::Form(form)) => form
-                .editing
-                .clone()
-                .and_then(|url| self.server(&url).cloned()),
+                .url
+                .as_deref()
+                .and_then(|url| self.server(url))
+                .cloned(),
             _ => None,
         };
-        let busy_notice = self.connections.as_ref().and_then(|c| c.notice.clone());
         let Some(Dialog::Form(form)) = self.dialog.as_mut() else {
             return;
         };
         let width = FORM_WIDTH.min(cols.saturating_sub(2)).max(30.min(cols));
         let inner = width.saturating_sub(4);
-        let value_width = inner.saturating_sub(FORM_LABEL_WIDTH);
-        let mut info: Vec<(String, String, Option<String>)> = vec![];
-        let mut intro: Option<&str> = None;
-        if let Some(server) = editing_server.as_ref() {
-            info.push(("Address".to_owned(), server.host.url.clone(), None));
-            info.push(("Status".to_owned(), server.status.label().to_owned(), None));
-            if let Some(fingerprint) = server.fingerprint.as_ref() {
-                info.push((
-                    "Certificate".to_owned(),
-                    fingerprint.clone(),
-                    Some("Remembered when the server was added. If the server ever presents a different one, Tessera stops and asks you.".to_owned()),
-                ));
+        let field = form.field();
+        let mut button_rows: Vec<Vec<(Field, usize)>> = vec![Vec::new()];
+        let mut used_width = 0;
+        for key in form.group.keys() {
+            if let Some(button) = form.group.button(&key) {
+                let button_width = button.natural_width();
+                if used_width > 0 && used_width + BUTTON_GAP + button_width > inner {
+                    button_rows.push(Vec::new());
+                    used_width = 0;
+                }
+                if used_width > 0 {
+                    used_width += BUTTON_GAP;
+                }
+                used_width += button_width;
+                button_rows.last_mut().unwrap().push((key, button_width));
             }
-            if let Some(error) = server.last_error.as_ref() {
-                info.push(("Problem".to_owned(), error.clone(), None));
-            }
-        } else {
-            intro = Some("Obtain the address and login token or connection line from the remote server administrator. Paste the connection line into Address to fill in everything.");
         }
-        if let Some(expected) = form.expected_fingerprint.as_ref() {
-            info.push((
-                "Certificate".to_owned(),
-                expected.clone(),
-                Some("Fingerprint from the connection line. When connecting, the server must present this exact certificate, otherwise nothing is saved.".to_owned()),
-            ));
-        }
-        let intro_lines = intro.map(|text| wrap(text, inner)).unwrap_or_default();
-        let info_height: usize = info
-            .iter()
-            .map(|(_, _, note)| {
-                1 + note
-                    .as_ref()
-                    .map(|note| wrap(note, value_width).len())
-                    .unwrap_or(0)
-            })
-            .sum();
-        let fields = form.fields();
-        let buttons = form.buttons();
-        let intro_height = if intro_lines.is_empty() {
-            0
-        } else {
-            intro_lines.len() + 1
-        };
-        let info_block = if info.is_empty() { 0 } else { info_height + 1 };
-        let height = (intro_height + fields.len() + info_block + 11)
-            .min(rows.saturating_sub(1))
-            .max(10.min(rows));
+        let hints = key_hints(
+            &form.hints(),
+            inner,
+            rows.saturating_sub(8 + button_rows.len()).max(1),
+        );
+        let height = (13 + button_rows.len() + hints.len()).min(rows);
         let x = cols.saturating_sub(width) / 2;
         let y = rows.saturating_sub(height) / 2;
-        let title = match editing_server.as_ref() {
+        let title = match server.as_ref() {
             Some(server) => format!("Remote server: {}", server.host.label()),
             None => "Add a remote server".to_owned(),
         };
         render_frame(&title, x, y, width, height);
         form.group.clear_areas();
+
+        let hints_y = y + height.saturating_sub(1 + hints.len());
+        let first_button_row = hints_y.saturating_sub(button_rows.len() + 1);
+        let available_until = first_button_row;
         let mut row = y + 2;
-        for line in intro_lines.iter() {
-            print_text_with_coordinates(
-                Text::from(line.as_str()).dim_all(),
+        if row < available_until {
+            let focused = form.group.focused_key() == Some(&field);
+            let label = Text::from(field.label());
+            let label = if focused { label.color_all(0) } else { label };
+            print_text_with_coordinates(label, x + 2, row, Some(FORM_LABEL_WIDTH), None);
+            if let Some(input) = form.group.text_input_mut(&field) {
+                input.set_show_cursor(focused);
+                input.render(
+                    x + 2 + FORM_LABEL_WIDTH,
+                    row,
+                    inner.saturating_sub(FORM_LABEL_WIDTH),
+                );
+            }
+            row += 2;
+        }
+        if let Some(server) = &server {
+            let status = format!("SSH discovery: {}", server.status.label());
+            let text = server.last_error.as_deref().unwrap_or(&status);
+            row = print_wrapped(
+                text,
+                server.last_error.is_some(),
                 x + 2,
                 row,
-                Some(inner),
-                None,
+                available_until,
+                inner,
             );
             row += 1;
         }
-        if !intro_lines.is_empty() {
-            row += 1;
+        let description = form
+            .group
+            .focused_key()
+            .copied()
+            .map(Field::description)
+            .unwrap_or("");
+        row = print_wrapped(description, false, x + 2, row, available_until, inner);
+        let status = if let Some(error) = form.error.as_ref() {
+            Some((false, error.as_str()))
+        } else if form.registration.is_some() {
+            Some((true, "Saving SSH alias…"))
+        } else if form.testing {
+            Some((true, "Checking SSH connection…"))
+        } else {
+            form.test_message
+                .as_ref()
+                .map(|(ok, message)| (*ok, message.as_str()))
+        };
+        if let Some((ok, message)) = status {
+            print_wrapped(message, !ok, x + 2, row + 1, available_until, inner);
         }
-        let focused = form.group.focused_key().copied();
-        let info_first = editing_server.is_some();
-        let render_info = |row: &mut usize| {
-            for (label, value, note) in info.iter() {
-                let shown = truncate_plain(
-                    &format!("{:<w$}{}", label, value, w = FORM_LABEL_WIDTH),
-                    inner,
-                );
-                print_text_with_coordinates(
-                    Text::from(shown.as_str()).dim_range(0..label.chars().count()),
-                    x + 2,
-                    *row,
-                    Some(inner),
-                    None,
-                );
-                *row += 1;
-                if let Some(note) = note {
-                    for part in wrap(note, value_width) {
-                        print_text_with_coordinates(
-                            Text::from(part.as_str()).dim_all(),
-                            x + 2 + FORM_LABEL_WIDTH,
-                            *row,
-                            Some(value_width),
-                            None,
-                        );
-                        *row += 1;
-                    }
+        for (offset, buttons) in button_rows.into_iter().enumerate() {
+            let total = buttons.iter().map(|(_, width)| width).sum::<usize>()
+                + BUTTON_GAP * buttons.len().saturating_sub(1);
+            let mut button_x = x + 2 + inner.saturating_sub(total) / 2;
+            for (field, width) in buttons {
+                if let Some(button) = form.group.button_mut(&field) {
+                    button.render(button_x, first_button_row + offset);
+                    button_x += width + BUTTON_GAP;
                 }
             }
-        };
-        if info_first && !info.is_empty() {
-            render_info(&mut row);
-            row += 1;
         }
-        for field in fields.iter() {
-            let label = field.label();
-            let label_text = Text::from(label);
-            let label_text = if focused == Some(*field) {
-                label_text.color_all(0)
-            } else {
-                label_text
-            };
-            print_text_with_coordinates(label_text, x + 2, row, None, None);
-            if let Some(input) = form.group.text_input_mut(field) {
-                input.set_show_cursor(focused == Some(*field));
-                input.render(x + 2 + FORM_LABEL_WIDTH, row, value_width);
-            }
-            row += 1;
-        }
-        if !info_first && !info.is_empty() {
-            render_info(&mut row);
-        }
-        let hints_y = y + height.saturating_sub(2);
-        let button_y = hints_y.saturating_sub(2);
-        let status_y = button_y.saturating_sub(2);
-        let description_y = status_y.saturating_sub(2);
-        let description = focused
-            .map(|field| field.description(form.editing.is_some()))
-            .unwrap_or_default();
-        render_description(description, x + 2, description_y, inner);
-        let status = if let Some(error) = form.error.as_ref() {
-            Some(Text::from(truncate_plain(error, inner).as_str()).error_color_all())
-        } else if form.testing {
-            Some(Text::from("Testing…").dim_all())
-        } else if let Some((ok, message)) = form.test_message.as_ref() {
-            let text = Text::from(truncate_plain(message, inner).as_str());
-            Some(if *ok {
-                text.success_color_all()
-            } else {
-                text.error_color_all()
-            })
-        } else if form.waiting {
-            Some(
-                Text::from(
-                    truncate_plain(&busy_notice.unwrap_or_else(|| "Working…".to_owned()), inner)
-                        .as_str(),
-                )
-                .color_all(3),
-            )
-        } else {
-            None
-        };
-        if let Some(status) = status {
-            print_text_with_coordinates(status, x + 2, status_y, Some(inner), None);
-        }
-        let total: usize = buttons
-            .iter()
-            .filter_map(|field| form.group.button(field).map(|b| b.natural_width()))
-            .sum::<usize>()
-            + BUTTON_GAP * buttons.len().saturating_sub(1);
-        let mut button_x = x + 2 + inner.saturating_sub(total) / 2;
-        for field in buttons {
-            if let Some(button) = form.group.button_mut(&field) {
-                let button_width = button.natural_width();
-                button.render(button_x, button_y);
-                button_x += button_width + BUTTON_GAP;
-            }
-        }
-        let hints = form.hints();
-        print_text_with_coordinates(key_hints(&hints, inner), x + 2, hints_y, Some(inner), None);
-        if let Some(trust) = form.trust.as_mut() {
-            trust.render_centered(rows, cols);
-        }
+        render_key_hints(hints, x + 2, hints_y, inner);
     }
 
     pub fn handle_timer(&mut self) -> bool {
@@ -1492,261 +1248,49 @@ fn render_frame(title: &str, x: usize, y: usize, width: usize, height: usize) {
     frame.render(x, y, width, height);
 }
 
-fn key_hints(hints: &[(&str, &str)], width: usize) -> Text {
-    let mut line = "Help: ".to_owned();
-    let mut key_ranges = vec![];
-    for (index, (key, action)) in hints.iter().enumerate() {
-        let separator = if index == 0 { "" } else { ", " };
-        let entry = format!("{}{} - {}", separator, key, action);
-        if line.chars().count() + entry.chars().count() > width {
-            break;
-        }
-        let start = line.chars().count() + separator.chars().count();
-        key_ranges.push(start..start + key.chars().count());
-        line.push_str(&entry);
+fn key_hints(hints: &[(&str, &str)], width: usize, max_lines: usize) -> Vec<String> {
+    let hints: Vec<_> = hints
+        .iter()
+        .map(|&(key, action)| crate::help::hint(key, action))
+        .collect();
+    crate::help::hint_lines(&hints, width, max_lines)
+}
+
+fn render_key_hints(lines: Vec<String>, x: usize, y: usize, width: usize) {
+    for (offset, line) in lines.iter().enumerate() {
+        print_text_with_coordinates(
+            crate::inbox::key_hint_text(line),
+            x,
+            y + offset,
+            Some(width),
+            None,
+        );
     }
-    let mut text = Text::from(line.as_str());
-    for range in key_ranges {
-        text = text.color_range(3, range);
-    }
-    text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zellij_tile::prelude::remote::{PendingTrust, RemoteHost, RemoteOutcome};
-
-    fn server(
-        url: &str,
-        name: &str,
-        status: RemoteServerStatus,
-        sessions: &[&str],
-    ) -> RemoteServerInfo {
-        RemoteServerInfo {
-            host: RemoteHost::new(url, name),
-            status,
-            polling: true,
-            sessions: sessions
-                .iter()
-                .map(|name| RemoteSessionSummary {
-                    name: name.to_string(),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        }
-    }
 
     #[test]
-    fn remote_management_only_offers_outbound_servers() {
-        let mut remote = Remote::default();
-        remote.update(RemoteConnections {
-            servers: vec![server(
-                "https://box:8082",
-                "box",
-                RemoteServerStatus::Online,
-                &["work"],
-            )],
-            ..Default::default()
-        });
-        assert_eq!(
-            Page::ALL.len(),
-            1,
-            "local hosting pages must be unavailable"
-        );
-        assert_eq!(
-            remote.rows_of(Page::Servers),
-            vec![Row::Server("https://box:8082".to_owned()), Row::AddServer]
-        );
-        assert_eq!(remote.listed_sessions()[0].key, "box/work");
-    }
+    fn ssh_keyboard_hints_show_the_list_and_form_chords() {
+        let remote = Remote::default();
+        assert!(remote.row_hints().iter().any(|(keys, action)| {
+            keys.contains("<Ctrl e>") && keys.contains("<Ctrl c>") && *action == "close"
+        }));
 
-    #[test]
-    fn online_servers_list_their_sessions_with_keys_no_local_session_can_have() {
-        let mut remote = Remote::default();
-        remote.update(RemoteConnections {
-            servers: vec![
-                server("https://a:1", "box", RemoteServerStatus::Online, &["api"]),
-                server("https://b:1", "box", RemoteServerStatus::Online, &["api"]),
-                server("https://c:1", "off", RemoteServerStatus::Offline, &["web"]),
-            ],
-            ..Default::default()
-        });
-        let keys: Vec<String> = remote
-            .listed_sessions()
-            .into_iter()
-            .map(|s| s.key)
-            .collect();
-        assert_eq!(keys, vec!["box/api".to_owned(), "box-2/api".to_owned()]);
-        assert!(keys.iter().all(|key| key.contains('/')));
-        assert_eq!(remote.servers_needing_attention(), 1);
-    }
-
-    #[test]
-    fn adding_waits_for_the_certificate_then_closes_once_logged_in() {
-        let _host = crate::test_host::bind();
-        let mut remote = Remote::default();
-        remote.open();
-        remote.dialog = Some(Dialog::Form(Box::new(ServerForm::add())));
-        if let Some(Dialog::Form(form)) = remote.dialog.as_mut() {
-            form.waiting = true;
-        }
-        remote.update(RemoteConnections {
-            pending_trust: Some(PendingTrust {
-                url: "https://a:1".to_owned(),
-                fingerprint: "AB:CD".to_owned(),
-                changed: false,
-                expected: None,
-            }),
-            ..Default::default()
-        });
-        assert!(matches!(&remote.dialog, Some(Dialog::Form(form)) if form.trust.is_some()));
-        remote.update(RemoteConnections {
-            outcome: Some(RemoteOutcome {
-                id: 1,
-                url: "https://a:1".to_owned(),
-                ok: true,
-                message: "Logged in".to_owned(),
-            }),
-            ..Default::default()
-        });
-        assert!(matches!(remote.dialog, Some(Dialog::List)));
-    }
-
-    #[test]
-    fn a_failed_login_keeps_the_form_open_with_the_reason() {
-        let mut remote = Remote {
-            dialog: Some(Dialog::Form(Box::new(ServerForm::add()))),
-            ..Remote::default()
-        };
-
-        if let Some(Dialog::Form(form)) = remote.dialog.as_mut() {
-            form.waiting = true;
-        }
-        remote.update(RemoteConnections {
-            outcome: Some(RemoteOutcome {
-                id: 3,
-                url: "https://a:1".to_owned(),
-                ok: false,
-                message: "The token was not accepted".to_owned(),
-            }),
-            ..Default::default()
-        });
-        match &remote.dialog {
-            Some(Dialog::Form(form)) => {
-                assert!(!form.waiting);
-                assert_eq!(form.error.as_deref(), Some("The token was not accepted"));
-            },
-            _ => panic!("the form closed"),
-        }
-    }
-
-    #[test]
-    fn pasting_fills_the_focused_field_without_line_breaks() {
-        let mut remote = Remote {
-            dialog: Some(Dialog::Form(Box::new(ServerForm::add()))),
-            ..Remote::default()
-        };
-
-        if let Some(Dialog::Form(form)) = remote.dialog.as_mut() {
-            form.group.focus(&Field::Token);
-        }
-        assert!(remote.paste("  abc-123\n"));
-        match &remote.dialog {
-            Some(Dialog::Form(form)) => {
-                assert_eq!(form.text(Field::Token), "abc-123");
-                assert_eq!(form.text(Field::Address), "");
-            },
-            _ => panic!("the form closed"),
-        }
-        remote.dialog = Some(Dialog::List);
-        assert!(!remote.paste("x"));
-    }
-
-    #[test]
-    fn pasting_a_connection_line_fills_the_whole_form() {
-        let mut remote = Remote {
-            dialog: Some(Dialog::Form(Box::new(ServerForm::add()))),
-            ..Remote::default()
-        };
-
-        let line = ConnectionLine {
-            url: "https://box.lan:8082".to_owned(),
-            token: "tok-1".to_owned(),
-            fingerprint: Some("AB:CD".to_owned()),
-        }
-        .to_line();
-        assert!(remote.paste(&line));
-        match &remote.dialog {
-            Some(Dialog::Form(form)) => {
-                assert_eq!(form.text(Field::Address), "https://box.lan:8082");
-                assert_eq!(form.text(Field::Token), "tok-1");
-                assert_eq!(form.expected_fingerprint.as_deref(), Some("AB:CD"));
-                assert_eq!(form.group.focused_key(), Some(&Field::Name));
-            },
-            _ => panic!("the form closed"),
-        }
-    }
-
-    #[test]
-    fn escape_clears_a_filled_field_first_and_cancels_once_it_is_empty() {
-        let _host = crate::test_host::bind();
-        let mut remote = Remote::default();
-        remote.open();
-        remote.dialog = Some(Dialog::Form(Box::new(ServerForm::add())));
-        let line = ConnectionLine {
-            url: "https://box.lan:8082".to_owned(),
-            token: "tok-1".to_owned(),
-            fingerprint: Some("AB:CD".to_owned()),
-        }
-        .to_line();
-        remote.paste(&line);
-        if let Some(Dialog::Form(form)) = remote.dialog.as_mut() {
-            form.group.focus(&Field::Address);
-        }
-        remote.handle_key(&KeyWithModifier::new(BareKey::Esc));
-        match &remote.dialog {
-            Some(Dialog::Form(form)) => {
-                assert_eq!(form.text(Field::Address), "");
-                assert_eq!(form.expected_fingerprint, None);
-                assert_eq!(form.text(Field::Token), "tok-1");
-            },
-            _ => panic!("the form closed while its field had text"),
-        }
-        remote.handle_key(&KeyWithModifier::new(BareKey::Char('c')).with_ctrl_modifier());
-        assert!(matches!(remote.dialog, Some(Dialog::List)));
-    }
-
-    #[test]
-    fn the_tab_line_entry_says_what_it_opens() {
-        let mut remote = Remote::default();
-        assert_eq!(
-            remote.tab_entry().first().map(|(label, _)| label.as_str()),
-            Some("+ Connect another machine  Ctrl e")
-        );
-        remote.update(RemoteConnections {
-            servers: vec![server(
-                "https://a:1",
-                "box",
-                RemoteServerStatus::LoginNeeded,
-                &[],
-            )],
-            ..Default::default()
-        });
-        let entry = remote.tab_entry();
-        assert!(entry.iter().all(|(_, warning)| *warning));
-        assert_eq!(
-            entry.first().map(|(label, _)| label.as_str()),
-            Some("⚠ Remote machines: 1 needs attention  Ctrl e")
-        );
-    }
-
-    #[test]
-    fn the_confirmations_say_what_will_happen() {
-        let mut remote = Remote::default();
-        remote.ask(Confirm::Forget("https://box:8082".to_owned()));
-        let message = format!("{:?}", remote.confirm.as_ref().unwrap().1);
-        assert!(message.contains("will be removed"));
+        let mut form = ServerForm::add();
+        form.group
+            .text_input_mut(&Field::Alias)
+            .unwrap()
+            .set_text("dev");
+        let hints = form.hints();
+        assert!(hints.iter().any(|(keys, _)| keys.contains("<Shift Tab>")));
+        assert!(hints
+            .iter()
+            .any(|(keys, action)| { keys.contains("<Ctrl c>") && *action == "clear" }));
+        let narrow = key_hints(&hints, 26, 3).join("\n");
+        assert!(narrow.contains("<Shift Tab>"));
+        assert!(narrow.contains("<Ctrl c>"));
     }
 }

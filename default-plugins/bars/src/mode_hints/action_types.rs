@@ -1,5 +1,5 @@
-use zellij_tile::prelude::actions::Action;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::actions::Action;
+use tessera_tile::prelude::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ActionType {
@@ -154,7 +154,7 @@ impl ActionType {
             action if action.launches_plugin("session-manager") => ActionType::SessionManager,
             action if action.launches_plugin("configuration") => ActionType::Configuration,
             action if action.launches_plugin("plugin-manager") => ActionType::PluginManager,
-            action if action.launches_plugin("zellij:about") => ActionType::About,
+            action if action.launches_plugin("tessera:about") => ActionType::About,
             Action::NewTab { .. } => ActionType::NewTab,
             _ => ActionType::Other(format!("{:?}", action)),
         }

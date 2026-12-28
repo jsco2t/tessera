@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 /// The sections the Plugins tab asks for.
 pub const SECTIONS: [DiagnosticsSection; 2] = [
@@ -15,7 +15,7 @@ pub const SECTIONS: [DiagnosticsSection; 2] = [
 pub struct PluginRow {
     pub id: u32,
     pub name: String,
-    /// Where it was loaded from: `zellij:tab-bar`, a file or a URL.
+    /// Where it was loaded from: `tessera:tab-bar`, a file or a URL.
     pub location: String,
     /// For a shared plugin, how many panes and background slots it serves.
     pub shared_slots: Option<usize>,
@@ -134,7 +134,7 @@ pub fn utc_clock(unix_ms: u64) -> String {
 
 /// Show the registered component name, or the last segment of an unknown location.
 pub fn short_name(location: &str) -> String {
-    if let Some(tag) = location.strip_prefix("zellij:") {
+    if let Some(tag) = location.strip_prefix("tessera:") {
         return tag.to_string();
     }
     let path = location.split(['?', '#']).next().unwrap_or(location);
@@ -966,7 +966,7 @@ mod tests {
         let report = DiagnosticsReport {
             sections: vec![DiagnosticsSection::Plugins],
             plugins: vec![
-                plugin(1, "zellij:tab-bar", 2 * MIB, 2 * MIB),
+                plugin(1, "tessera:tab-bar", 2 * MIB, 2 * MIB),
                 // Bigger in total, but split over three instances.
                 plugin(2, "file:/p/many", 18 * MIB, 6 * MIB),
                 plugin(3, "file:/p/leaky", 15 * MIB, 15 * MIB),
@@ -983,7 +983,7 @@ mod tests {
 
     #[test]
     fn shared_plugins_count_their_slots() {
-        let mut shared = plugin(7, "zellij:bars", MIB, MIB);
+        let mut shared = plugin(7, "tessera:bars", MIB, MIB);
         shared.is_shared = true;
         shared.slot_ids = vec![8, 9, 10];
         let report = DiagnosticsReport {
@@ -1010,7 +1010,7 @@ mod tests {
             plugin_errors: vec![
                 PluginErrorLog {
                     plugin_id: 1,
-                    location: "zellij:tab-bar".to_string(),
+                    location: "tessera:tab-bar".to_string(),
                     total: 5,
                     records: vec![
                         record(10, PluginErrorKind::Failed),
@@ -1019,7 +1019,7 @@ mod tests {
                 },
                 PluginErrorLog {
                     plugin_id: 4,
-                    location: "file:/p/zellij-devtools".to_string(),
+                    location: "file:/p/tessera-devtools".to_string(),
                     total: 1,
                     records: vec![record(20, PluginErrorKind::Crashed)],
                 },
@@ -1030,7 +1030,7 @@ mod tests {
         let times: Vec<u64> = rows.iter().map(|row| row.unix_time_ms).collect();
         assert_eq!(times, vec![30, 20, 10]);
         assert_eq!(rows[0].what, "OpenFile (needs OpenFiles)");
-        assert_eq!(rows[1].plugin, "zellij-devtools");
+        assert_eq!(rows[1].plugin, "tessera-devtools");
         assert!(rows[1].is_self);
         assert_eq!(error_totals(&report), (2, 6));
     }
@@ -1055,11 +1055,11 @@ mod tests {
 
     #[test]
     fn names_are_short() {
-        assert_eq!(short_name("zellij:status-bar"), "status-bar");
+        assert_eq!(short_name("tessera:status-bar"), "status-bar");
         assert_eq!(short_name("file:/home/me/plugins/zjstatus"), "zjstatus");
         assert_eq!(
-            short_name(r"file:C:\Users\me\target\native\debug\zellij-devtools"),
-            "zellij-devtools"
+            short_name(r"file:C:\Users\me\target\native\debug\tessera-devtools"),
+            "tessera-devtools"
         );
         assert_eq!(short_name("https://example.com/releases/room?v=2"), "room");
         assert_eq!(short_name("file:plain"), "plain");

@@ -6,8 +6,8 @@ application input, entering a text-entry state, or leaving the view dismisses
 the overlay. **Ctrl+Shift+Space** toggles help manually, including while a
 terminal pane has focus.
 
-Click or tap a binding to run it. Tessera waits for release and checks that the
-binding is still current. Dragging scrolls the overlay.
+Click or tap an actionable row to run its binding. Tessera waits for release
+and checks that the binding is still current. Dragging scrolls the overlay.
 
 ## Configuration
 
@@ -17,7 +17,7 @@ custom layout to show help while a terminal pane has focus.
 
 ```kdl
 plugins {
-    tab-bar location="zellij:bars" {
+    tab-bar location="tessera:bars" {
         role "tab-bar"
         tab_style "simple"
         contextual_help true
@@ -61,15 +61,15 @@ paging keys. The shortcut takes effect in modes where you bind it.
 keybinds {
     shared {
         bind "Ctrl ]" {
-            MessagePlugin "zellij:bars" { name "contextual_help_toggle"; }
+            MessagePlugin "tessera:bars" { name "contextual_help_toggle"; }
         }
     }
     shared_except "normal" "locked" "entersearch" "renametab" "renamepane" "renamesession" "prompt" {
         bind "Ctrl n" {
-            MessagePlugin "zellij:bars" { name "contextual_help_next"; }
+            MessagePlugin "tessera:bars" { name "contextual_help_next"; }
         }
         bind "Ctrl p" {
-            MessagePlugin "zellij:bars" { name "contextual_help_previous"; }
+            MessagePlugin "tessera:bars" { name "contextual_help_previous"; }
         }
     }
 }
@@ -92,13 +92,21 @@ targets.
 
 ## Reading and using help
 
-Commands appear in deterministic categories, with navigation and creation first,
+Ordinary commands appear in deterministic categories, with navigation and creation first,
 then pane/tab management, modes, scroll/search, session, miscellaneous and close
 controls. Equivalent aliases share an entry when a bounded fingerprint is available;
 oversized or non-JSON-native sequences remain separately visible without losing
 shortcuts. Bindings with different action sequences remain distinct. Numbered tab bindings remain explicit. The labels distinguish
 fullscreen from fullscreen without UI, floating visibility from embedding, and
 detach from quit.
+
+In TMUX mode, **Sidebar shortcuts** appear above the ordinary commands while
+the sidebar has focus. The rows use the current bindings. With the stock
+keymap, **j** or **Down** selects the next item, **k** or **Up** selects the
+previous item, and **l** or **Right** moves focus back to the content. Use
+**Enter** to activate the selected item. Activation is a keyboard hint.
+Moving focus out of the sidebar restores the pane-movement labels in the same
+popup when you stay in TMUX mode.
 
 Wide popups use two columns, preserving priority across the top row. Narrow
 popups wrap keys and labels into a single column. Dimensions are clamped by the
@@ -189,7 +197,7 @@ help behavior with:
 ```sh
 cargo build --locked --bin tessera --no-default-features --features vendored_curl
 cargo test -p bars --locked
-cargo test -p zellij-integration-tests --test contextual_help --locked
+cargo test -p tessera-integration-tests --test contextual_help --locked
 ```
 
 Changing component state, metadata, or rendering code requires rebuilding the host

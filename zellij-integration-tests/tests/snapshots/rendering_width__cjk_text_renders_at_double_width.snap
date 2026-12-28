@@ -1,7 +1,0 @@
----
-source: zellij-integration-tests/tests/rendering_width.rs
-expression: rendered
----
- Tessera  NORMAL (test)  Tab #1  + 
-$ 你好世界 日本語テキスト 한국어 |ascii|
-FIXTURE-END█

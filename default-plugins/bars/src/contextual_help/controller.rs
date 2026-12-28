@@ -4,7 +4,7 @@ use super::model::{self, HelpEntry};
 use super::state::{automatic_mode, Visit};
 use crate::Role;
 use std::collections::{BTreeMap, BTreeSet};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 pub const ROLE: &str = "contextual-help";
 pub const TOGGLE: &str = "contextual_help_toggle";
@@ -68,11 +68,18 @@ impl ContextualHelp {
         if !changed {
             return;
         }
-        if let Some(state) = self.clients.get(&client) {
+        if let Some(state) = self
+            .clients
+            .get(&client)
+            .filter(|state| state.visit.mode != InputMode::Tmux)
+        {
             let (mode, tab) = (state.visit.mode, state.visit.tab);
             self.close_visit(client, mode, tab);
         }
         if let Some(state) = self.clients.get_mut(&client) {
+            if focused && state.visit.mode == InputMode::Tmux && state.visit.slot.is_some() {
+                state.visit.saw_sidebar_focus = true;
+            }
             state.sidebar_actions = focused.then_some((false, false));
             Self::rebuild(state);
         }
@@ -137,7 +144,7 @@ impl ContextualHelp {
                     .get("visit_token")
                     .and_then(|v| v.parse::<u64>().ok());
                 let accepted = match (owner, token) {
-                    (Some(owner), Some(token)) if self.enabled(owner) => {
+                    (Some(owner), Some(token)) if self.delay(owner, false).is_some() => {
                         let client = self.clients.get_mut(&owner).unwrap();
                         let mode_matches = slot.configuration.get("origin_mode")
                             == Some(&format!("{:?}", client.visit.mode));
@@ -147,6 +154,7 @@ impl ContextualHelp {
                             .and_then(|v| v.parse::<usize>().ok())
                             == client.visit.tab;
                         if mode_matches && tab_matches && client.visit.accept(token, slot.id) {
+                            client.visit.saw_sidebar_focus = self.sidebar_clients.contains(&owner);
                             client.dirty = true;
                             self.popup_owners.insert(slot.id, owner);
                             true
@@ -190,10 +198,20 @@ impl ContextualHelp {
                 }
             }
         }
+        self.close_disabled_visits();
+    }
+
+    fn close_disabled_visits(&mut self) {
         let disabled: Vec<_> = self
             .clients
             .iter()
-            .filter(|(id, _)| !self.enabled(**id))
+            .filter(|(id, client)| {
+                // An unfocused sidebar-only provider can no longer open help.
+                // Its just-dismissed popup may still be unloading.
+                let hidden_tmux_visit =
+                    client.visit.mode == InputMode::Tmux && client.visit.suppressed;
+                !hidden_tmux_visit && !self.enabled(**id)
+            })
             .map(|(id, c)| (*id, c.visit.mode, c.visit.tab))
             .collect();
         for (id, mode, tab) in disabled {
@@ -212,11 +230,12 @@ impl ContextualHelp {
     }
 
     fn rebuild(client: &mut Client) {
+        let tmux_sidebar = client.visit.mode == InputMode::Tmux && client.sidebar_actions.is_some();
         client.entries = client
             .keybinds
             .as_ref()
             .and_then(|modes| modes.iter().find(|(mode, _)| *mode == client.visit.mode))
-            .map(|(_, bindings)| model::discover(bindings))
+            .map(|(_, bindings)| model::discover(bindings, tmux_sidebar))
             .unwrap_or_default();
         if client.visit.mode == InputMode::Normal {
             if let Some((rename, create)) = client.sidebar_actions {
@@ -273,24 +292,30 @@ impl ContextualHelp {
         client.dirty = true;
     }
 
-    fn delay(&self, client: ClientId) -> Option<u64> {
-        let tab = self.clients.get(&client)?.visit.tab?;
+    fn delay(&self, client: ClientId, retain_open: bool) -> Option<u64> {
+        let visit = &self.clients.get(&client)?.visit;
+        let tab = visit.tab?;
+        let sidebar_eligible = self.sidebar_clients.contains(&client)
+            || (retain_open
+                && visit.mode == InputMode::Tmux
+                && visit.slot.is_some()
+                && visit.saw_sidebar_focus);
         self.bars
             .iter()
             .find(|(id, c)| {
                 c.enabled
                     && self.slot_tabs.get(id) == Some(&tab)
-                    && (!c.requires_sidebar_focus || self.sidebar_clients.contains(&client))
+                    && (!c.requires_sidebar_focus || sidebar_eligible)
             })
             .map(|(_, c)| c.delay_ms)
     }
 
     pub fn enabled(&self, client: ClientId) -> bool {
-        self.delay(client).is_some()
+        self.delay(client, true).is_some()
     }
 
     fn sync(&mut self, client_id: ClientId, now: u64) {
-        let Some(delay) = self.delay(client_id) else {
+        let Some(delay) = self.delay(client_id, true) else {
             if let Some(client) = self.clients.get(&client_id) {
                 if client.visit.slot.is_some() || client.visit.pending || client.visit.due.is_some()
                 {
@@ -367,15 +392,7 @@ impl ContextualHelp {
             // Shared alias reloads have a slot but no acting client. Closing
             // existing views is safe here; opening a view still needs that
             // client's ordinary event context.
-            let disabled: Vec<_> = self
-                .clients
-                .iter()
-                .filter(|(id, _)| !self.enabled(**id))
-                .map(|(id, client)| (*id, client.visit.mode, client.visit.tab))
-                .collect();
-            for (id, mode, tab) in disabled {
-                self.close_visit(id, mode, tab);
-            }
+            self.close_disabled_visits();
         }
         if !self.bars.values().any(|bar| bar.enabled)
             && !self.clients.values().any(|client| {
@@ -714,7 +731,7 @@ impl ContextualHelp {
             &format!(
                 "┌{}{}┐",
                 title,
-                "─".repeat(inner.saturating_sub(zellij_tile::graphemes::display_width(&title)))
+                "─".repeat(inner.saturating_sub(tessera_tile::graphemes::display_width(&title)))
             ),
             0,
             0,
@@ -766,7 +783,7 @@ impl ContextualHelp {
             (">", Target::Next),
             ("Hide", Target::Hide),
         ] {
-            let start = zellij_tile::graphemes::display_width(&footer);
+            let start = tessera_tile::graphemes::display_width(&footer);
             if start + label.len() > width {
                 break;
             }
@@ -799,7 +816,7 @@ impl ContextualHelp {
         for effect in self.take_effects() {
             match effect {
                 Effect::Open(config, cols, rows) => open_plugin_popup_with_options(
-                    "zellij:bars",
+                    "tessera:bars",
                     config,
                     0,
                     0,
@@ -836,7 +853,7 @@ fn emit(text: &str, x: usize, y: usize, width: usize, emphasis: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zellij_tile::prelude::actions::Action;
+    use tessera_tile::prelude::actions::Action;
 
     fn context(client: ClientId) -> EventContext {
         EventContext {
@@ -1232,7 +1249,7 @@ mod tests {
                 "narrow keyboard hints must retain pointer dismissal at {cols} columns"
             );
             let raw = crate::output::take_captured();
-            let rendered = zellij_server::styled_snapshot::render_plugin_output(
+            let rendered = tessera_server::styled_snapshot::render_plugin_output(
                 &raw,
                 12,
                 cols,
@@ -1258,7 +1275,7 @@ mod tests {
         crate::output::take_captured();
         help.render(12, 40, 20, 1);
         let raw = crate::output::take_captured();
-        let rendered = zellij_server::styled_snapshot::render_plugin_output(
+        let rendered = tessera_server::styled_snapshot::render_plugin_output(
             &raw,
             12,
             40,
@@ -1441,6 +1458,200 @@ mod tests {
         assert!(help.enabled(1));
         open(&mut help);
         help.set_sidebar_focused(1, false, 4);
+        assert!(!help.enabled(1));
+
+        help.set_sidebar_focused(1, true, 5);
+        let config = open(&mut help);
+        attach(&mut help, config, 20);
+        help.set_sidebar_focused(1, false, 6);
+        assert_eq!(help.clients[&1].visit.slot, Some(20));
+        assert!(help.take_effects().is_empty());
+
+        help.toggle(1, 7);
+        assert!(matches!(
+            help.take_effects().as_slice(),
+            [Effect::Close(20)]
+        ));
+        help.slot_removed(20);
+        help.set_sidebar_focused(1, true, 8);
+        assert!(help.clients[&1].visit.suppressed);
+        assert!(help.take_effects().is_empty());
+
+        help.set_sidebar_focused(1, false, 9);
+        help.update(&mode(InputMode::Normal), context(1), 10);
+        help.update(&mode(InputMode::Tmux), context(1), 11);
+        assert!(!help.enabled(1));
+        assert!(help.take_effects().is_empty());
+
+        help.set_sidebar_focused(1, true, 12);
+        let config = open(&mut help);
+        attach(&mut help, config, 21);
+        help.set_sidebar_focused(1, false, 13);
+        help.slot_removed(30);
+        assert!(matches!(
+            help.take_effects().as_slice(),
+            [Effect::Close(21)]
+        ));
+    }
+
+    #[test]
+    fn tmux_sidebar_focus_updates_only_the_owners_open_visit_and_respects_hide() {
+        let mut help = setup(0);
+        help.update(
+            &Event::TabUpdate(vec![TabInfo {
+                position: 0,
+                active: true,
+                ..Default::default()
+            }]),
+            context(2),
+            1,
+        );
+        let bindings = Event::ResolvedKeybinds(Some(vec![(
+            InputMode::Tmux,
+            vec![
+                (
+                    "Down".parse().unwrap(),
+                    vec![Action::MoveFocus {
+                        direction: Direction::Down,
+                    }],
+                ),
+                (
+                    "Left".parse().unwrap(),
+                    vec![Action::MoveFocus {
+                        direction: Direction::Left,
+                    }],
+                ),
+            ],
+        )]));
+        for (client, popup) in [(1, 20), (2, 21)] {
+            help.update(&bindings, context(client), 2);
+            help.update(&mode(InputMode::Tmux), context(client), 3);
+            let config = open(&mut help);
+            attach(&mut help, config, popup);
+        }
+        let token = help.clients[&1].visit.token;
+        help.set_sidebar_focused(1, true, 4);
+        assert_eq!(
+            help.clients[&1].entries[0].category,
+            model::Category::Sidebar
+        );
+        assert_eq!(
+            help.clients[&1].entries[1].category,
+            model::Category::Navigation
+        );
+        assert_eq!(
+            help.clients[&2].entries[0].category,
+            model::Category::Navigation
+        );
+
+        help.set_sidebar_focused(1, false, 5);
+        assert_eq!(
+            help.clients[&1].entries[0].category,
+            model::Category::Navigation
+        );
+        assert_eq!(help.clients[&1].visit.token, token);
+        assert_eq!(help.clients[&1].visit.slot, Some(20));
+        assert_eq!(help.clients[&2].visit.slot, Some(21));
+        assert!(help.take_effects().is_empty());
+
+        help.toggle(1, 6);
+        assert!(matches!(
+            help.take_effects().as_slice(),
+            [Effect::Close(20)]
+        ));
+        help.set_sidebar_focused(1, true, 7);
+        help.set_sidebar_focused(1, false, 8);
+        assert!(help.clients[&1].visit.suppressed);
+        assert!(help.take_effects().is_empty());
+    }
+
+    #[test]
+    fn tmux_keyboard_hints_describe_the_focused_sidebar_without_duplicate_chords() {
+        let mut help = setup(0);
+        let down = "Ctrl y".parse().unwrap();
+        let right = "Alt Right".parse().unwrap();
+        let enter = "Alt Enter".parse().unwrap();
+        let normal = Action::SwitchToMode {
+            input_mode: InputMode::Normal,
+        };
+        help.update(
+            &Event::ResolvedKeybinds(Some(vec![(
+                InputMode::Tmux,
+                vec![
+                    (
+                        down,
+                        vec![Action::MoveFocus {
+                            direction: Direction::Down,
+                        }],
+                    ),
+                    (
+                        right,
+                        vec![Action::MoveFocus {
+                            direction: Direction::Right,
+                        }],
+                    ),
+                    (enter, vec![normal.clone()]),
+                    ("Esc".parse().unwrap(), vec![normal]),
+                ],
+            )])),
+            context(1),
+            1,
+        );
+        help.update(&mode(InputMode::Tmux), context(1), 2);
+        help.set_sidebar_focused(1, true, 3);
+        let entries = &help.clients[&1].entries;
+        for (chord, label, clickable) in [
+            ("Ctrl y", "Select next sidebar item", true),
+            ("Alt Right", "Focus content pane", true),
+            ("Alt Enter", "Activate selected sidebar item", false),
+            ("Esc", "Enter Normal mode", true),
+        ] {
+            let key = chord.parse().unwrap();
+            let matches: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.keys.contains(&key))
+                .collect();
+            assert_eq!(matches.len(), 1, "{chord}");
+            assert_eq!(matches[0].label, label);
+            assert_eq!(!matches[0].actions.is_empty(), clickable);
+        }
+    }
+
+    #[test]
+    fn unfocused_sidebar_does_not_inherit_a_removed_top_bars_help() {
+        let mut help = setup(0);
+        help.slot_added(&Slot {
+            id: 30,
+            kind: SlotKind::Pane,
+            configuration: BTreeMap::from([("role".into(), "sidebar".into())]),
+        });
+        help.update(
+            &Event::PaneUpdate(PaneManifest {
+                panes: [(
+                    0,
+                    [10, 30]
+                        .into_iter()
+                        .map(|id| PaneInfo {
+                            id,
+                            is_plugin: true,
+                            ..Default::default()
+                        })
+                        .collect(),
+                )]
+                .into_iter()
+                .collect(),
+            }),
+            context(1),
+            1,
+        );
+        help.update(&mode(InputMode::Tmux), context(1), 2);
+        let config = open(&mut help);
+        attach(&mut help, config, 20);
+        help.slot_removed(10);
+        assert!(matches!(
+            help.take_effects().as_slice(),
+            [Effect::Close(20)]
+        ));
         assert!(!help.enabled(1));
     }
 

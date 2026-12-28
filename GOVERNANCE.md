@@ -4,7 +4,7 @@ This document preserves the upstream governance text as historical context for
 Tessera's foundation. Its organization, roles, membership and contact details
 belong to upstream Zellij; they do not appoint these people to govern or support
 this fork. Tessera is maintained through [its own
-repository](https://github.com/jsco2t/zellij).
+repository](https://github.com/jsco2t/tessera).
 
 ---
 

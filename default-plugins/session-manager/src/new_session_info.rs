@@ -1,7 +1,7 @@
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use std::path::PathBuf;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Default)]
 pub struct NewSessionInfo {
@@ -46,10 +46,10 @@ impl NewSessionInfo {
     pub fn handle_backspace(&mut self) {
         match self.entering_new_session_info {
             EnteringState::EnteringName => {
-                zellij_tile::graphemes::pop_cluster(&mut self.name);
+                tessera_tile::graphemes::pop_cluster(&mut self.name);
             },
             EnteringState::EnteringLayoutSearch => {
-                zellij_tile::graphemes::pop_cluster(&mut self.layout_list.layout_search_term);
+                tessera_tile::graphemes::pop_cluster(&mut self.layout_list.layout_search_term);
                 self.update_layout_search_term();
             },
         }
@@ -117,7 +117,7 @@ impl NewSessionInfo {
                     if self.is_welcome_screen {
                         // the welcome screen has done its job and now we need to quit this temporary
                         // session so as not to leave garbage sessions behind
-                        quit_zellij();
+                        quit_tessera();
                     } else {
                         close_self();
                     }

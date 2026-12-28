@@ -5,7 +5,7 @@ use std::cmp::{max, min};
 use std::collections::{BTreeMap, VecDeque};
 
 use tab::get_clicked_line_part;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::bar_prefix::BarPrefix;
 pub(crate) use line::TabLineConfig;
@@ -352,7 +352,7 @@ impl TabBar {
                         apply_release(switch_outcome(tabs, tab_id));
                     }
                 } else {
-                    zellij_tile::component_eprintln!("Could not find active tab.");
+                    tessera_tile::component_eprintln!("Could not find active tab.");
                 }
             },
             Event::ActivePaneScroll(scroll) => {
@@ -960,7 +960,7 @@ mod tests {
 
     fn rendered_width(parts: &[LinePart]) -> usize {
         let joined: String = parts.iter().map(|part| part.part.as_str()).collect();
-        zellij_tile::graphemes::display_width(&strip_ansi(&joined))
+        tessera_tile::graphemes::display_width(&strip_ansi(&joined))
     }
 
     fn client_with_named_tabs(names: &[&str], active: usize) -> ClientState {
@@ -1035,7 +1035,7 @@ mod tests {
             .map(|part| strip_ansi(&part.part))
             .collect();
         assert!(joined.contains("+3"));
-        let prefix_width = zellij_tile::graphemes::display_width(PREFIX_TEXT);
+        let prefix_width = tessera_tile::graphemes::display_width(PREFIX_TEXT);
         let tab_width = 8;
         assert!(composed.regions.contains(&(
             prefix_width,

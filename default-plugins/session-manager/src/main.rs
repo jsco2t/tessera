@@ -15,8 +15,8 @@ mod timers;
 mod ui;
 mod worktrees;
 use std::collections::BTreeMap;
+use tessera_tile::prelude::*;
 use uuid::Uuid;
-use zellij_tile::prelude::*;
 
 use new_session_info::NewSessionInfo;
 use single_screen::{DeleteTarget, SingleScreenMode, SingleScreenState, UnifiedSearchResult};
@@ -99,11 +99,11 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
     let mut current = String::new();
     for word in text.split_whitespace() {
         let needed = if current.is_empty() {
-            zellij_tile::graphemes::display_width(word)
+            tessera_tile::graphemes::display_width(word)
         } else {
-            zellij_tile::graphemes::display_width(&current)
+            tessera_tile::graphemes::display_width(&current)
                 + 1
-                + zellij_tile::graphemes::display_width(word)
+                + tessera_tile::graphemes::display_width(word)
         };
         if needed > width && !current.is_empty() {
             lines.push(std::mem::take(&mut current));
@@ -119,7 +119,7 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-impl ZellijPlugin for State {
+impl TesseraPlugin for State {
     fn load(&mut self, configuration: BTreeMap<String, String>) {
         self.is_welcome_screen = configuration
             .get("welcome_screen")
@@ -140,6 +140,7 @@ impl ZellijPlugin for State {
         self.is_visible = true;
         subscribe(&[
             EventType::ModeUpdate,
+            EventType::ResolvedKeybinds,
             EventType::SessionUpdate,
             EventType::Key,
             EventType::RunCommandResult,
@@ -153,6 +154,8 @@ impl ZellijPlugin for State {
             self.panel.own_plugin_id = Some(plugin_id);
             self.single_screen_state.ordered_names = Some(vec![]);
             let role = configuration.get("role").map(|r| r.as_str());
+            let start_in_worktrees =
+                configuration.get("initial_view").map(String::as_str) == Some("worktrees");
             match role {
                 Some("card_startup") => {
                     self.panel.opened_at_startup = true;
@@ -164,7 +167,7 @@ impl ZellijPlugin for State {
                         .get("away_since_ms")
                         .and_then(|v| v.parse::<u64>().ok());
                 },
-                Some("manager_focused") => {
+                _ if role == Some("manager_focused") || start_in_worktrees => {
                     self.initialize_focused_manager(&configuration);
                 },
                 _ => {
@@ -196,6 +199,10 @@ impl ZellijPlugin for State {
             ]);
             self.panel.request_suggestions();
             self.panel.report_size();
+            if start_in_worktrees && self.panel.size == Some(PanelSize::Manager) {
+                self.worktree_panel.direct_entry = true;
+                self.show_worktrees();
+            }
         }
     }
 
@@ -326,7 +333,7 @@ impl State {
                         self.new_session_info.new_session_folder = Some(new_session_folder);
                     },
                     None => {
-                        zellij_tile::component_eprintln!("request id not found");
+                        tessera_tile::component_eprintln!("request id not found");
                     },
                 }
             }
@@ -405,6 +412,7 @@ impl State {
                 }
             },
             Event::ModeUpdate(mode_info) => {
+                self.worktree_panel.update_shortcuts(&mode_info);
                 if let Some(session_name) = mode_info.session_name.as_ref() {
                     if !self.is_welcome_screen {
                         self.set_session_name(session_name);
@@ -414,6 +422,10 @@ impl State {
                 self.simplified_ui = mode_info.capabilities.arrow_fonts;
                 self.panel.simplified_markers = !mode_info.capabilities.arrow_fonts;
                 self.inbox.shortcut = inbox::inbox_shortcut(&mode_info);
+                should_render = true;
+            },
+            Event::ResolvedKeybinds(Some(bindings)) => {
+                self.worktree_panel.update_resolved_keybinds(bindings);
                 should_render = true;
             },
             Event::Key(key) => {
@@ -894,32 +906,30 @@ impl State {
         self.top_offset = lines.len() + 2;
     }
     fn enter_action(&self) -> Option<&'static str> {
-        let selected_result = self.single_screen_state.get_selected_result();
-        if let (Some(result), true) = (selected_result, self.panel.size.is_some()) {
-            match result {
-                UnifiedSearchResult::ActiveSession { .. } => Some("Attach"),
-                UnifiedSearchResult::ResurrectableSession { .. } => Some("Resurrect"),
-            }
-        } else if self.single_screen_state.search_term.is_empty() && self.panel.size.is_some() {
-            Some("New session with a random name")
-        } else if !self.single_screen_state.search_term.is_empty() {
+        let typed = &self.single_screen_state.search_term;
+        if self.panel.size.is_some() || !typed.is_empty() {
             if let Some(result) = self.single_screen_state.get_selected_result() {
-                match result {
-                    UnifiedSearchResult::ActiveSession { .. } => Some("Attach"),
-                    UnifiedSearchResult::ResurrectableSession { .. } => Some("Resurrect"),
-                }
-            } else {
-                let typed = &self.single_screen_state.search_term;
-                if self.sessions.has_session(typed) {
-                    Some("Attach")
-                } else if self.resurrectable_sessions.has_session(typed) {
-                    Some("Resurrect")
-                } else {
-                    Some("Create new")
-                }
+                return match result {
+                    UnifiedSearchResult::ActiveSession { session_name, .. }
+                        if self.panel.remote_sessions.contains_key(session_name) =>
+                    {
+                        Some(remote::ATTACH_HINT)
+                    },
+                    UnifiedSearchResult::ActiveSession { .. } => Some("attach"),
+                    UnifiedSearchResult::ResurrectableSession { .. } => Some("resurrect"),
+                };
             }
+        }
+        if typed.is_empty() {
+            self.panel.size.map(|_| "new session with a random name")
+        } else if self.panel.remote_sessions.contains_key(typed) {
+            Some(remote::ATTACH_HINT)
+        } else if self.sessions.has_session(typed) {
+            Some("attach")
+        } else if self.resurrectable_sessions.has_session(typed) {
+            Some("resurrect")
         } else {
-            None
+            Some("create new")
         }
     }
     fn sessions_help_groups(&self) -> (Vec<help::Hint>, Vec<help::Hint>) {
@@ -934,7 +944,10 @@ impl State {
         }
         let mut primary = vec![];
         if let Some(action) = self.enter_action() {
-            primary.push(hint("<ENTER>", action.to_lowercase()));
+            primary.push(hint("<ENTER>", action));
+        }
+        if self.panel.size == Some(PanelSize::Manager) {
+            primary.extend(self.worktree_panel.manager_hint());
         }
         primary.extend(self.sessions_disconnect_hint());
         let mut secondary = vec![
@@ -1044,7 +1057,7 @@ impl State {
                         self.sessions
                             .render(room_for_list, width.saturating_sub(7), self.colors); // 7 for various ui
                     for (i, line) in list.iter().enumerate() {
-                        zellij_tile::component_print!(
+                        tessera_tile::component_print!(
                             "\u{1b}[{};{}H{}",
                             y + i + 5,
                             x,
@@ -1131,7 +1144,7 @@ impl State {
                             &self.single_screen_state.search_term
                         };
                         let esc = self.colors.shortcuts("<ESC>");
-                        zellij_tile::component_println!(
+                        tessera_tile::component_println!(
                             "\u{1b}[m\u{1b}[{};{}H{}: {} ({} to go back)",
                             y + 1,
                             x + 1,
@@ -1163,7 +1176,7 @@ impl State {
                         };
                         print_text_with_coordinates(layout_indication_line, x, y + 2, None, None);
 
-                        zellij_tile::component_println!();
+                        tessera_tile::component_println!();
 
                         let max_layout_rows = height.saturating_sub(8);
                         let mut table = Table::new();
@@ -1255,24 +1268,15 @@ impl State {
                     },
                     Err(error) => self.worktree_panel.error = Some(error),
                 },
+                None if self.worktree_panel.direct_entry && !self.worktree_panel.open => {
+                    self.panel.size = None;
+                    self.panel.report_size();
+                    close_self();
+                },
                 None => {},
             }
             return true;
         }
-        if self.panel.size == Some(PanelSize::Manager)
-            && key.bare_key == BareKey::Char('g')
-            && key.has_only_modifiers(&[KeyModifier::Alt])
-        {
-            match list_related_worktree_sessions() {
-                Ok(records) => self.worktree_panel.show(records),
-                Err(error) => {
-                    self.worktree_panel.show(vec![]);
-                    self.worktree_panel.error = Some(error);
-                },
-            }
-            return true;
-        }
-
         if self.remote.is_open() {
             self.remote.handle_key(&key);
             return true;
@@ -1319,6 +1323,10 @@ impl State {
             }
         }
         if self.inbox_is_shown() {
+            if worktrees::WorktreePanel::opens_with_legacy_key(&key) {
+                self.show_worktrees();
+                return true;
+            }
             return self.handle_inbox_key(key);
         }
         let key = self.backspace_as_delete(key);
@@ -1332,6 +1340,16 @@ impl State {
             ActiveScreen::SingleScreen => self.handle_single_screen_key(key),
         }
     }
+    fn show_worktrees(&mut self) {
+        match list_related_worktree_sessions() {
+            Ok(records) => self.worktree_panel.show(records),
+            Err(error) => {
+                self.worktree_panel.show(vec![]);
+                self.worktree_panel.error = Some(error);
+            },
+        }
+    }
+
     fn erasable_text(&self) -> Option<&str> {
         if self.renaming_session_name.is_some() {
             return None;
@@ -1508,10 +1526,10 @@ impl State {
                         if new_session_name.is_empty() {
                             self.renaming_session_name = None;
                         } else {
-                            zellij_tile::graphemes::pop_cluster(new_session_name);
+                            tessera_tile::graphemes::pop_cluster(new_session_name);
                         }
                     } else {
-                        zellij_tile::graphemes::pop_cluster(&mut self.search_term);
+                        tessera_tile::graphemes::pop_cluster(&mut self.search_term);
                         self.sessions
                             .update_search_term(&self.search_term, &self.colors);
                     }
@@ -1753,7 +1771,7 @@ impl State {
                         if name.is_empty() {
                             self.renaming_session_name = None;
                         } else {
-                            zellij_tile::graphemes::pop_cluster(name);
+                            tessera_tile::graphemes::pop_cluster(name);
                         }
                     }
                     should_render = true;
@@ -1787,7 +1805,7 @@ impl State {
                 should_render = true;
             },
             BareKey::Backspace if key.has_no_modifiers() => {
-                zellij_tile::graphemes::pop_cluster(&mut self.single_screen_state.search_term);
+                tessera_tile::graphemes::pop_cluster(&mut self.single_screen_state.search_term);
                 self.single_screen_state.update_search_term(
                     &self.sessions.session_ui_infos,
                     &self.resurrectable_sessions.all_resurrectable_sessions,
@@ -1929,7 +1947,7 @@ impl State {
                 should_render = true;
             },
             BareKey::Backspace if key.has_no_modifiers() => {
-                zellij_tile::graphemes::pop_cluster(
+                tessera_tile::graphemes::pop_cluster(
                     &mut self.single_screen_state.layout_list.layout_search_term,
                 );
                 self.single_screen_state.layout_list.update_search_term();
@@ -2042,7 +2060,7 @@ impl State {
                 if self.is_welcome_screen {
                     // the welcome screen has done its job and now we need to quit this temporary
                     // session so as not to leave garbage sessions behind
-                    quit_zellij();
+                    quit_tessera();
                 } else if switched_session {
                     close_self();
                 } else {
@@ -2057,7 +2075,7 @@ impl State {
                     if self.is_welcome_screen {
                         // the welcome screen has done its job and now we need to quit this temporary
                         // session so as not to leave garbage sessions behind
-                        quit_zellij();
+                        quit_tessera();
                     } else {
                         close_self();
                     }
@@ -2110,19 +2128,25 @@ impl State {
                                             self.show_error("Already attached...");
                                         }
                                     } else {
-                                        self.open_session(&session_name, true);
+                                        if !self.open_session(&session_name, true) {
+                                            return;
+                                        }
                                         switched_session = true;
                                     }
                                 },
                                 UnifiedSearchResult::ResurrectableSession { .. } => {
-                                    self.open_session(&session_name, false);
+                                    if !self.open_session(&session_name, false) {
+                                        return;
+                                    }
                                     switched_session = true;
                                 },
                             }
                             self.single_screen_state.search_term.clear();
                             self.single_screen_state.selected_index = None;
-                            if self.is_welcome_screen {
-                                quit_zellij();
+                            if self.is_welcome_screen
+                                && !self.panel.remote_sessions.contains_key(&session_name)
+                            {
+                                quit_tessera();
                             } else if switched_session {
                                 close_self();
                             } else {
@@ -2131,6 +2155,13 @@ impl State {
                         } else {
                             // No navigation - use typed name
                             let typed_name = self.single_screen_state.search_term.clone();
+
+                            if self.panel.remote_sessions.contains_key(&typed_name) {
+                                if self.open_session(&typed_name, true) {
+                                    close_self();
+                                }
+                                return;
+                            }
 
                             // Validate name
                             if typed_name.len() >= 108 {
@@ -2147,9 +2178,13 @@ impl State {
                                 if self.session_name.as_deref() == Some(&typed_name) {
                                     self.show_error("Already attached...");
                                 } else {
-                                    self.open_session(&typed_name, true);
-                                    if self.is_welcome_screen {
-                                        quit_zellij();
+                                    if !self.open_session(&typed_name, true) {
+                                        return;
+                                    }
+                                    if self.is_welcome_screen
+                                        && !self.panel.remote_sessions.contains_key(&typed_name)
+                                    {
+                                        quit_tessera();
                                     } else {
                                         close_self();
                                     }
@@ -2158,9 +2193,13 @@ impl State {
                             }
                             // Check exact match against resurrectable sessions
                             if self.resurrectable_sessions.has_session(&typed_name) {
-                                self.open_session(&typed_name, false);
-                                if self.is_welcome_screen {
-                                    quit_zellij();
+                                if !self.open_session(&typed_name, false) {
+                                    return;
+                                }
+                                if self.is_welcome_screen
+                                    && !self.panel.remote_sessions.contains_key(&typed_name)
+                                {
+                                    quit_tessera();
                                 } else {
                                     close_self();
                                 }
@@ -2200,7 +2239,7 @@ impl State {
                         self.single_screen_state.search_term.clear();
                         self.single_screen_state.transition_to_search();
                         if self.is_welcome_screen {
-                            quit_zellij();
+                            quit_tessera();
                         } else if switched_session {
                             close_self();
                         } else {
@@ -2223,7 +2262,7 @@ impl State {
         self.switch_to_new_session(name, Some(layout), cwd);
         self.single_screen_state.search_term.clear();
         if self.is_welcome_screen {
-            quit_zellij();
+            quit_tessera();
         } else {
             close_self();
         }
@@ -2349,7 +2388,7 @@ impl State {
                 let change_folder_shortcut = self.colors.shortcuts("<Ctrl f>");
                 let reset_folder_shortcut = self.colors.shortcuts("<Ctrl c>");
                 if max_cols >= folder_prompt.len() + new_session_folder_str.len() + 30 {
-                    zellij_tile::component_print!(
+                    tessera_tile::component_print!(
                         "\u{1b}[m\u{1b}[{};{}H{} {} ({} to change, {} to reset)",
                         y + 1,
                         x + 1,
@@ -2360,7 +2399,7 @@ impl State {
                         reset_folder_shortcut,
                     );
                 } else {
-                    zellij_tile::component_print!(
+                    tessera_tile::component_print!(
                         "\u{1b}[m\u{1b}[{};{}H{} {} ({}/{})",
                         y + 1,
                         x + 1,
@@ -2375,7 +2414,7 @@ impl State {
             None => {
                 let folder_prompt = "New session folder:";
                 let change_folder_shortcut = self.colors.shortcuts("<Ctrl f>");
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{};{}H{} ({} to set)",
                     y + 1,
                     x + 1,
@@ -2649,7 +2688,7 @@ impl State {
             return false;
         };
         if is_current {
-            if !self.inbox.go_to_selected() {
+            if !matches!(self.inbox.go_to_selected(), Ok(true)) {
                 return false;
             }
             disconnect_other_clients();
@@ -2704,7 +2743,7 @@ impl State {
             return hints;
         }
         if let Some(action) = self.enter_action() {
-            hints.push(hint("<ENTER>", action.to_lowercase()));
+            hints.push(hint("<ENTER>", action));
         }
         hints.push(hint("<↓↑>", "select"));
         if !self.is_welcome_screen {
@@ -2713,13 +2752,15 @@ impl State {
         hints.extend(self.sessions_disconnect_hint());
         hints.push(hint("<type>", "search, or name a new session"));
         hints.push(hint("<←→>", "show tabs and panes"));
-        hints.push(hint("<Alt g>", "Git worktrees: create, open or remove"));
+        if self.panel.size == Some(PanelSize::Manager) {
+            hints.extend(self.worktree_panel.manager_hint());
+        }
         hints.push(hint("<Ctrl l>", "new session with a layout"));
         hints.push(hint(
             remote::MANAGE_KEY,
             match self.remote.servers_needing_attention() {
-                0 => "remote machines: connect to another machine".to_owned(),
-                count => format!("remote machines ({} need attention)", count),
+                0 => remote::MANAGE_HINT.to_owned(),
+                count => format!("{} ({} with issues)", remote::MANAGE_HINT, count),
             },
         ));
         hints.push(hint("<Ctrl r>", "rename this session"));
@@ -2760,6 +2801,13 @@ impl State {
     }
     fn inbox_hints(&self, all: bool) -> Vec<help::Hint> {
         use help::hint;
+        let item = self.inbox.selected_target();
+        let is_remote = item.is_some_and(|item| item.is_remote());
+        let enter_label = if is_remote {
+            remote::ATTACH_HINT
+        } else {
+            "go to the pane"
+        };
         if !all {
             let mut hints = vec![hint("<↓↑>", "select")];
             if self.shows_browser_tabs() {
@@ -2769,12 +2817,11 @@ impl State {
             hints.push(hint("<?>", "all keys"));
             return hints;
         }
-        let item = self.inbox.selected_target();
         let muted = item.map(|i| i.item.attention.is_muted()).unwrap_or(false);
         let watched = item.map(|i| i.item.attention.watched).unwrap_or(false);
         let mut hints = if self.inbox.live_mode {
             let mut live_hints = vec![
-                hint("<ENTER>", "go to the pane"),
+                hint("<ENTER>", enter_label),
                 hint(inbox::TYPE_KEY, "type into the shown pane (again to stop)"),
                 hint("<click the view>", "type into the shown pane"),
                 hint(
@@ -2802,7 +2849,7 @@ impl State {
             ));
             live_hints
         } else {
-            vec![hint("<ENTER>", "go to the pane")]
+            vec![hint("<ENTER>", enter_label)]
         };
         hints.extend([
             hint("<↓↑>", "select"),
@@ -2850,10 +2897,7 @@ impl State {
             ),
         ));
         hints.push(hint("<TAB>", "switch to sessions"));
-        hints.push(hint(
-            remote::MANAGE_KEY,
-            "remote machines: connect to another machine",
-        ));
+        hints.push(hint(remote::MANAGE_KEY, remote::MANAGE_HINT));
         hints.push(hint("<?>", "this list"));
         hints
     }
@@ -2864,16 +2908,16 @@ impl State {
             self.sessions_hints(true)
         }
     }
-    fn open_session(&self, name: &str, is_running: bool) {
-        self.open_session_at(name, is_running, None, None);
+    fn open_session(&mut self, name: &str, is_running: bool) -> bool {
+        self.open_session_at(name, is_running, None, None)
     }
     fn open_session_at(
-        &self,
+        &mut self,
         name: &str,
         is_running: bool,
         tab: Option<usize>,
         pane: Option<(u32, bool)>,
-    ) {
+    ) -> bool {
         if let Some(remote) = self.panel.remote_sessions.get(name) {
             let pane = pane.or_else(|| {
                 tab.and_then(|tab| {
@@ -2883,18 +2927,20 @@ impl State {
                         .map(|(_, _, id)| (id, false))
                 })
             });
-            remote_connections(zellij_tile::prelude::remote::RemoteCommand::Switch {
-                url: remote.url.clone(),
-                session: remote.session.clone(),
-                pane_id: pane.map(|(id, is_plugin)| {
-                    if is_plugin {
-                        PaneId::Plugin(id)
-                    } else {
-                        PaneId::Terminal(id)
-                    }
-                }),
+            let pane = pane.map(|(id, is_plugin)| {
+                if is_plugin {
+                    PaneId::Plugin(id)
+                } else {
+                    PaneId::Terminal(id)
+                }
             });
-            return;
+            return match remote::open_remote_session(&remote.url, &remote.session, false, pane) {
+                Ok(()) => true,
+                Err(error) => {
+                    self.show_error(&error);
+                    false
+                },
+            };
         }
         if is_running && self.listed_current_session().as_deref() == Some(name) {
             match (pane, tab) {
@@ -2903,7 +2949,7 @@ impl State {
                 (None, Some(tab)) => go_to_tab(tab as u32),
                 (None, None) => {},
             }
-            return;
+            return true;
         }
         let identity = self
             .panel
@@ -2935,7 +2981,7 @@ impl State {
             } else {
                 switch_session_with_options(target);
             }
-            return;
+            return true;
         }
         if self.open_disconnecting && is_running {
             switch_session_with_options(ConnectToSession {
@@ -2958,7 +3004,9 @@ impl State {
         } else {
             switch_session(Some(name));
         }
+        true
     }
+
     fn go_to_size(&mut self, size: PanelSize) {
         let was_card = self.panel.size == Some(PanelSize::Card);
         self.panel.apply_size(size);
@@ -3261,6 +3309,10 @@ impl State {
         }
     }
     fn handle_manager_key(&mut self, key: &KeyWithModifier) -> Option<bool> {
+        if worktrees::WorktreePanel::opens_from_sessions(key) {
+            self.show_worktrees();
+            return Some(true);
+        }
         if is_alt_enter(key) {
             return Some(self.inbox.start_typing());
         }
@@ -3502,9 +3554,11 @@ impl State {
         } else {
             None
         };
-        self.open_session_at(&row.session, true, Some(target.tab_position), pane_id);
-        if self.is_welcome_screen {
-            quit_zellij();
+        if !self.open_session_at(&row.session, true, Some(target.tab_position), pane_id) {
+            return true;
+        }
+        if self.is_welcome_screen && !self.panel.remote_sessions.contains_key(&row.session) {
+            quit_tessera();
             return true;
         }
         self.panel.size = None;
@@ -3781,10 +3835,14 @@ impl State {
         true
     }
     fn go_to_selected_inbox_item(&mut self) {
-        if self.inbox.go_to_selected() {
-            self.panel.size = None;
-            self.panel.report_size();
-            close_self();
+        match self.inbox.go_to_selected() {
+            Ok(true) => {
+                self.panel.size = None;
+                self.panel.report_size();
+                close_self();
+            },
+            Ok(false) => {},
+            Err(error) => self.show_error(&error),
         }
     }
 
@@ -3982,6 +4040,26 @@ mod terminal_session_manager_tests {
     use super::*;
 
     #[test]
+    fn review_worktree_shortcut_refreshes_after_a_resolved_keymap_update() {
+        let mut state = State::default();
+        let mode = ModeInfo {
+            mode: InputMode::Normal,
+            ..Default::default()
+        };
+        state.handle_event(Event::ModeUpdate(mode.clone()));
+        assert_eq!(state.worktree_panel.manager_hint().unwrap().key, "<Ctrl g>");
+
+        state.handle_event(Event::ResolvedKeybinds(Some(vec![(
+            InputMode::Normal,
+            vec![("Ctrl g".parse().unwrap(), vec![actions::Action::NoOp])],
+        )])));
+        assert_eq!(state.worktree_panel.manager_hint().unwrap().key, "<Alt g>");
+
+        state.handle_event(Event::ModeUpdate(mode));
+        assert_eq!(state.worktree_panel.manager_hint().unwrap().key, "<Alt g>");
+    }
+
+    #[test]
     fn session_help_keeps_disconnect_and_omits_desktop_window_actions() {
         let mut state = State::default();
         let sessions = state.sessions_hints(true);
@@ -4011,7 +4089,7 @@ mod remote_session_list_tests {
         state.panel.remote_sessions.insert(
             "machine-B/api".to_owned(),
             remote::RemoteSessionRef {
-                url: "https://box:8082".to_owned(),
+                url: "ssh://machine-B".to_owned(),
                 session: "api".to_owned(),
             },
         );

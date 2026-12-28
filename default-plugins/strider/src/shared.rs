@@ -1,8 +1,8 @@
 use crate::platform::Platform;
 use std::path::Path;
 use std::path::PathBuf;
-use zellij_tile::graphemes;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes;
+use tessera_tile::prelude::*;
 
 pub fn render_instruction_line(y: usize, max_cols: usize) {
     if max_cols > 78 {
@@ -77,7 +77,7 @@ pub fn render_search_term(search_term: &str) {
         .color_range(2, 0..prompt.len())
         .color_range(3, prompt.len()..);
     print_text(text);
-    zellij_tile::component_println!("")
+    tessera_tile::component_println!("")
 }
 
 pub fn render_virtual_root_header(_cols: usize) {
@@ -89,8 +89,8 @@ pub fn render_virtual_root_header(_cols: usize) {
         .color_range(2, 0..prompt_len)
         .color_range(0, prompt_len..path_end);
     print_text(text);
-    zellij_tile::component_println!();
-    zellij_tile::component_println!();
+    tessera_tile::component_println!();
+    tessera_tile::component_println!();
 }
 
 pub fn render_current_path(
@@ -144,8 +144,8 @@ pub fn render_current_path(
             .color_range(3, path_end + 1..path_end + 9);
         print_text(current_path);
     }
-    zellij_tile::component_println!();
-    zellij_tile::component_println!();
+    tessera_tile::component_println!();
+    tessera_tile::component_println!();
 }
 
 fn truncate_path(path: PathBuf, mut columns_to_remove: usize, platform: Platform) -> String {

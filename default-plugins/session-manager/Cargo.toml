@@ -7,7 +7,7 @@ authors = ["Aram Drevekenin <aram@poor.dev>"]
 edition.workspace = true
 
 [dependencies]
-zellij-tile = { path = "../../zellij-tile" }
+tessera-tile = { path = "../../tessera-tile" }
 fuzzy-matcher = { workspace = true }
 unicode-width = { workspace = true }
 humantime = { workspace = true }

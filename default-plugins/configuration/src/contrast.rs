@@ -1,7 +1,7 @@
-use zellij_tile::prelude::*;
-use zellij_utils::input::config_blocks::{styling_from_colours, theme_slots};
-pub use zellij_utils::input::theme_contrast::{contrast, rgb};
-use zellij_utils::input::theme_contrast::{pair_contrasts, PairContrast};
+use tessera_tile::prelude::*;
+use tessera_utils::input::config_blocks::{styling_from_colours, theme_slots};
+pub use tessera_utils::input::theme_contrast::{contrast, rgb};
+use tessera_utils::input::theme_contrast::{pair_contrasts, PairContrast};
 
 pub const LOW_CONTRAST: f64 = 3.0;
 #[cfg(test)]
@@ -223,8 +223,8 @@ mod tests {
 
     #[test]
     fn text_with_two_backgrounds_reports_the_worse_one() {
-        let mut colours = zellij_utils::input::config_blocks::styling_colours(
-            &zellij_utils::data::DEFAULT_STYLES,
+        let mut colours = tessera_utils::input::config_blocks::styling_colours(
+            &tessera_utils::data::DEFAULT_STYLES,
         );
         let index = |style: &str, component: &str| {
             theme_slots()

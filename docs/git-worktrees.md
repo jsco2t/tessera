@@ -4,11 +4,17 @@ Tessera can create a separate Git checkout and session for a task while keeping
 its relationship to the source session. Git must be installed. Start the source
 session in a non-bare Git repository with at least one commit.
 
-Press **Ctrl+Space**, then **o**, to open the session navigator with the stock
-keybindings. Press **Alt+g** for **Git worktrees**. Press **n**, enter a branch
-suffix, and press Enter. Tessera
-creates a new `tessera/<session-id>/<suffix>` branch from the source session's
-HEAD and opens a session in its checkout. Its generated name includes `-wt-`.
+With the stock TMUX keymap, press **Ctrl+Space**, then **Ctrl+g**, to open
+**Git worktrees**. The TMUX help popup lists this command under **Session**.
+From the Session Manager, switch to **Sessions** with **Tab** if needed,
+then press **Ctrl+g**. The Sessions footer shows this shortcut. **Alt+g**
+also works when your terminal sends it as a modified key.
+When the panel displays a help key, press it to see the shortcuts for the
+current list or prompt. The stock bindings use **F1** for this help.
+
+Press **n**, enter a branch suffix, and press **Enter**. Tessera creates a new
+`tessera/<session-id>/<suffix>` branch from the source session's HEAD and opens
+a session in its checkout. Its generated name includes `-wt-`.
 Existing branches and the source checkout are preserved. Changes in the source
 checkout are not copied into the new worktree.
 
@@ -29,11 +35,15 @@ attempted.
 
 Stopping a worktree session retains its checkout and branch. To remove them:
 
-1. Switch to the parent or another session in the same worktree family. Stop the
-   worktree session using the session navigator's normal Delete action and
-   confirmation.
-2. Open **Alt+g**, select the stopped worktree and press Delete.
-3. Confirm with **y**, or press **n** or Esc to retain everything.
+1. In the parent session or another session in the same worktree family, open
+   the Session Manager with **Ctrl+Space**, then **o**. Use **Tab** to reach
+   **Sessions** if needed.
+2. Select the running worktree session. Press **Delete**, then **y** to stop
+   it. The checkout and branch stay on disk.
+3. Press **Ctrl+g** from **Sessions** to open **Git worktrees**. Select the
+   stopped worktree and press **Delete**.
+4. Press **y** to remove the checkout from disk. Press **n** or **Esc** to
+   cancel removal.
 
 Removal requires exclusive ownership of the worktree. If the session is running
 or shutting down, stop it and retry after it exits. Successful removal
@@ -49,7 +59,7 @@ also requires manual inspection. No Git force-removal option is used.
 
 ## Interrupted operations
 
-Open **Alt+g** from a session in the same worktree family to see interrupted
+Open **Git worktrees** from a session in the same worktree family to see interrupted
 operations, including those without a live session or saved layout. A `planned`
 record precedes Git dispatch. A `materialized` record means
 Git creation finished but the session handoff did not. A `removed-git` record

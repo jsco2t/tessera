@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use zellij_tile::prelude::actions::Action;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::actions::Action;
+use tessera_tile::prelude::*;
 
 pub const TAB_DRAG_CONTEXT_KEY: &str = "bars_tab_drag";
 

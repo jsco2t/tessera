@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use zellij_tile::prelude::*;
-use zellij_utils::input::config_blocks::{
+use tessera_tile::prelude::*;
+use tessera_utils::input::config_blocks::{
     colour_text, parse_colour, styling_colours, theme_slots, themes_kdl,
 };
 
@@ -186,7 +186,7 @@ fn swatch(colour: &str, x: usize, y: usize) {
         Some(PaletteColor::EightBit(index)) => format!("\u{1b}[38;5;{}m", index),
         None => return,
     };
-    zellij_tile::component_print!("\u{1b}[{};{}H\u{1b}[0m{}███\u{1b}[0m", y + 1, x + 1, escape);
+    tessera_tile::component_print!("\u{1b}[{};{}H\u{1b}[0m{}███\u{1b}[0m", y + 1, x + 1, escape);
 }
 
 struct ThemeMatch {
@@ -598,7 +598,7 @@ impl ThemesScreen {
                 return Err(format!("{}.{}: {}", style, component, COLOUR_ERROR));
             }
             let normalized = parse_colour(&text)
-                .map(|colour| zellij_utils::input::config_blocks::colour_text(&colour))
+                .map(|colour| tessera_utils::input::config_blocks::colour_text(&colour))
                 .unwrap_or_default();
             colours.push(normalized);
         }

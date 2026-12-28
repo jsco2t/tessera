@@ -131,14 +131,14 @@ jobs:
         with:
           rustflags: ""
 
-      - name: Test zellij-utils
-        run: cargo test --no-default-features -p zellij-utils --lib
+      - name: Test tessera-utils
+        run: cargo test --no-default-features -p tessera-utils --lib
 
-      - name: Test zellij-server
-        run: cargo test --no-default-features -p zellij-server --lib
+      - name: Test tessera-server
+        run: cargo test --no-default-features -p tessera-server --lib
 
-      - name: Test zellij-client
-        run: cargo test --no-default-features -p zellij-client --lib
+      - name: Test tessera-client
+        run: cargo test --no-default-features -p tessera-client --lib
 
   integration-test:
     name: Integration Test

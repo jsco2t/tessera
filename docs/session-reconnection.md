@@ -19,8 +19,8 @@ most recently used order. Explicit local session switches keep this history;
 closing the client clears it. A fresh invocation has no prior session, even if
 other sessions are running. Sessions must have produced a usable client render
 before they enter this history. Other clients' activity does not change it.
-Remote connections and entries representing another machine's home are not
-eligible destinations. Local sessions using legacy name-based sockets are also
+SSH connections open in their own terminal context and stay outside local
+reconnection history. Local sessions using legacy name-based sockets are
 ineligible. Ordinary sessions need a registered ID, and managed worktrees use
 their recorded worktree ID.
 

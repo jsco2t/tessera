@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::pages::{Page, TextOrCustomRender};
 

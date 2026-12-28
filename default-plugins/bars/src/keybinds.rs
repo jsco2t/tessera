@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 type TableId = usize;
 
@@ -80,7 +80,7 @@ pub fn take_keybinds(event: &mut Event) -> Option<KeybindsVec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zellij_tile::prelude::actions::Action;
+    use tessera_tile::prelude::actions::Action;
 
     fn table(c: char) -> KeybindsVec {
         vec![(

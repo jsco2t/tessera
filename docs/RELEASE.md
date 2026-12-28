@@ -4,9 +4,7 @@ Tessera is a fork of Zellij, built on the excellent work of its authors and
 contributors. Release artifacts must carry the original MIT notice and the
 applicable [third-party notices](../THIRD_PARTY_LICENSES.md).
 
-The fork currently lives at [jsco2t/zellij](https://github.com/jsco2t/zellij).
-A name change in source does not publish artifacts, rename a hosted repository,
-register package names or transfer upstream publishing rights.
+The fork lives at [jsco2t/tessera](https://github.com/jsco2t/tessera).
 
 ## Verify locally
 
@@ -39,14 +37,12 @@ extracts with the expected files and license notice.
 ## Publishing requires separate maintainer work
 
 Before publishing, select available package names and arrange registry access.
-Internal crates retain their `zellij-*` names for compatibility; publishing this
-fork under upstream-owned names is not implied or enabled by the rename.
 Confirm version numbers and dependency resolution against the intended registry
 before using any publishing workflow. Review the actual `cargo xtask publish
 --help` behavior before invoking it; publishing and pushing are external actions.
 
-Repository renaming and redirects, release hosting, package recipes, installer
-feeds, signing/notarization, and fork-specific screenshots or documentation all
+Release hosting, package recipes, installer feeds, signing or notarization, and
+fork-specific screenshots or documentation all
 need separate maintainer coordination. The migration guide lists those
 [external follow-ups](MIGRATION.md#external-follow-ups).
 Upstream releases and package recipes remain upstream references rather than

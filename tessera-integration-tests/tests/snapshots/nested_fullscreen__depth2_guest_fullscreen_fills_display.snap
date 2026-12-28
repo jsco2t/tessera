@@ -1,0 +1,6 @@
+---
+source: tessera-integration-tests/tests/nested_fullscreen.rs
+expression: normalized(&fullscreen_grid)
+---
+ Tessera  NORMAL (test-0 ▸ test-1)  Tab #1  + 
+█

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Default)]
 struct State {
@@ -13,7 +13,7 @@ struct State {
 
 register_plugin!(State);
 
-impl ZellijPlugin for State {
+impl TesseraPlugin for State {
     fn load(&mut self, _configuration: BTreeMap<String, String>) {
         subscribe(&[EventType::SessionUpdate, EventType::PermissionRequestResult]);
     }
@@ -51,7 +51,7 @@ impl ZellijPlugin for State {
         );
         row += 1;
 
-        line(Text::from("bundled as: zellij:example-plugin"), &mut row);
+        line(Text::from("bundled as: tessera:example-plugin"), &mut row);
         line(
             Text::from(format!(
                 "permission prompts: {}",

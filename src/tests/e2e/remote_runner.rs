@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use zellij_server::panes::kitty_graphics::KittyImageStore;
-use zellij_server::panes::sixel::SixelImageStore;
-use zellij_server::panes::{LinkHandler, TerminalPane};
-use zellij_utils::data::{Palette, Style};
-use zellij_utils::pane_size::{Dimension, PaneGeom, Size, SizeInPixels};
+use tessera_server::panes::kitty_graphics::KittyImageStore;
+use tessera_server::panes::sixel::SixelImageStore;
+use tessera_server::panes::{LinkHandler, TerminalPane};
+use tessera_utils::data::{Palette, Style};
+use tessera_utils::pane_size::{Dimension, PaneGeom, Size, SizeInPixels};
 
 use ssh2::Session;
 use std::io::prelude::*;
@@ -15,16 +15,16 @@ use std::net::TcpStream;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const ZELLIJ_EXECUTABLE_LOCATION: &str = "/usr/src/tessera/tessera";
+const TESSERA_EXECUTABLE_LOCATION: &str = "/usr/src/tessera/tessera";
 const SET_ENV_VARIABLES: &str = "EDITOR=/usr/bin/vi";
-const ZELLIJ_DATA_DIR: &str = "/usr/src/tessera/e2e-data";
-const ZELLIJ_FIXTURE_PATH: &str = "/usr/src/tessera/fixtures";
+const TESSERA_DATA_DIR: &str = "/usr/src/tessera/e2e-data";
+const TESSERA_FIXTURE_PATH: &str = "/usr/src/tessera/fixtures";
 const CONNECTION_STRING: &str = "127.0.0.1:2222";
 const CONNECTION_USERNAME: &str = "test";
 const CONNECTION_PASSWORD: &str = "test";
 const SESSION_NAME: &str = "e2e-test";
 const RETRIES: usize = 10;
-const CLEANUP_DONE_MARKER: &str = "__ZELLIJ_CLEANUP_DONE__";
+const CLEANUP_DONE_MARKER: &str = "__TESSERA_CLEANUP_DONE__";
 
 fn ssh_connect() -> ssh2::Session {
     let tcp = TcpStream::connect(CONNECTION_STRING).unwrap();
@@ -46,7 +46,7 @@ fn setup_remote_environment(channel: &mut ssh2::Channel, win_size: Size) {
     channel.flush().unwrap();
 }
 
-fn stop_zellij(channel: &mut ssh2::Channel) {
+fn stop_tessera(channel: &mut ssh2::Channel) {
     channel.write_all(b"killall -KILL tessera\n").unwrap();
     channel.write_all(b"rm -rf /tmp/*\n").unwrap(); // remove temporary artifacts from previous tests
     channel
@@ -57,7 +57,7 @@ fn stop_zellij(channel: &mut ssh2::Channel) {
         .unwrap();
     channel
         .write_all(
-            b"export ZELLIJ_CONFIG_FILE=/tmp/tessera-e2e-config.kdl; printf 'show_setup_screen false\\n' > \"$ZELLIJ_CONFIG_FILE\"\n",
+            b"export TESSERA_CONFIG_FILE=/tmp/tessera-e2e-config.kdl; printf 'show_setup_screen false\\n' > \"$TESSERA_CONFIG_FILE\"\n",
         )
         .unwrap();
     // create an arch-independent symlink so the binary path in snapshots is stable across
@@ -69,13 +69,13 @@ fn stop_zellij(channel: &mut ssh2::Channel) {
         .unwrap();
 }
 
-fn start_zellij(channel: &mut ssh2::Channel) {
-    stop_zellij(channel);
+fn start_tessera(channel: &mut ssh2::Channel) {
+    stop_tessera(channel);
     channel
         .write_all(
             format!(
                 "{} {} --session {} --data-dir {} --new-session-with-layout tab-bar options --show-release-notes false --show-startup-tips false\n",
-                SET_ENV_VARIABLES, ZELLIJ_EXECUTABLE_LOCATION, SESSION_NAME, ZELLIJ_DATA_DIR
+                SET_ENV_VARIABLES, TESSERA_EXECUTABLE_LOCATION, SESSION_NAME, TESSERA_DATA_DIR
             )
             .as_bytes(),
         )
@@ -83,17 +83,17 @@ fn start_zellij(channel: &mut ssh2::Channel) {
     channel.flush().unwrap();
 }
 
-fn start_zellij_mirrored_session_with_layout(channel: &mut ssh2::Channel, layout_file_name: &str) {
-    stop_zellij(channel);
+fn start_tessera_mirrored_session_with_layout(channel: &mut ssh2::Channel, layout_file_name: &str) {
+    stop_tessera(channel);
     channel
         .write_all(
             format!(
                 "{} {} --session {} --data-dir {} --new-session-with-layout {} options --show-release-notes false --show-startup-tips false --mirror-session true --serialization-interval 1 --on-quit quit\n",
                 SET_ENV_VARIABLES,
-                ZELLIJ_EXECUTABLE_LOCATION,
+                TESSERA_EXECUTABLE_LOCATION,
                 SESSION_NAME,
-                ZELLIJ_DATA_DIR,
-                format_args!("{}/{}", ZELLIJ_FIXTURE_PATH, layout_file_name)
+                TESSERA_DATA_DIR,
+                format_args!("{}/{}", TESSERA_FIXTURE_PATH, layout_file_name)
             )
             .as_bytes(),
         )
@@ -153,7 +153,7 @@ fn read_from_channel(
             move || {
                 let mut retries_left = 3;
                 let mut should_sleep = false;
-                let mut vte_parser = zellij_server::vt_parser::Parser::new();
+                let mut vte_parser = tessera_server::vt_parser::Parser::new();
                 let character_cell_size = Rc::new(RefCell::new(Some(SizeInPixels {
                     height: 21,
                     width: 8,
@@ -309,7 +309,7 @@ impl RemoteTerminal {
             let mut channel = self.channel.lock().unwrap();
             channel
                 .write_all(
-                    format!("{} attach {}\n", ZELLIJ_EXECUTABLE_LOCATION, SESSION_NAME).as_bytes(),
+                    format!("{} attach {}\n", TESSERA_EXECUTABLE_LOCATION, SESSION_NAME).as_bytes(),
                 )
                 .unwrap();
             channel.flush().unwrap();
@@ -322,7 +322,7 @@ impl RemoteTerminal {
             .write_all(
                 format!(
                     "{} run --blocking --floating --close-on-exit -- {}",
-                    ZELLIJ_EXECUTABLE_LOCATION, command
+                    TESSERA_EXECUTABLE_LOCATION, command
                 )
                 .as_bytes(),
             )
@@ -368,7 +368,7 @@ impl RemoteRunner {
             logical_position: None,
         };
         setup_remote_environment(&mut channel, win_size);
-        start_zellij(&mut channel);
+        start_tessera(&mut channel);
         let channel = Arc::new(Mutex::new(channel));
         let last_snapshot = Arc::new(Mutex::new(String::new()));
         let cursor_coordinates = Arc::new(Mutex::new((0, 0)));
@@ -406,7 +406,7 @@ impl RemoteRunner {
             logical_position: None,
         };
         setup_remote_environment(&mut channel, win_size);
-        start_zellij_mirrored_session_with_layout(&mut channel, layout_file_name);
+        start_tessera_mirrored_session_with_layout(&mut channel, layout_file_name);
         let channel = Arc::new(Mutex::new(channel));
         let last_snapshot = Arc::new(Mutex::new(String::new()));
         let cursor_coordinates = Arc::new(Mutex::new((0, 0)));
@@ -431,7 +431,7 @@ impl RemoteRunner {
         let sess = ssh_connect();
         let mut channel = sess.channel_session().unwrap();
         setup_remote_environment(&mut channel, win_size);
-        stop_zellij(&mut channel);
+        stop_tessera(&mut channel);
         channel
             .write_all(format!("printf '{}\\n'\n", CLEANUP_DONE_MARKER).as_bytes())
             .unwrap();

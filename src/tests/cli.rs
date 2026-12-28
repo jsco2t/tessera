@@ -1,5 +1,5 @@
 use clap::{CommandFactory, Parser};
-use zellij_utils::cli::{CliArgs, Command, Sessions};
+use tessera_utils::cli::{CliArgs, Command, Sessions};
 
 const CLI_PARSE_TEST_STACK_SIZE: usize = 16 * 1024 * 1024;
 
@@ -22,7 +22,7 @@ fn verify_cli() {
     on_large_stack(|| CliArgs::command().debug_assert());
 }
 
-fn parse_action(args: &[&str]) -> zellij_utils::cli::CliAction {
+fn parse_action(args: &[&str]) -> tessera_utils::cli::CliAction {
     let mut line = vec!["tessera", "action"];
     line.extend_from_slice(args);
     match try_parse(&line) {
@@ -36,7 +36,7 @@ fn parse_action(args: &[&str]) -> zellij_utils::cli::CliAction {
 
 #[test]
 fn the_attention_actions_parse_from_the_command_line() {
-    use zellij_utils::cli::CliAction;
+    use tessera_utils::cli::CliAction;
     assert!(matches!(
         parse_action(&["mute-pane"]),
         CliAction::MutePane { pane_id: None }
@@ -79,7 +79,7 @@ fn the_attention_actions_parse_from_the_command_line() {
 
 #[test]
 fn the_session_switching_actions_parse_from_the_command_line() {
-    use zellij_utils::cli::CliAction;
+    use tessera_utils::cli::CliAction;
     assert!(matches!(
         parse_action(&["toggle-session"]),
         CliAction::ToggleSession
@@ -100,7 +100,7 @@ fn the_session_switching_actions_parse_from_the_command_line() {
 
 #[test]
 fn new_panes_and_runs_can_be_watched_with_notify() {
-    use zellij_utils::cli::CliAction;
+    use tessera_utils::cli::CliAction;
     assert!(matches!(
         parse_action(&["new-pane", "--notify", "--", "make"]),
         CliAction::NewPane { notify: true, .. }

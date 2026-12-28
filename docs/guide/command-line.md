@@ -54,34 +54,44 @@ the sample session.
 
 ## Use a workspace on another machine
 
-SSH opens a shell on another machine. If Tessera is available on that
-machine, connect over SSH and run Tessera in that shell. For example,
-attach to a session named `remote-work`, or create it on the remote machine
-if it is new.
+Install OpenSSH locally and a Tessera build with SSH remote support on both
+machines. Make `tessera` available to noninteractive SSH commands on the host.
+Use your OpenSSH configuration to set the host, login, port, identity or jump
+host. Verify the destination host key against a trusted source before
+recording it in `known_hosts`. If you use a jump host, configure its host
+verification in OpenSSH as well.
+
+Register the OpenSSH alias and use the exact remote session name.
 
 ```sh
-tessera attach --create remote-work
+tessera remote add dev-server
+tessera remote list
+tessera attach ssh://dev-server/work
+tessera attach --create ssh://dev-server/new-work
 ```
 
-An external Tessera server is another way to see remote sessions and
-Status in your local session navigator. This requires a server address and a
-login token or a connection line from its administrator.
+Plain `attach` needs a running workspace. The final command starts the named
+workspace, restores it if saved, or attaches if already running. Use percent
+encoding for characters such as spaces in the session part of the URL.
 
-1. Press **Ctrl+Space**, then **o** to open the session navigator.
-2. Press **Ctrl+e** to open **Remote machines**.
-3. Press **Right** to focus the server list. Select **Add a server…** and
-   press **Enter**.
-4. Enter the details from the administrator. You can paste a connection
-   line into **Address** to fill the form.
-5. Select **Save**. If a certificate prompt appears, compare the fingerprint
-   with a value that your administrator gives you separately.
-6. Choose **Trust** only if the fingerprints match.
-   If they differ, choose `Don't trust`.
+Open the Session Manager with **Ctrl+Space**, then **o**. Select a discovered
+remote session in **Sessions** and press **Enter** to attach. Press **F1**
+for the Session Manager key list. To enter a name manually, press **Ctrl+e**
+for **Remote machines**, then **Right** to focus the host list. Select a host
+with **Enter**, type the exact session name, then press **Enter** to focus
+**Attach**. Press **Enter** again to attach, or press **Tab**, then **Enter**,
+to choose **Start**. **Start** works like `attach --create`. Manual entry
+works even if discovery needs interactive authentication.
 
-A fingerprint identifies a server certificate. The login token gives
-access to the remote server. Treat it like a password. After you connect,
-look for sessions from the server in the navigator. Run `tessera remote list`
-to show your registered servers. Run `tessera remote --help` for the other
-server commands.
+The connection opens in a new tab. When the nested session prompt appears,
+press **2** for **Control this session on focus** to send input to the remote pane.
+With the default bindings, **Ctrl+Space**, then **Alt+]** returns control to
+the local Tessera session so you can switch tabs.
+
+If the connection drops, the remote workspace stays on the SSH host. The
+command pane keeps the error visible. Press **Enter** to retry, or close the
+tab to return to your workspace. From the CLI, rerun the same attach command.
+If a start was interrupted, use the same name to resume or attach to that
+workspace.
 
 [Guide index](README.md) · [Keyboard shortcuts](keyboard.md) · [Troubleshooting](troubleshooting.md)

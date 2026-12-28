@@ -1,0 +1,6 @@
+---
+source: tessera-integration-tests/tests/clients.rs
+expression: rendered_content(&second_grid)
+---
+ Tessera  NORMAL (test)  Tab #1 [ ] Tab #2  + 
+$ twotwo█

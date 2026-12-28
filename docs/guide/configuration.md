@@ -23,7 +23,7 @@ locations. Use the paths from your own check before you create files.
 The configuration folder holds settings and user layouts. The data and cache
 folders serve other purposes. Tessera saves restorable session layouts in its
 cache. See the [path reference](../MIGRATION.md#configuration-data-and-cache-paths)
-for platform paths and compatibility overrides.
+for platform paths and environment overrides.
 
 To inspect the stock file, run `tessera setup --dump-config`. It prints an
 example that includes the built-in defaults and comments about available options.

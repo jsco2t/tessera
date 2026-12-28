@@ -1,8 +1,8 @@
 use humantime::format_duration;
 use std::path::PathBuf;
 use std::time::Duration;
-use zellij_tile::graphemes;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes;
+use tessera_tile::prelude::*;
 
 use crate::single_screen::UnifiedSearchResult;
 use crate::ui::{PaneUiInfo, SessionUiInfo, TabUiInfo};
@@ -731,7 +731,7 @@ pub fn minimize_lines(
 pub fn render_prompt(search_term: &str, colors: Colors, x: usize, y: usize) {
     let prompt = colors.session_and_folder_entry("Search:");
     let search_term = colors.bold(&format!("{}_", search_term));
-    zellij_tile::component_println!(
+    tessera_tile::component_println!(
         "\u{1b}[{};{}H\u{1b}[0m{} {}\n",
         y + 1,
         x,
@@ -780,7 +780,7 @@ pub fn render_single_screen_prompt(
         used += width;
         enter_hint.push_str(&format!(", {} - {}", colors.shortcuts(key), label));
     }
-    zellij_tile::component_println!(
+    tessera_tile::component_println!(
         "\u{1b}[m\u{1b}[{};{}H\u{1b}[0m{} {}{}\n",
         y + 2,
         x + 1,
@@ -839,7 +839,7 @@ pub fn render_screen_toggle(
         None,
         None,
     );
-    zellij_tile::component_println!("\u{1b}[{};{}H{}", y + 1, first_ribbon_x, bg_color);
+    tessera_tile::component_println!("\u{1b}[{};{}H{}", y + 1, first_ribbon_x, bg_color);
     print_ribbon_with_coordinates(new_session_text, first_ribbon_x, y, None, None);
     print_ribbon_with_coordinates(running_sessions_text, second_ribbon_x, y, None, None);
     print_ribbon_with_coordinates(exited_sessions_text, third_ribbon_x, y, None, None);
@@ -873,7 +873,7 @@ fn render_new_session_folder_prompt(
                     + graphemes::display_width(to_reset)
                     + 8
             {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m{}{} {} ({} {}, {} {})",
                     format!("\u{1b}[{};{}H", y + 1, x + 1),
                     colors.session_name_prompt(folder_prompt),
@@ -892,7 +892,7 @@ fn render_new_session_folder_prompt(
                     + graphemes::display_width(to_reset)
                     + 8
             {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m{}{} {} ({} {}, {} {})",
                     format!("\u{1b}[{};{}H", y + 1, x + 1),
                     colors.session_name_prompt(short_folder_prompt),
@@ -909,7 +909,7 @@ fn render_new_session_folder_prompt(
                     + graphemes::display_width(reset_folder_shortcut_text)
                     + 5
             {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m{}{} {} ({}/{})",
                     format!("\u{1b}[{};{}H", y + 1, x + 1),
                     colors.session_name_prompt(short_folder_prompt),
@@ -927,7 +927,7 @@ fn render_new_session_folder_prompt(
                     new_session_path,
                     graphemes::display_width(&new_session_folder).saturating_sub(max_path_len),
                 );
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m{}{} {} ({}/{})",
                     format!("\u{1b}[{};{}H", y + 1, x + 1),
                     colors.session_name_prompt(short_folder_prompt),
@@ -950,7 +950,7 @@ fn render_new_session_folder_prompt(
                     + graphemes::display_width(to_set)
                     + 4
             {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m{}{} ({} {})",
                     format!("\u{1b}[{};{}H", y + 1, x + 1),
                     colors.session_name_prompt(folder_prompt),
@@ -963,7 +963,7 @@ fn render_new_session_folder_prompt(
                     + graphemes::display_width(to_set)
                     + 4
             {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m{}{} ({} {})",
                     format!("\u{1b}[{};{}H", y + 1, x + 1),
                     colors.session_name_prompt(short_folder_prompt),
@@ -971,7 +971,7 @@ fn render_new_session_folder_prompt(
                     to_set,
                 );
             } else {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m{}{} {}",
                     format!("\u{1b}[{};{}H", y + 1, x + 1),
                     colors.session_name_prompt(short_folder_prompt),
@@ -1001,7 +1001,7 @@ pub fn render_new_session_block(
                 + graphemes::display_width(new_session_name)
                 + 15
         {
-            zellij_tile::component_println!(
+            tessera_tile::component_println!(
                 "\u{1b}[m{}{} {}_ ({} {})",
                 format!("\u{1b}[{};{}H", y + 1, x + 1),
                 colors.session_name_prompt(prompt),
@@ -1023,7 +1023,7 @@ pub fn render_new_session_block(
                 } else {
                     new_session_name.to_owned()
                 };
-            zellij_tile::component_println!(
+            tessera_tile::component_println!(
                 "\u{1b}[m{}{} {}_ {}",
                 format!("\u{1b}[{};{}H", y + 1, x + 1),
                 colors.session_name_prompt(prompt),
@@ -1046,7 +1046,7 @@ pub fn render_new_session_block(
                 + graphemes::display_width(new_session_name)
                 + 15
         {
-            zellij_tile::component_println!(
+            tessera_tile::component_println!(
                 "\u{1b}[m{}{}: {} ({} to correct)",
                 format!("\u{1b}[{};{}H", y + 1, x + 1),
                 colors.session_name_prompt(prompt),
@@ -1054,7 +1054,7 @@ pub fn render_new_session_block(
                 esc,
             );
         } else {
-            zellij_tile::component_println!(
+            tessera_tile::component_println!(
                 "\u{1b}[m{}{}: {} {}",
                 format!("\u{1b}[{};{}H", y + 1, x + 1),
                 colors.session_name_prompt("New session name"),
@@ -1107,7 +1107,7 @@ pub fn render_layout_selection_list(
         .color_range(3, 22 + search_term_len..)
     };
     print_text_with_coordinates(layout_indication_line, x, y + 1, None, None);
-    zellij_tile::component_println!();
+    tessera_tile::component_println!();
     let mut table = Table::new();
     for (i, (layout_info, indices, is_selected)) in new_session_info
         .layouts_to_render(max_rows_of_new_session_block)
@@ -1202,7 +1202,7 @@ pub fn render_controls_line(
     let shows_help_prefix = match active_screen {
         ActiveScreen::NewSession => {
             if max_cols >= 50 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}H\u{1b}[1mHelp: Fill in the form to start a new session."
                 );
                 true
@@ -1221,12 +1221,12 @@ pub fn render_controls_line(
             let kill_all_text = colors.bold("Kill all");
 
             if max_cols > 90 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}HHelp: {rename} - {rename_text}, {disconnect} - {disconnect_text}, {kill} - {kill_text}, {kill_all} - {kill_all_text}"
                 );
                 true
             } else if max_cols >= 28 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}H{rename}/{disconnect}/{kill}/{kill_all}"
                 );
                 false
@@ -1245,12 +1245,12 @@ pub fn render_controls_line(
             let del_all_text = colors.bold("Delete all");
 
             if max_cols > 83 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}HHelp: {arrows} - {navigate}, {enter} - {select}, {del} - {del_text}, {del_all} - {del_all_text}"
                 );
                 true
             } else if max_cols >= 28 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}H{arrows}/{enter}/{del}/{del_all}"
                 );
                 false
@@ -1272,22 +1272,22 @@ pub fn render_controls_line(
             let layout_full_text = colors.bold("New with layout");
             let layout_short_text = colors.bold("Layout");
             if max_cols > 121 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}HHelp: {arrows} - {navigate}, {layout} - {layout_full_text}, {rename} - {rename_text}, {disconnect} - {disconnect_full_text}, {kill} - {kill_text}"
                 );
                 true
             } else if max_cols > 105 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}HHelp: {arrows} - {navigate}, {layout} - {layout_short_text}, {rename} - {rename_text}, {disconnect} - {disconnect_short_text}, {kill} - {kill_text}"
                 );
                 true
             } else if max_cols > 61 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}H{arrows} - {navigate}, {layout} - {layout_short_text}, {rename}/{disconnect}/{kill}"
                 );
                 false
             } else if max_cols >= 39 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}H{arrows}/{layout}/{rename}/{disconnect}/{kill}"
                 );
                 false
@@ -1305,17 +1305,17 @@ pub fn render_controls_line(
             let kill_text = colors.bold("Kill/Delete");
 
             if max_cols > 76 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}HHelp: {rename} - {rename_text}, {disconnect} - {disconnect_full_text}, {kill} - {kill_text}"
                 );
                 true
             } else if max_cols > 69 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}HHelp: {rename} - {rename_text}, {disconnect} - {disconnect_short_text}, {kill} - {kill_text}"
                 );
                 true
             } else if max_cols >= 23 {
-                zellij_tile::component_print!(
+                tessera_tile::component_print!(
                     "\u{1b}[m\u{1b}[{y};{x}H{rename}/{disconnect}/{kill}"
                 );
                 false
@@ -1436,7 +1436,7 @@ pub fn render_unsaved_changes_line(
 // Since this plugin predates the UI components, this is a developer
 // convenience to keep the coloration of dialogs organized by descriptive names
 //
-// It will be obviated once everything is migrated to UI components from zellij-tile
+// It will be obviated once everything is migrated to UI components from tessera-tile
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Colors {
     pub palette: Styling,

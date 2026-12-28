@@ -1,7 +1,7 @@
 layout {
     default_tab_template {
         pane size=1 borderless=true {
-            plugin location="zellij:tab-bar"
+            plugin location="tessera:tab-bar"
         }
         children
     }
@@ -32,7 +32,7 @@ layout {
     tab split_direction="Vertical" {
         pane split_direction="Vertical" {
             pane size="20%" {
-                plugin location="zellij:strider"
+                plugin location="tessera:strider"
             }
             pane size="80%" split_direction="Horizontal" {
                 pane size="50%"

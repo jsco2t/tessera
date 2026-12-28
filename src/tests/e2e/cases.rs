@@ -1,11 +1,11 @@
 /*
  *
  * NOTE: These tests are very heavy and are used as smoke tests just to verify the app is working
- * end-to-end. Avoid adding new ones, preferring instead to use the zellij-integration-tests module
+ * end-to-end. Avoid adding new ones, preferring instead to use the tessera-integration-tests module
  * it tests the app as a whole, only mocking the OS interaction parts
  *
 */
-use zellij_utils::pane_size::Size;
+use tessera_utils::pane_size::Size;
 
 use super::remote_runner::{RemoteRunner, RemoteTerminal, Step};
 

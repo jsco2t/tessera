@@ -38,7 +38,7 @@ remainder of this document by including/adding this in the code you're working
 on:
 
 ```rust
-use zellij_utils::errors::prelude::*;
+use tessera_utils::errors::prelude::*;
 ```
 
 ## Displaying panic messages
@@ -101,17 +101,15 @@ error usually calls for actions to be taken rather than ignoring it.
 
 # Examples of applied error handling
 
-You can have a look at the commit that introduced error handling to the
-`zellij_server::screen` module [right here][1] (look at the changes in
-`zellij-server/src/screen.rs`). We'll use this to demonstrate a few things in
-the following text. You can find countless other examples in the [tracking
-issue for error handling][3]
+The [upstream Zellij commit][1] introduced the error handling approach used
+in Tessera's [screen module](../tessera-server/src/screen.rs). The upstream
+[tracking issue][3] has examples of the original changes.
 
 
 ## Converting a function to return a `Result` type
 
 > **TL;DR**  
-> - Add `use zellij_utils::errors::prelude::*;` to the file
+> - Add `use tessera_utils::errors::prelude::*;` to the file
 > - Make the function return `Result<T>`, with an appropriate `T` (Often `()`)
 > - Append `.context()` to any `Result` you get with a sensible error description (see below)
 > - Generate ad-hoc errors with `anyhow!(<SOME MESSAGE>)`
@@ -327,7 +325,7 @@ The code goes on like this for quite a while, so there are many places where an
 error may occur. In this case, since all the functions are called from this
 central location, we forego attaching a context message to every error.
 Instead, we propagate the errors to the caller of this function, which happens
-to be the function `init_session` in `zellij-server/src/lib.rs`. We see that
+to be the function `init_session` in `tessera-server/src/lib.rs`. We see that
 `screen_thread_main` is spawned to run in a separate thread. Hence, we cannot
 propagate the error further up and terminate execution at this point:
 
@@ -493,8 +491,8 @@ fixed by adding `::<(), _>`.
 ## Adding Concrete Errors, Handling Specific Errors
 
 > **TL;DR**
-> - Add a new variant to `zellij_utils::errors::ZellijError`
-> - Use `anyhow::Error::downcast_ref::<ZellijError>()` to recover underlying errors
+> - Add a new variant to `tessera_utils::errors::TesseraError`
+> - Use `anyhow::Error::downcast_ref::<TesseraError>()` to recover underlying errors
 
 Sometimes you'll find yourself in a situation where you want to react to very
 specific errors. For example, the "command panes" feature in zellij has a
@@ -511,11 +509,11 @@ own error types. These error types have distinct error variants that one can
 distinguish and react upon. But what happens, for example, if we create the
 error we want to react to ourselves?
 
-For this purpose, there is the `ZellijError`, which is contained in
-`zellij_utils::errors`. It is built with the [`thiserror`][thiserror] crate and
+For this purpose, there is the `TesseraError`, which is contained in
+`tessera_utils::errors`. It is built with the [`thiserror`][thiserror] crate and
 hence easily extensible. If you need a specific error type to act upon, just
-define a new variant in `ZellijError`. It is automatically available in any
-source file that has the `use zellij_utils::errors::prelude::*;` statement in
+define a new variant in `TesseraError`. It is automatically available in any
+source file that has the `use tessera_utils::errors::prelude::*;` statement in
 it.
 
 Once you have created your error instance, as soon as you wrap a `context`
@@ -533,8 +531,8 @@ match pty
     Ok(_) => {
         // ... Whatever
     },
-    Err(err) => match err.downcast_ref::<ZellijError>() {
-        Some(ZellijError::CommandNotFound { terminal_id, .. }) => {
+    Err(err) => match err.downcast_ref::<TesseraError>() {
+        Some(TesseraError::CommandNotFound { terminal_id, .. }) => {
             // Do something now that this error occurred.
             // We can even access the values stored inside it, "terminal_id" in
             // this case
@@ -552,14 +550,14 @@ match pty
 
 
 [tracking_issue]: https://github.com/zellij-org/zellij/issues/1753
-[handle_panic]: https://docs.rs/zellij-utils/latest/zellij_utils/errors/fn.handle_panic.html
+[handle_panic]: ../tessera-utils/src/errors.rs
 [miette]: https://crates.io/crates/miette
 [anyhow]: https://crates.io/crates/anyhow
 [thiserror]: https://crates.io/crates/thiserror
 [context]: https://docs.rs/anyhow/latest/anyhow/trait.Context.html
 [result]: https://doc.rust-lang.org/stable/std/result/enum.Result.html
-[fatal]: https://docs.rs/zellij-utils/latest/zellij_utils/errors/trait.FatalError.html#tymethod.fatal
-[non_fatal]: https://docs.rs/zellij-utils/latest/zellij_utils/errors/trait.FatalError.html#tymethod.non_fatal
+[fatal]: ../tessera-utils/src/errors.rs
+[non_fatal]: ../tessera-utils/src/errors.rs
 [1]: https://github.com/zellij-org/zellij/commit/99e2bef8c68bd166cf89e90c8ffe8c02272ab4d3
 [2]: https://doc.rust-lang.org/stable/std/io/enum.ErrorKind.html#variant.NotFound
 [3]: https://github.com/zellij-org/zellij/issues/1753

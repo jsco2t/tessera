@@ -11,11 +11,11 @@ use shared::{
 use state::{refresh_directory, State};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 register_plugin!(State);
 
-impl ZellijPlugin for State {
+impl TesseraPlugin for State {
     fn load(&mut self, configuration: BTreeMap<String, String>) {
         let plugin_ids = get_plugin_ids();
         let initial_cwd_str = plugin_ids.initial_cwd.to_string_lossy().to_string();

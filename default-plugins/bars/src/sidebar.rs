@@ -6,8 +6,8 @@ use session_manager::browser::{pane_id, resolve_activation, same_preview_structu
 use session_manager::session_tree::{SessionTree, TreeNode, TreePane, TreeTab};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
-use zellij_tile::graphemes::display_width;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes::display_width;
+use tessera_tile::prelude::*;
 
 pub const TOGGLE_PIPE: &str = "sidebar_toggle";
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -775,7 +775,7 @@ impl Sidebar {
                 }),
             ),
             Intent::Inbox(cols, rows) => open_plugin_popup_with_options(
-                "zellij:session-manager",
+                "tessera:session-manager",
                 [
                     ("role".into(), "manager_focused".into()),
                     ("initial_view".into(), "inbox".into()),
@@ -929,7 +929,7 @@ impl Sidebar {
         match list_worktree_sessions() {
             Ok(records) => self.worktrees = records,
             Err(error) => {
-                zellij_tile::component_eprintln!("Cannot read worktree relationships: {}", error)
+                tessera_tile::component_eprintln!("Cannot read worktree relationships: {}", error)
             },
         }
     }
@@ -959,10 +959,10 @@ impl Sidebar {
             ) || matches!(
                 location,
                 Some(
-                    "zellij:bars"
-                        | "zellij:tab-bar"
-                        | "zellij:status-bar"
-                        | "zellij:compact-bar"
+                    "tessera:bars"
+                        | "tessera:tab-bar"
+                        | "tessera:status-bar"
+                        | "tessera:compact-bar"
                         | "tab-bar"
                         | "status-bar"
                         | "compact-bar"
@@ -2953,7 +2953,7 @@ mod tests {
             let after = crate::output::take_captured();
             let label = compact_label(name, 10);
             let capture = |raw: &str| {
-                let grid = zellij_server::styled_snapshot::plugin_grid(
+                let grid = tessera_server::styled_snapshot::plugin_grid(
                     raw,
                     48,
                     cols,
@@ -2961,7 +2961,7 @@ mod tests {
                     false,
                 );
                 let lines = grid.as_character_lines();
-                let styled = zellij_server::styled_snapshot::styled_cells(&lines);
+                let styled = tessera_server::styled_snapshot::styled_cells(&lines);
                 let row = styled
                     .iter()
                     .find(|row| {
@@ -3375,12 +3375,12 @@ mod tests {
         crate::output::take_captured();
         bar.render(12, 22, 1, 1);
         let raw = crate::output::take_captured();
-        let inactive = zellij_server::styled_snapshot::plugin_grid(&raw, 12, 22, style, false);
+        let inactive = tessera_server::styled_snapshot::plugin_grid(&raw, 12, 22, style, false);
         bar.test_focused_clients.insert(1);
         bar.invalidate_focus(&Event::PaneUpdate(PaneManifest::default()));
         bar.render(12, 22, 1, 1);
         let raw = crate::output::take_captured();
-        let active = zellij_server::styled_snapshot::plugin_grid(&raw, 12, 22, style, false);
+        let active = tessera_server::styled_snapshot::plugin_grid(&raw, 12, 22, style, false);
         assert_ne!(
             inactive.as_character_lines()[0][0].styles.foreground,
             active.as_character_lines()[0][0].styles.foreground
@@ -3932,10 +3932,10 @@ mod tests {
         peer.name = "beta".into();
         peer.is_current_session = false;
         for (index, url) in [
-            "zellij:bars",
-            "zellij:tab-bar",
-            "zellij:status-bar",
-            "zellij:compact-bar",
+            "tessera:bars",
+            "tessera:tab-bar",
+            "tessera:status-bar",
+            "tessera:compact-bar",
             "sidebar",
         ]
         .iter()
@@ -3961,7 +3961,7 @@ mod tests {
         peer.panes.panes.get_mut(&0).unwrap().push(PaneInfo {
             id: 20,
             is_plugin: true,
-            plugin_url: Some("zellij:strider".into()),
+            plugin_url: Some("tessera:strider".into()),
             title: "files".into(),
             ..Default::default()
         });

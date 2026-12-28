@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use zellij_tile::prelude::actions::Action;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::actions::Action;
+use tessera_tile::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Feature {
@@ -216,7 +216,7 @@ impl KeybindingState {
         });
         let session_manager = find_shortcut(keybinds, base_mode, |action| {
             action.launches_plugin("session-manager")
-                || action.launches_plugin("zellij:session-manager")
+                || action.launches_plugin("tessera:session-manager")
         });
         let changed = missing != self.missing
             || conflicts != self.conflicts
@@ -249,7 +249,7 @@ impl KeybindingState {
             Some(shortcut) => run_action(shortcut.action.clone(), BTreeMap::new()),
             None => {
                 open_plugin_pane_floating(
-                    "zellij:session-manager",
+                    "tessera:session-manager",
                     BTreeMap::new(),
                     None,
                     BTreeMap::new(),

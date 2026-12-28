@@ -21,37 +21,37 @@
 // Built-in aliases cannot be deleted: this block can only add to or override them
 // (removing an override brings back the built-in one)
 plugins {
-    tab-bar location="zellij:bars" {
+    tab-bar location="tessera:bars" {
         role "tab-bar"
     }
-    strider location="zellij:strider"
-    sidebar location="zellij:bars" {
+    strider location="tessera:strider"
+    sidebar location="tessera:bars" {
         role "sidebar"
         auto_collapse_below "80"
     }
-    session-manager location="zellij:session-manager"
-    welcome-screen location="zellij:session-manager" {
+    session-manager location="tessera:session-manager"
+    welcome-screen location="tessera:session-manager" {
         welcome_screen true
     }
-    filepicker location="zellij:strider" {
+    filepicker location="tessera:strider" {
         cwd "/"
     }
-    configuration location="zellij:configuration"
-    plugin-manager location="zellij:plugin-manager"
-    about location="zellij:about"
-    devtools location="zellij:devtools"
-    context-menu location="zellij:context-menu"
-    prompt location="zellij:prompt"
+    configuration location="tessera:configuration"
+    plugin-manager location="tessera:plugin-manager"
+    about location="tessera:about"
+    devtools location="tessera:devtools"
+    context-menu location="tessera:context-menu"
+    prompt location="tessera:prompt"
 }
 
 // Plugins to load in the background when a new session starts
 // (Requires restart)
 load_plugins {
-    "zellij:bars" {
+    "tessera:bars" {
         role "link"
     }
-    // "zellij:devtools"
-    // "zellij:session-manager"
+    // "tessera:devtools"
+    // "tessera:session-manager"
 }
 
 // Right-click menu items, per clicked target: "pane", "tab", "bar" (sidebar or tab-bar background)

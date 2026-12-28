@@ -9,7 +9,7 @@ mod ui;
 use app::{App, Effect};
 use std::collections::BTreeMap;
 use std::time::Instant;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Default)]
 struct Prompt {
@@ -42,7 +42,7 @@ impl Prompt {
     }
 }
 
-impl ZellijPlugin for Prompt {
+impl TesseraPlugin for Prompt {
     fn load(&mut self, _configuration: BTreeMap<String, String>) {
         subscribe(&[EventType::Key, EventType::Mouse, EventType::Timer]);
     }

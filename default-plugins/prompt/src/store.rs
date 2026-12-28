@@ -1,4 +1,4 @@
-use zellij_utils::prompt::ChoiceItem;
+use tessera_utils::prompt::ChoiceItem;
 
 const CHUNK_BYTES: usize = 64 * 1024;
 const NO_LABEL: u32 = u32::MAX;

@@ -2,7 +2,7 @@ use super::fixtures::*;
 use super::harness::{Bar, Report};
 use insta::assert_snapshot;
 use std::collections::BTreeMap;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 const THEMES: [Theme; 3] = [Theme::Rgb, Theme::EightBit, Theme::RgbWithHover];
 

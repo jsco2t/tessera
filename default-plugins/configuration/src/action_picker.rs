@@ -1,5 +1,5 @@
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::page::{
     action_argument_range, action_display_text, is_click, is_delete_key, is_move_key, is_plain,
@@ -1738,7 +1738,7 @@ impl ActionPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zellij_utils::input::options::Options;
+    use tessera_utils::input::options::Options;
 
     fn parsed(text: &str) -> ContextMenuAction {
         let document: KdlDocument = text.parse().unwrap();
@@ -1766,7 +1766,7 @@ mod tests {
                 },
                 (_, ArgKind::Pairs) => "role=link, size=3".to_owned(),
                 (_, ArgKind::Text) => match arg.label {
-                    "Plugin" => "zellij:strider".to_owned(),
+                    "Plugin" => "tessera:strider".to_owned(),
                     "Folder" | "File" => "/tmp".to_owned(),
                     _ => "word".to_owned(),
                 },
@@ -1804,7 +1804,7 @@ mod tests {
         let text = build_action(
             &spec,
             &[
-                "zellij:strider".to_owned(),
+                "tessera:strider".to_owned(),
                 "msg".to_owned(),
                 "hi".to_owned(),
                 String::new(),

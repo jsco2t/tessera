@@ -5,8 +5,8 @@ mod ui;
 use errors::format_kdl_error;
 use screens::{KeyResponse, OptimisticUpdate, Screen};
 use std::collections::BTreeMap;
+use tessera_tile::prelude::*;
 use ui::{get_last_modified_string, get_layout_display_info};
-use zellij_tile::prelude::*;
 
 #[derive(Clone)]
 pub enum DisplayLayout {
@@ -100,7 +100,7 @@ impl DisplayLayout {
     }
 
     fn name_width(&self) -> usize {
-        zellij_tile::graphemes::display_width(&self.name())
+        tessera_tile::graphemes::display_width(&self.name())
     }
     fn last_modified_width(&self) -> usize {
         let display_info = get_layout_display_info(self);
@@ -208,7 +208,7 @@ impl State {
 
 register_plugin!(State);
 
-impl ZellijPlugin for State {
+impl TesseraPlugin for State {
     fn load(&mut self, _configuration: BTreeMap<String, String>) {
         subscribe(&[
             EventType::PastedText,

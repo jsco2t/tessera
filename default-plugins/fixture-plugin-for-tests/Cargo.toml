@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 serde = { workspace = true }
-zellij-tile = { path = "../../zellij-tile" }
+tessera-tile = { path = "../../tessera-tile" }
 
 [lib]
 path = "src/main.rs"

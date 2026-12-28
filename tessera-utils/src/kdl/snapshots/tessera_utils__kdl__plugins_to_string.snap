@@ -1,0 +1,20 @@
+---
+source: tessera-utils/src/kdl/mod.rs
+expression: serialized.to_string()
+---
+
+// Plugin aliases - can be used to change the implementation of Tessera
+// changing these requires a restart to take effect
+plugins {
+    compact-bar location="tessera:compact-bar"
+    filepicker location="tessera:strider" {
+        cwd "/"
+    }
+    session-manager location="tessera:session-manager"
+    status-bar location="tessera:status-bar"
+    strider location="tessera:strider"
+    tab-bar location="tessera:tab-bar"
+    welcome-screen location="tessera:session-manager" {
+        welcome_screen true
+    }
+}

@@ -1,8 +1,8 @@
 //! Tables with a cursor. The cursor stays on its row as rows come and go,
-//! scrolling uses zellij-tile's `ScrollView`, and the selected row's details
+//! scrolling uses tessera-tile's `ScrollView`, and the selected row's details
 //! can show under the table.
 
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 /// How a whole table cell is styled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

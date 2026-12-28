@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use zellij_tile::graphemes;
-use zellij_tile::prelude::*;
+use tessera_tile::graphemes;
+use tessera_tile::prelude::*;
 
 thread_local! {
     static OVERLAYS: RefCell<Vec<Rect>> = const { RefCell::new(vec![]) };

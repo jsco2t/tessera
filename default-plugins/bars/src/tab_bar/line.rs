@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use crate::painting::{opaque_spacer, Ink, PaintStyle, PaintedLine};
 use crate::session_indicator::SessionIndicator;
 use crate::tab_bar::{LinePart, ARROW_SEPARATOR};
-use zellij_tile::graphemes::display_width;
-use zellij_tile::prelude::*;
-use zellij_tile::ui_components::serialize_ribbon_with_style;
+use tessera_tile::graphemes::display_width;
+use tessera_tile::prelude::*;
+use tessera_tile::ui_components::serialize_ribbon_with_style;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TabLineHover {
@@ -180,7 +180,7 @@ fn tab_line_prefix(
         breadcrumb_ancestry,
         breadcrumb_hovered,
     } = breadcrumb;
-    let prefix_text = if prefix.hide_zellij { "" } else { BRAND }.to_string();
+    let prefix_text = if prefix.hide_tessera { "" } else { BRAND }.to_string();
 
     let mut running_text_len = display_width(&prefix_text);
     let prefix_style = if dimmed {
@@ -307,7 +307,7 @@ pub fn tab_line(
     let attention_width =
         prefix_config.attention_width(session_indicator, capabilities.arrow_fonts, cols);
     let prefix_cols = cols.saturating_sub(attention_width);
-    let branding_width = if prefix_config.hide_zellij {
+    let branding_width = if prefix_config.hide_tessera {
         0
     } else {
         display_width(BRAND)

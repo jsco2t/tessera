@@ -1,0 +1,7 @@
+---
+source: tessera-integration-tests/tests/resurrection.rs
+expression: normalized(&grid_snapshot)
+---
+ Tessera  NORMAL (test)  Tab #1  + 
+VIEWPORT_CONTENT_TO_RESTORE
+█

@@ -27,7 +27,7 @@ pub fn integration_test(sh: &Shell, flags: flags::IntegrationTest) -> anyhow::Re
         };
         cmd!(
             sh,
-            "{cargo} nextest run --cargo-profile {profile} -p zellij-integration-tests"
+            "{cargo} nextest run --cargo-profile {profile} -p tessera-integration-tests"
         )
         .args(serial_args)
         .args(&flags.args)
@@ -37,7 +37,7 @@ pub fn integration_test(sh: &Shell, flags: flags::IntegrationTest) -> anyhow::Re
         println!(">> cargo-nextest not found, falling back to `cargo test -- --test-threads=1`");
         cmd!(
             sh,
-            "{cargo} test --profile {profile} -p zellij-integration-tests -- --test-threads=1"
+            "{cargo} test --profile {profile} -p tessera-integration-tests -- --test-threads=1"
         )
         .args(&flags.args)
         .run()

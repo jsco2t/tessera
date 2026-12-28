@@ -1,0 +1,18 @@
+---
+source: tessera-integration-tests/tests/grapheme_clusters.rs
+expression: normalized(&grid_snapshot)
+---
+ Tessera  NORMAL (test)  Tab #1  + 
+abc|
+世界|
+é|
+à́̂̃|
+⚠|
+⌚︎|
+😀︎|
+1⃣|
+👍🏽|
+🏽|
+🇩🇪|
+🇩🇪🇫|
+BATCH-0-END█

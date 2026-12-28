@@ -1,5 +1,5 @@
 use crate::tab_bar::{line::tab_separator, LinePart};
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 pub fn render_tab(
     text: String,
@@ -48,7 +48,7 @@ pub fn tab_style(
             is_alternate_tab,
             is_hovered,
             is_dragged,
-            separator_width: zellij_tile::graphemes::display_width(separator),
+            separator_width: tessera_tile::graphemes::display_width(separator),
             powerline,
             dimmed,
             max_width,

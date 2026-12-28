@@ -1,5 +1,5 @@
+use tessera_tile::prelude::*;
 use unicode_width::UnicodeWidthStr;
-use zellij_tile::prelude::*;
 
 use crate::inbox::key_hint_text;
 use crate::panel::truncate_plain;
@@ -70,7 +70,10 @@ pub fn footer_lines(hints: &[Hint], more: &Hint, width: usize, max_lines: usize)
         .collect()
 }
 
-fn pack(hints: &[Hint], width: usize, max_lines: usize) -> Vec<String> {
+pub fn hint_lines(hints: &[Hint], width: usize, max_lines: usize) -> Vec<String> {
+    if width == 0 || max_lines == 0 {
+        return vec![];
+    }
     let mut lines: Vec<Vec<String>> = vec![vec![]];
     for hint in hints {
         let item = truncate_plain(&hint.text(), width);
@@ -107,7 +110,7 @@ pub fn block_lines(
     if width == 0 {
         return vec![];
     }
-    let mut lines: Vec<BlockLine> = pack(primary, width, 2)
+    let mut lines: Vec<BlockLine> = hint_lines(primary, width, 2)
         .into_iter()
         .map(|text| BlockLine {
             text,

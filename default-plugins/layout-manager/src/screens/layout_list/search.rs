@@ -1,7 +1,7 @@
 use crate::DisplayLayout;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Clone)]
 pub struct SearchResult {
@@ -133,7 +133,7 @@ impl SearchState {
         if self.typing_filter {
             let cursor_pos = self.filter_input.cursor_column();
             show_cursor(Some((
-                zellij_tile::graphemes::display_width(filter_prompt) + 1 + cursor_pos + base_x,
+                tessera_tile::graphemes::display_width(filter_prompt) + 1 + cursor_pos + base_x,
                 base_y,
             )));
         } else {

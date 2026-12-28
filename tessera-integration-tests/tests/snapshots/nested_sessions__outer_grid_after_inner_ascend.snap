@@ -1,0 +1,8 @@
+---
+source: tessera-integration-tests/tests/nested_sessions.rs
+expression: normalized(&outer_after_inner_ascend)
+---
+ Tessera  NORMAL (test)  test-2 | test-2  + 
+ Tessera  NORMAL (test)  test-2  + 
+ Tessera  NORMAL (test)  Tab #1  + 
+█

@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 thread_local! {
     static CLOSE_REQUESTED: Cell<bool> = const { Cell::new(false) };
@@ -29,7 +29,7 @@ pub fn print_link(link: &str, x: usize, y: usize, color: Option<PaletteColor>, h
         None => String::new(),
     };
     let hover = if hovered { "\u{1b}[3;4m" } else { "" };
-    zellij_tile::component_print!(
+    tessera_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[0m\u{1b}[1m{}{}{}\u{1b}[0m",
         y + 1,
         x + 1,

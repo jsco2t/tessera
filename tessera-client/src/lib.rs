@@ -1,0 +1,1786 @@
+pub mod os_input_output;
+
+#[cfg(not(windows))]
+#[path = "os_input_output_unix.rs"]
+mod os_input_output_unix;
+#[cfg(windows)]
+#[path = "os_input_output_windows.rs"]
+mod os_input_output_windows;
+
+pub mod cli_client;
+mod command_is_executing;
+mod host_status;
+mod input_handler;
+mod keyboard_parser;
+mod nested_reannounce;
+pub mod previous_session;
+mod server_launch;
+pub mod session_resolution;
+mod stdin_ansi_parser;
+mod stdin_handler;
+#[cfg(windows)]
+mod stdin_handler_windows;
+mod terminal_title;
+
+use log::info;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use tessera_utils::errors::FatalError;
+
+pub use server_launch::{launch_style, spawn_server, spawn_server_with, LaunchStyle, ServerLaunch};
+
+const ENTER_ALTERNATE_SCREEN: &str = "\u{1b}[?1049h";
+const EXIT_ALTERNATE_SCREEN: &str = "\u{1b}[?1049l";
+const ENABLE_BRACKETED_PASTE: &str = "\u{1b}[?2004h";
+const DISABLE_BRACKETED_PASTE: &str = "\u{1b}[?2004l";
+const EXIT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1000);
+const NESTED_EXIT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
+const ENABLE_FOCUS_REPORTING: &str = "\u{1b}[?1004h";
+const DISABLE_FOCUS_REPORTING: &str = "\u{1b}[?1004l";
+const RESET_STYLE: &str = "\u{1b}[m";
+const SHOW_CURSOR: &str = "\u{1b}[?25h";
+const ENTER_KITTY_KEYBOARD_MODE: &str = "\u{1b}[>1u";
+const EXIT_KITTY_KEYBOARD_MODE: &str = "\u{1b}[<1u";
+const CLEAR_CLIENT_TERMINAL_ATTRIBUTES: &str = "\u{1b}[?1l\u{1b}=\u{1b}[r\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1005l\u{1b}[?1006l\u{1b}[?12l";
+/// Subscribe to host color-palette theme notifications (CSI 2031). Hosts
+/// that support it begin emitting unsolicited DSR 997 reports on theme
+/// change after this is sent.
+const ENABLE_HOST_THEME_NOTIFY: &str = "\u{1b}[?2031h";
+/// Cancel the CSI 2031 subscription (sent on detach / shutdown so we
+/// don't leave the host emitting DSR 997s into nothing).
+const DISABLE_HOST_THEME_NOTIFY: &str = "\u{1b}[?2031l";
+/// Actively query the current host theme (DSR 996). Reply arrives in the
+/// same `CSI ? 997 ; {1|2} n` form as unsolicited notifications, so the
+/// stdin parser handles both uniformly.
+const QUERY_HOST_THEME: &str = "\u{1b}[?996n";
+const ENABLE_GRAPHEME_CLUSTER_MODE: &str = "\u{1b}[?2027h";
+const DISABLE_GRAPHEME_CLUSTER_MODE: &str = "\u{1b}[?2027l";
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct OuterGraphemeClusterMode {
+    enabled: bool,
+}
+
+impl OuterGraphemeClusterMode {
+    pub(crate) fn handle_reply(&mut self, value: u8, stdout: &mut dyn Write) {
+        if self.enabled || !matches!(value, 1 | 2) {
+            return;
+        }
+        self.enabled = true;
+        let _ = stdout.write_all(ENABLE_GRAPHEME_CLUSTER_MODE.as_bytes());
+        let _ = stdout.flush();
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+}
+
+use crate::stdin_ansi_parser::{AnsiStdinInstruction, StdinAnsiParser, SyncOutput};
+use crate::{
+    command_is_executing::CommandIsExecuting, input_handler::input_loop,
+    os_input_output::ClientOsApi, stdin_handler::stdin_loop,
+};
+use tessera_utils::cli::CliArgs;
+use tessera_utils::{
+    channels::{self, ChannelWithContext, SenderWithContext},
+    consts::{set_permissions, TESSERA_SOCK_DIR},
+    data::{
+        ClientId, CommandOrPlugin, ConnectToSession, KeyWithModifier, LayoutInfo, LayoutMetadata,
+    },
+    envs,
+    errors::{ClientContext, ContextType, ErrorInstruction},
+    input::{
+        cli_assets::{host_terminal_env, CliAssets},
+        config::Config,
+        options::Options,
+    },
+    ipc::{ClientToServerMsg, ExitReason, IpcReceiveError, ServerToClientMsg},
+    nested_session,
+    pane_size::Size,
+    vendored::termwiz::input::InputEvent,
+};
+
+/// Instructions related to the client-side application
+#[derive(Debug, Clone)]
+pub(crate) enum ClientInstruction {
+    Error(String),
+    Render(String),
+    UnblockInputThread,
+    Exit(ExitReason),
+    TransportDisconnected,
+    Connected,
+    Log(Vec<String>),
+    LogError(Vec<String>),
+    SwitchSession(Box<ConnectToSession>),
+    SetSynchronizedOutput(Option<SyncOutput>),
+    UnblockCliPipeInput(()), // String -> pipe name
+    CliPipeOutput((), ()),   // String -> pipe name, String -> output
+    QueryTerminalSize,
+    #[allow(dead_code)] // we need the session name here even though we're not currently using it
+    RenamedSession(String), // String -> new session name
+    ConfigFileUpdated,
+    /// Server asked us to forward `query_bytes` to the host terminal and
+    /// collect the reply bytes into the window identified by `token`.
+    ForwardQueryToHost {
+        token: u32,
+        query_bytes: Vec<u8>,
+        resolve_async: bool,
+    },
+    EmitNestedSessionFrame(Vec<u8>),
+    OuterGraphemeClusterMode(u8),
+    HostProgramStatus(Option<tessera_utils::attention::HostProgramStatus>),
+    HostProgramStatusSupported,
+}
+
+impl From<ServerToClientMsg> for ClientInstruction {
+    fn from(instruction: ServerToClientMsg) -> Self {
+        match instruction {
+            ServerToClientMsg::Exit { exit_reason } => ClientInstruction::Exit(exit_reason),
+            ServerToClientMsg::Render { content } => ClientInstruction::Render(content),
+            ServerToClientMsg::UnblockInputThread => ClientInstruction::UnblockInputThread,
+            ServerToClientMsg::Connected => ClientInstruction::Connected,
+            ServerToClientMsg::Log { lines } => ClientInstruction::Log(lines),
+            ServerToClientMsg::LogError { lines } => ClientInstruction::LogError(lines),
+            ServerToClientMsg::SwitchSession { connect_to_session } => {
+                ClientInstruction::SwitchSession(Box::new(connect_to_session))
+            },
+            ServerToClientMsg::UnblockCliPipeInput { .. } => {
+                ClientInstruction::UnblockCliPipeInput(())
+            },
+            ServerToClientMsg::CliPipeOutput { .. } => ClientInstruction::CliPipeOutput((), ()),
+            ServerToClientMsg::QueryTerminalSize => ClientInstruction::QueryTerminalSize,
+            ServerToClientMsg::RenamedSession { name } => ClientInstruction::RenamedSession(name),
+            ServerToClientMsg::ConfigFileUpdated => ClientInstruction::ConfigFileUpdated,
+            ServerToClientMsg::ForwardQueryToHost {
+                token,
+                query_bytes,
+                resolve_async,
+            } => ClientInstruction::ForwardQueryToHost {
+                token,
+                query_bytes,
+                resolve_async,
+            },
+            ServerToClientMsg::EmitNestedSessionFrame { payload_bytes } => {
+                ClientInstruction::EmitNestedSessionFrame(payload_bytes)
+            },
+            ServerToClientMsg::PaneRenderUpdate { .. } => ClientInstruction::UnblockInputThread,
+            ServerToClientMsg::SubscribedPaneClosed { .. } => ClientInstruction::UnblockInputThread,
+            ServerToClientMsg::SessionEvent { .. } => ClientInstruction::UnblockInputThread,
+            ServerToClientMsg::HostProgramStatus { status } => {
+                ClientInstruction::HostProgramStatus(status)
+            },
+            ServerToClientMsg::SessionAttention { .. } => ClientInstruction::UnblockInputThread,
+            ServerToClientMsg::SessionPreview { .. } => ClientInstruction::UnblockInputThread,
+            ServerToClientMsg::PaneMirror { .. } => ClientInstruction::UnblockInputThread,
+        }
+    }
+}
+
+impl From<&ClientInstruction> for ClientContext {
+    fn from(client_instruction: &ClientInstruction) -> Self {
+        match *client_instruction {
+            ClientInstruction::Exit(_) => ClientContext::Exit,
+            ClientInstruction::Error(_) | ClientInstruction::TransportDisconnected => {
+                ClientContext::Error
+            },
+            ClientInstruction::Render(_) => ClientContext::Render,
+            ClientInstruction::UnblockInputThread => ClientContext::UnblockInputThread,
+            ClientInstruction::Connected => ClientContext::Connected,
+            ClientInstruction::Log(_) => ClientContext::Log,
+            ClientInstruction::LogError(_) => ClientContext::LogError,
+            ClientInstruction::SwitchSession(..) => ClientContext::SwitchSession,
+            ClientInstruction::SetSynchronizedOutput(..) => ClientContext::SetSynchronisedOutput,
+            ClientInstruction::UnblockCliPipeInput(..) => ClientContext::UnblockCliPipeInput,
+            ClientInstruction::CliPipeOutput(..) => ClientContext::CliPipeOutput,
+            ClientInstruction::QueryTerminalSize => ClientContext::QueryTerminalSize,
+            ClientInstruction::RenamedSession(..) => ClientContext::RenamedSession,
+            ClientInstruction::ConfigFileUpdated => ClientContext::ConfigFileUpdated,
+            ClientInstruction::ForwardQueryToHost { .. } => ClientContext::ForwardQueryToHost,
+            ClientInstruction::EmitNestedSessionFrame(..) => ClientContext::EmitNestedSessionFrame,
+            ClientInstruction::OuterGraphemeClusterMode(..) => {
+                ClientContext::OuterGraphemeClusterMode
+            },
+            ClientInstruction::HostProgramStatus(..) => ClientContext::HostProgramStatus,
+            ClientInstruction::HostProgramStatusSupported => {
+                ClientContext::HostProgramStatusSupported
+            },
+        }
+    }
+}
+
+impl ErrorInstruction for ClientInstruction {
+    fn error(err: String) -> Self {
+        ClientInstruction::Error(err)
+    }
+}
+
+fn ipc_pipe_length_error(ipc_pipe: &Path) -> Option<String> {
+    use tessera_utils::consts::{
+        socket_path_length, SOCKET_PATH_LENGTH_UNIT, TESSERA_SOCK_MAX_LENGTH,
+    };
+    let path_len = socket_path_length(ipc_pipe);
+    if path_len < TESSERA_SOCK_MAX_LENGTH {
+        return None;
+    }
+    let name = tessera_utils::distribution::name();
+    let (cause, example) = if cfg!(windows) {
+        (
+            "TEMP",
+            format!(
+                "$env:TESSERA_SOCKET_DIR = \"$env:LOCALAPPDATA\\Temp\\{}\"; {}",
+                name, name
+            ),
+        )
+    } else {
+        (
+            "$TMPDIR",
+            format!("TESSERA_SOCKET_DIR=/tmp/{} {}", name, name),
+        )
+    };
+    Some(format!(
+        "Error: the IPC socket path is too long ({} {}, max {}):\n  {}\n\n\
+         This is usually caused by a long {} path.\n\
+         To fix this, set a shorter socket directory, eg.:\n  {}",
+        path_len,
+        SOCKET_PATH_LENGTH_UNIT,
+        TESSERA_SOCK_MAX_LENGTH - 1,
+        ipc_pipe.display(),
+        cause,
+        example
+    ))
+}
+
+pub(crate) fn connect_error_message(error: io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound {
+        return "Error: the session is not running".to_owned();
+    }
+    let mut message = format!("Error: cannot connect to the session: {}", error);
+    if cfg!(windows) {
+        message.push_str(
+            "\n\nA session started from an administrator console can only be reached from \
+             another administrator console.",
+        );
+    }
+    message
+}
+
+// Session sockets are named by a fixed-length session id rather than the session name, so
+// only the socket directory's length can push the path past the limit.
+fn sock_dir_ipc_pipe_length_error(sock_dir: &Path) -> Option<String> {
+    let longest_session_id = "0".repeat(tessera_utils::consts::SESSION_ID_LENGTH);
+    ipc_pipe_length_error(&sock_dir.join(longest_session_id))
+}
+
+fn check_ipc_pipe_length(ipc_pipe: &Path) {
+    if let Some(message) = ipc_pipe_length_error(ipc_pipe) {
+        eprintln!("{}", message);
+        std::process::exit(1);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TerminalTeardown {
+    include_kitty_exit: bool,
+}
+
+fn exit_after_startup_error(teardown: Option<TerminalTeardown>, message: String) -> ! {
+    log::error!("{}", message);
+    match teardown {
+        Some(teardown) => {
+            let kitty_exit = if teardown.include_kitty_exit {
+                EXIT_KITTY_KEYBOARD_MODE
+            } else {
+                ""
+            };
+            let rendered = format!(
+                "{}{}{}{}{}{}{}{}\r\n{}\n",
+                kitty_exit,
+                DISABLE_BRACKETED_PASTE,
+                DISABLE_HOST_THEME_NOTIFY,
+                DISABLE_FOCUS_REPORTING,
+                EXIT_ALTERNATE_SCREEN,
+                RESET_STYLE,
+                SHOW_CURSOR,
+                terminal_title::RESTORE,
+                message
+            );
+            terminal_title::disarm();
+            let mut stdout = io::stdout();
+            let _ = stdout.write_all(rendered.as_bytes());
+            let _ = stdout.flush();
+        },
+        None => {
+            eprintln!("{}", message);
+        },
+    }
+    std::process::exit(1);
+}
+
+pub fn exit_after_managed_startup_error(
+    os_input: &dyn ClientOsApi,
+    options: &Options,
+    terminal_is_active: bool,
+    error: String,
+) -> ! {
+    let teardown = terminal_is_active.then(|| {
+        let _ = os_input.disable_mouse();
+        let _ = os_input.unset_raw_mode();
+        os_input.restore_console_mode();
+        TerminalTeardown {
+            include_kitty_exit: options.support_kitty_keyboard_protocol != Some(false),
+        }
+    });
+    exit_after_startup_error(teardown, format!("Cannot open managed worktree: {error}"));
+}
+
+fn spawn_server_error_message(e: io::Error) -> String {
+    format!(
+        "Error: failed to start the {} server process:\n\n\
+         Reason: {}\n\n\
+         This can happen if the {} binary cannot be executed, or if the server \
+         could not create its session socket - for example due to a permission issue \
+         in the socket directory.\n\
+         To fix a socket directory issue, set a writable socket directory, eg.:\n  \
+         TESSERA_SOCKET_DIR=/tmp/{}-$USER {}",
+        tessera_utils::distribution::display_name(),
+        e,
+        tessera_utils::distribution::display_name(),
+        tessera_utils::distribution::name(),
+        tessera_utils::distribution::name()
+    )
+}
+
+/// Ensure the socket directory exists and is private (0700), and is short
+/// enough to hold a session id. On failure, tear down the terminal and exit
+/// with a helpful message.
+fn prepare_sock_dir(teardown: Option<TerminalTeardown>) {
+    let sock_dir = TESSERA_SOCK_DIR.clone();
+    if let Err(e) = std::fs::create_dir_all(&sock_dir) {
+        exit_after_startup_error(
+            teardown,
+            format!(
+                "Error: failed to create the {} socket directory:\n  {}\n\n\
+                 Reason: {}\n\n\
+                 This usually means the directory (or one of its parents) is owned by \
+                 another user or is not writable - for example if {} was previously \
+                 run with `sudo`, or if $XDG_RUNTIME_DIR points to a directory you do not \
+                 own.\nTo fix this, remove or correct the offending directory, or set a \
+                 writable socket directory, eg.:\n  TESSERA_SOCKET_DIR=/tmp/{}-$USER {}",
+                tessera_utils::distribution::display_name(),
+                sock_dir.display(),
+                e,
+                tessera_utils::distribution::display_name(),
+                tessera_utils::distribution::name(),
+                tessera_utils::distribution::name()
+            ),
+        );
+    }
+    if let Err(e) = set_permissions(&sock_dir, 0o700) {
+        exit_after_startup_error(
+            teardown,
+            format!(
+                "Error: failed to set permissions (0700) on the {} socket directory:\n  {}\n\n\
+                 Reason: {}\n\n\
+                 This usually means the directory is owned by another user.\n\
+                 To fix this, remove or correct the offending directory, or set a writable \
+                 socket directory, eg.:\n  TESSERA_SOCKET_DIR=/tmp/{}-$USER {}",
+                tessera_utils::distribution::display_name(),
+                sock_dir.display(),
+                e,
+                tessera_utils::distribution::name(),
+                tessera_utils::distribution::name()
+            ),
+        );
+    }
+    if let Some(message) = sock_dir_ipc_pipe_length_error(&sock_dir) {
+        exit_after_startup_error(teardown, message);
+    }
+}
+
+/// IPC pipe path for a NEW session: register it in the session index under a
+/// fresh id and return `TESSERA_SOCK_DIR/<id>`.
+fn create_ipc_pipe(name: &str, teardown: Option<TerminalTeardown>) -> PathBuf {
+    prepare_sock_dir(teardown);
+    let path = tessera_utils::consts::new_session_socket_path_in(&TESSERA_SOCK_DIR, name);
+    check_ipc_pipe_length(&path);
+    path
+}
+
+/// IPC pipe path for an EXISTING session: resolve its id via the session index,
+/// falling back to the name-based path of sessions from before ids.
+fn resolve_ipc_pipe(name: &str, teardown: Option<TerminalTeardown>) -> PathBuf {
+    prepare_sock_dir(teardown);
+    tessera_utils::consts::session_socket_path(name)
+}
+
+/// Resolve managed intent without weakening it to an ordinary session request.
+pub fn managed_worktree_endpoint(id: &str) -> Result<PathBuf, String> {
+    ready_managed_worktree(id)?;
+    Ok(tessera_utils::consts::session_id_socket_path(id))
+}
+
+fn ready_managed_worktree(id: &str) -> Result<tessera_utils::worktrees::WorktreeSession, String> {
+    if !tessera_utils::data::session_management_id_is_valid(id) {
+        return Err("Invalid managed worktree identity".into());
+    }
+    tessera_utils::worktrees::WorktreeStore::open_default()?.ready_for_open(id)
+}
+
+fn endpoint_has_managed_identity(endpoint: &Path) -> Result<bool, String> {
+    match endpoint.file_name().and_then(|name| name.to_str()) {
+        Some(id) => tessera_utils::worktrees::WorktreeStore::has_managed_identity_default(id),
+        None => Ok(false),
+    }
+}
+
+pub fn managed_worktree_connection(
+    target: &ConnectToSession,
+    options: &Options,
+) -> Result<ClientInfo, String> {
+    let id = target
+        .managed_worktree_id
+        .as_deref()
+        .ok_or("Missing exact managed worktree identity")?;
+    let record = ready_managed_worktree(id)?;
+    let endpoint = tessera_utils::consts::session_id_socket_path(id);
+    let name = tessera_utils::session_index::session_name_for_id(id).unwrap_or(record.name);
+    if tessera_utils::consts::ipc_connect(&endpoint).is_ok() {
+        Ok(ClientInfo::Attach(name, options.clone()))
+    } else if tessera_utils::sessions::resurrection_layout_by_id(id)?.is_some() {
+        Ok(ClientInfo::Resurrect(
+            name,
+            tessera_utils::consts::session_layout_cache_file_name(id),
+            false,
+            Some(record.path),
+        ))
+    } else {
+        Ok(ClientInfo::New(
+            name,
+            target.layout.clone(),
+            Some(record.path),
+            None,
+        ))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ClientInfo {
+    Attach(String, Options),
+    New(
+        String,
+        Option<LayoutInfo>,
+        Option<PathBuf>,
+        Option<Vec<CommandOrPlugin>>,
+    ), // PathBuf -> explicit cwd
+    Resurrect(String, PathBuf, bool, Option<PathBuf>), // (name, path_to_layout, force_run_commands, cwd)
+    Watch(String, Options),                            // Watch mode (read-only)
+}
+
+impl ClientInfo {
+    pub fn get_session_name(&self) -> &str {
+        match self {
+            Self::Attach(ref name, _) => name,
+            Self::New(ref name, _layout_info, _layout_cwd, _initial_panes) => name,
+            Self::Resurrect(ref name, _, _, _) => name,
+            Self::Watch(ref name, _) => name,
+        }
+    }
+    pub fn set_layout_info(&mut self, new_layout_info: LayoutInfo) {
+        if let ClientInfo::New(_, layout_info, _, _) = self {
+            *layout_info = Some(new_layout_info)
+        }
+    }
+    pub fn set_cwd(&mut self, new_cwd: PathBuf) {
+        match self {
+            ClientInfo::New(_, _, cwd, _) => *cwd = Some(new_cwd),
+            ClientInfo::Resurrect(_, _, _, cwd) => *cwd = Some(new_cwd),
+            _ => {},
+        }
+    }
+    pub fn set_initial_panes(&mut self, new_initial_panes: Vec<CommandOrPlugin>) {
+        if let ClientInfo::New(_, _, _, initial_panes) = self {
+            *initial_panes = Some(new_initial_panes)
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum InputInstruction {
+    KeyEvent(InputEvent, Vec<u8>),
+    KeyWithModifierEvent(KeyWithModifier, Vec<u8>, bool), // bool = is_kitty_keyboard_protocol
+    #[allow(dead_code)] // constructed in stdin_handler_windows.rs (Windows-only)
+    MouseEvent(tessera_utils::input::mouse::MouseEvent),
+    AnsiStdinInstructions(Vec<AnsiStdinInstruction>),
+    DesktopNotificationResponse(Vec<u8>),
+    /// The continuous host-reply parser closed a forwarding window (barrier
+    /// reply seen or timeout fired). Payload is the accumulated raw bytes
+    /// to ship to the server.
+    ForwardedReplyFromHostComplete {
+        token: u32,
+        reply_bytes: Vec<u8>,
+    },
+    NestedSessionFrameFromHost(Vec<u8>),
+    HostTerminalFocusChanged(bool),
+    HostTerminalClosed,
+    Exit,
+}
+
+pub fn restore_terminal_after_ssh_loss(terminal: &dyn ClientOsApi) {
+    let _ = terminal.disable_mouse();
+    let _ = terminal.unset_raw_mode();
+    terminal.restore_console_mode();
+    let mut output = terminal.get_stdout_writer();
+    let reset = terminal_teardown_message("", terminal.get_terminal_size().rows, true, true);
+    let _ = output.write_all(reset.as_bytes());
+    let _ = output.flush();
+}
+
+pub struct Handshake {
+    pub message: ClientToServerMsg,
+    pub starts_server: bool,
+}
+
+pub fn first_message(
+    info: &ClientInfo,
+    cli_args: &CliArgs,
+    config_options: &Options,
+    terminal_window_size: Size,
+    host_terminal_env: std::collections::BTreeMap<String, String>,
+    focus: SessionFocus,
+) -> Handshake {
+    let SessionFocus {
+        tab_position_to_focus,
+        pane_id_to_focus,
+        switch_context,
+    } = focus;
+    let layout_from_cli_args = |config_options: &Options| {
+        if let Some(layout_string) = &cli_args.layout_string {
+            Some(LayoutInfo::Stringified(layout_string.clone()))
+        } else {
+            cli_args
+                .layout
+                .as_ref()
+                .and_then(|l| {
+                    LayoutInfo::from_cli(
+                        &config_options.layout_dir,
+                        &Some(l.clone()),
+                        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                    )
+                })
+                .or_else(|| {
+                    LayoutInfo::from_config(
+                        &config_options.layout_dir,
+                        &config_options.default_layout,
+                    )
+                })
+        }
+    };
+    let assets = |configuration_options: &Options,
+                  layout: Option<LayoutInfo>,
+                  force_run_layout_commands: bool,
+                  cwd: Option<PathBuf>,
+                  initial_panes: Option<Vec<CommandOrPlugin>>| {
+        CliAssets {
+            config_file_path: Config::config_file_path(cli_args),
+            config_dir: cli_args.config_dir.clone(),
+            should_ignore_config: cli_args.is_setup_clean(),
+            configuration_options: Some(configuration_options.clone()),
+            layout,
+            terminal_window_size,
+            data_dir: cli_args.data_dir.clone(),
+            is_debug: cli_args.debug,
+            max_panes: cli_args.max_panes,
+            force_run_layout_commands,
+            cwd,
+            host_terminal_env: host_terminal_env.clone(),
+            initial_panes,
+            switch_context: switch_context.clone(),
+        }
+    };
+
+    match info {
+        ClientInfo::Attach(_name, attach_options) => Handshake {
+            message: ClientToServerMsg::AttachClient {
+                cli_assets: assets(
+                    attach_options,
+                    layout_from_cli_args(attach_options),
+                    false,
+                    None,
+                    None,
+                ),
+                tab_position_to_focus,
+                pane_to_focus: pane_id_to_focus.map(|(pane_id, is_plugin)| {
+                    tessera_utils::ipc::PaneReference { pane_id, is_plugin }
+                }),
+            },
+            starts_server: false,
+        },
+        ClientInfo::Watch(..) => Handshake {
+            message: ClientToServerMsg::AttachWatcherClient {
+                terminal_size: terminal_window_size,
+            },
+            starts_server: false,
+        },
+        ClientInfo::Resurrect(_name, path_to_layout, force_run_commands, cwd) => Handshake {
+            message: ClientToServerMsg::FirstClientConnected {
+                cli_assets: assets(
+                    config_options,
+                    Some(LayoutInfo::File(
+                        path_to_layout.display().to_string(),
+                        LayoutMetadata::default(),
+                    )),
+                    *force_run_commands,
+                    cwd.clone(),
+                    None,
+                ),
+            },
+            starts_server: true,
+        },
+        ClientInfo::New(_name, layout_info, layout_cwd, initial_panes) => Handshake {
+            message: ClientToServerMsg::FirstClientConnected {
+                cli_assets: assets(
+                    config_options,
+                    layout_info
+                        .clone()
+                        .or_else(|| layout_from_cli_args(config_options)),
+                    false,
+                    layout_cwd.clone(),
+                    initial_panes.clone(),
+                ),
+            },
+            starts_server: true,
+        },
+    }
+}
+
+pub(crate) fn says_goodbye_to_host(host_contacted: bool, switching_sessions: bool) -> bool {
+    host_contacted && !switching_sessions
+}
+
+pub fn start_client(
+    os_input: Box<dyn ClientOsApi>,
+    cli_args: CliArgs,
+    config: Config,
+    config_options: Options,
+    info: ClientInfo,
+    startup: ClientStartup,
+) -> Option<ConnectToSession> {
+    start_client_with_history(
+        os_input,
+        cli_args,
+        config,
+        config_options,
+        info,
+        startup,
+        &mut previous_session::ReconnectHistory::default(),
+    )
+}
+
+/// Retain this history across explicit local session switches in the same client process.
+pub fn start_client_with_history(
+    os_input: Box<dyn ClientOsApi>,
+    mut cli_args: CliArgs,
+    config: Config,
+    config_options: Options,
+    mut info: ClientInfo,
+    mut startup: ClientStartup,
+    history: &mut previous_session::ReconnectHistory,
+) -> Option<ConnectToSession> {
+    if let Some(id) = &cli_args.managed_worktree_id {
+        let layout = match &info {
+            ClientInfo::New(_, layout, _, _) => layout.clone(),
+            _ => None,
+        };
+        info = managed_worktree_connection(
+            &ConnectToSession {
+                managed_worktree_id: Some(id.clone()),
+                layout,
+                ..Default::default()
+            },
+            &config_options,
+        )
+        .unwrap_or_else(|error| {
+            exit_after_managed_startup_error(
+                &*os_input,
+                &config_options,
+                startup.is_a_reconnect,
+                error,
+            )
+        });
+    }
+    let mut automatic = None;
+    let mut recovery_origin = None;
+    loop {
+        let from = info.get_session_name().to_owned();
+        let previous_context = startup.focus.switch_context.clone().unwrap_or_default();
+        let next = start_client_once(
+            os_input.clone(),
+            cli_args.clone(),
+            config.clone(),
+            config_options.clone(),
+            info,
+            startup,
+            (history, automatic.as_ref()),
+        );
+        let destination = match next {
+            ClientRunExit::Finished(manual) => return manual.map(|request| *request),
+            ClientRunExit::Recover(destination) => {
+                recovery_origin = Some((from, previous_context));
+                destination
+            },
+            ClientRunExit::RetryRecovery(destination) => destination,
+        };
+        let (from, previous_context) = recovery_origin.as_ref().expect("missing recovery origin");
+        cli_args.managed_worktree_id = destination.managed_worktree_id.clone();
+        info = ClientInfo::Attach(destination.name.clone(), config_options.clone());
+        startup = ClientStartup {
+            focus: SessionFocus {
+                tab_position_to_focus: None,
+                pane_id_to_focus: None,
+                switch_context: Some(tessera_utils::session_history::SwitchContext::local_switch(
+                    &previous_context.history,
+                    from,
+                    &destination.name,
+                    tessera_utils::session_history::SessionArrival::Switch,
+                )),
+            },
+            is_a_reconnect: true,
+            start_detached_and_exit: false,
+        };
+        automatic = Some(destination);
+    }
+}
+
+enum ClientRunExit {
+    Finished(Option<Box<ConnectToSession>>),
+    Recover(previous_session::Destination),
+    RetryRecovery(previous_session::Destination),
+}
+
+fn start_client_once(
+    mut os_input: Box<dyn ClientOsApi>,
+    cli_args: CliArgs,
+    config: Config,
+    mut config_options: Options,
+    info: ClientInfo,
+    startup: ClientStartup,
+    recovery: (
+        &mut previous_session::ReconnectHistory,
+        Option<&previous_session::Destination>,
+    ),
+) -> ClientRunExit {
+    let (history, automatic) = recovery;
+    let ClientStartup {
+        focus,
+        is_a_reconnect,
+        start_detached_and_exit,
+    } = startup;
+    let SessionFocus {
+        tab_position_to_focus,
+        pane_id_to_focus,
+        switch_context,
+    } = focus;
+    if start_detached_and_exit {
+        start_server_detached(os_input, cli_args, config, config_options, info);
+        return ClientRunExit::Finished(None);
+    }
+    if cli_args.ssh_client {
+        config_options.on_force_close = Some(tessera_utils::input::options::OnForceClose::Detach);
+        config_options.reconnect_to_previous_session = Some(false);
+    }
+    history
+        .intent
+        .intentional
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    history
+        .intent
+        .user_input
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut usable_attachment = false;
+    let mut automatic_destination = None;
+    info!("Starting Tessera client!");
+
+    let own_session_name = info.get_session_name().to_owned();
+    if let Some(message) = sock_dir_ipc_pipe_length_error(&TESSERA_SOCK_DIR) {
+        eprintln!("{}", message);
+        std::process::exit(1);
+    }
+
+    let explicitly_disable_kitty_keyboard_protocol = config_options
+        .support_kitty_keyboard_protocol
+        .map(|e| !e)
+        .unwrap_or(false);
+    let support_kitty_graphics_protocol = config_options
+        .support_kitty_graphics_protocol
+        .unwrap_or(true);
+    let mut reconnect_to_session = None;
+    os_input.unset_raw_mode().unwrap();
+
+    // A reconnect keeps the same terminal and saved baseline. Remote sessions
+    // also use this process-level ownership rather than pushing another title.
+    terminal_title::begin(&mut *os_input.get_stdout_writer()).unwrap();
+
+    if !is_a_reconnect {
+        // we don't do this for a reconnect because our controlling terminal already has the
+        // attributes we want from it, and some terminals don't treat these atomically (looking at
+        // you Windows Terminal...)
+        let mut stdout = os_input.get_stdout_writer();
+        stdout.write_all(ENTER_ALTERNATE_SCREEN.as_bytes()).unwrap();
+        stdout
+            .write_all(CLEAR_CLIENT_TERMINAL_ATTRIBUTES.as_bytes())
+            .unwrap();
+        if !explicitly_disable_kitty_keyboard_protocol {
+            stdout
+                .write_all(ENTER_KITTY_KEYBOARD_MODE.as_bytes())
+                .unwrap();
+        }
+        // Subscribe to host CSI 2031 theme notifications and query the
+        // current mode. Sent right after CLEAR_CLIENT_TERMINAL_ATTRIBUTES
+        // so there's no window in which the host is unsubscribed.
+        // Hosts that don't support 2031 ignore both sequences.
+        stdout
+            .write_all(ENABLE_HOST_THEME_NOTIFY.as_bytes())
+            .unwrap();
+    }
+    envs::set_tessera("0".to_string());
+    config.env.set_vars();
+
+    let full_screen_ws = os_input.get_terminal_size();
+
+    let terminal_teardown = TerminalTeardown {
+        include_kitty_exit: !explicitly_disable_kitty_keyboard_protocol,
+    };
+
+    let Handshake {
+        message: first_msg,
+        starts_server,
+    } = first_message(
+        &info,
+        &cli_args,
+        &config_options,
+        full_screen_ws,
+        host_terminal_env(),
+        crate::SessionFocus {
+            tab_position_to_focus,
+            pane_id_to_focus,
+            switch_context,
+        },
+    );
+
+    envs::set_session_name(own_session_name.clone());
+    os_input.update_session_name(own_session_name.clone());
+    // A session we start gets a freshly registered id; an existing one is resolved by name.
+    let ipc_pipe = if let Some(destination) = automatic {
+        if previous_session::resolve_available(destination).is_none() {
+            if let Some(older) = history.next_available(previous_session::resolve_available) {
+                return ClientRunExit::RetryRecovery(older);
+            }
+            exit_after_startup_error(
+                Some(terminal_teardown),
+                "The previous session is no longer available".to_owned(),
+            );
+        }
+        destination.endpoint.clone()
+    } else if let Some(id) = cli_args.ssh_session_id.as_deref() {
+        tessera_utils::consts::session_id_socket_path(id)
+    } else if let Some(id) = cli_args.managed_worktree_id.as_deref() {
+        match managed_worktree_endpoint(id) {
+            Ok(path) => {
+                prepare_sock_dir(Some(terminal_teardown));
+                check_ipc_pipe_length(&path);
+                path
+            },
+            Err(error) => {
+                exit_after_managed_startup_error(&*os_input, &config_options, true, error)
+            },
+        }
+    } else if starts_server {
+        create_ipc_pipe(&own_session_name, Some(terminal_teardown))
+    } else {
+        resolve_ipc_pipe(&own_session_name, Some(terminal_teardown))
+    };
+
+    let starts_managed_server = starts_server
+        && (cli_args.managed_worktree_id.is_some()
+            || endpoint_has_managed_identity(&ipc_pipe).unwrap_or_else(|error| {
+                exit_after_managed_startup_error(&*os_input, &config_options, true, error)
+            }));
+    if starts_server {
+        if let Err(e) = os_input.spawn_server(&ipc_pipe, cli_args.debug) {
+            if starts_managed_server {
+                exit_after_managed_startup_error(
+                    &*os_input,
+                    &config_options,
+                    true,
+                    spawn_server_error_message(e),
+                );
+            }
+            exit_after_startup_error(Some(terminal_teardown), spawn_server_error_message(e));
+        }
+    }
+
+    let connection = if automatic.is_some() {
+        os_input.connect_to_running_server(&ipc_pipe)
+    } else if starts_managed_server {
+        os_input.connect_to_managed_server(&ipc_pipe)
+    } else if cli_args.managed_worktree_id.is_some() || cli_args.ssh_session_id.is_some() {
+        os_input.connect_to_running_server(&ipc_pipe)
+    } else {
+        os_input.connect_to_server(&ipc_pipe)
+    };
+    if let Err(error) = connection {
+        if automatic.is_some()
+            && matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            )
+        {
+            if let Some(older) = history.next_available(previous_session::resolve_available) {
+                return ClientRunExit::RetryRecovery(older);
+            }
+        }
+        if automatic.is_none() && (starts_managed_server || cli_args.managed_worktree_id.is_some())
+        {
+            exit_after_managed_startup_error(
+                &*os_input,
+                &config_options,
+                true,
+                connect_error_message(error),
+            );
+        }
+        exit_after_startup_error(Some(terminal_teardown), connect_error_message(error));
+    }
+    let stdin_ansi_parser = Arc::new(Mutex::new(StdinAnsiParser::new()));
+    let mut attachment_deadline = automatic.map(|_| {
+        let os_input = os_input.clone();
+        let stdin_ansi_parser = stdin_ansi_parser.clone();
+        previous_session::AttachmentDeadline::start(move || {
+            // Another thread may hold the IPC sender in write_all. Restore the
+            // controlling terminal and exit without waiting for that connection.
+            quiet_host_input(
+                &*os_input,
+                &stdin_ansi_parser,
+                !explicitly_disable_kitty_keyboard_protocol,
+                EXIT_DRAIN_TIMEOUT,
+            );
+            let _ = os_input.unset_raw_mode();
+            os_input.restore_console_mode();
+            exit_after_startup_error(
+                Some(terminal_teardown),
+                "Automatic attachment did not become usable within five seconds".to_owned(),
+            );
+        })
+    });
+    os_input.send_to_server(first_msg);
+
+    let mut command_is_executing = CommandIsExecuting::new();
+
+    os_input.set_raw_mode();
+    let mut stdout = os_input.get_stdout_writer();
+    stdout.write_all(ENABLE_BRACKETED_PASTE.as_bytes()).unwrap();
+    stdout.write_all(ENABLE_FOCUS_REPORTING.as_bytes()).unwrap();
+    let announce = nested_session::NestedSessionMessage::Announce {
+        session_name: own_session_name.clone(),
+        capabilities: vec![
+            nested_session::NestedSessionCapability::NestedControl,
+            nested_session::NestedSessionCapability::HintReporting,
+        ],
+    };
+    stdout
+        .write_all(&nested_session::encode_frame(&announce))
+        .unwrap();
+    let _ = stdout.flush();
+    if is_a_reconnect {
+        for message in os_input.remembered_host_state().replay() {
+            os_input.send_to_server(ClientToServerMsg::NestedSessionFrameFromHost {
+                payload_bytes: nested_session::encode_payload(&message),
+            });
+        }
+    }
+    let nested_reannounce = crate::nested_reannounce::NestedReannounce::spawn(
+        os_input.clone(),
+        own_session_name.clone(),
+    );
+
+    let (send_client_instructions, receive_client_instructions): ChannelWithContext<
+        ClientInstruction,
+    > = channels::bounded(50);
+    let send_client_instructions = SenderWithContext::new(send_client_instructions);
+
+    let (send_input_instructions, receive_input_instructions): ChannelWithContext<
+        InputInstruction,
+    > = channels::bounded(50);
+    let send_input_instructions = SenderWithContext::new(send_input_instructions);
+
+    if os_input.should_install_panic_hook() {
+        std::panic::set_hook({
+            use tessera_utils::errors::handle_panic;
+            let send_client_instructions = send_client_instructions.clone();
+            let os_input = os_input.clone();
+            Box::new(move |info| {
+                os_input.disable_mouse().non_fatal();
+                os_input.restore_console_mode();
+                if let Ok(()) = os_input.unset_raw_mode() {
+                    handle_panic(info, Some(&send_client_instructions));
+                }
+            })
+        });
+    }
+
+    let reconnect_enabled = config_options.reconnect_to_previous_session == Some(true);
+    let on_force_close = config_options.on_force_close.unwrap_or_default();
+    let exit_intent = history.intent.clone();
+
+    let (resize_sender, resize_receiver) = std::sync::mpsc::channel::<()>();
+
+    let _stdin_thread = thread::Builder::new()
+        .name("stdin_handler".to_string())
+        .spawn({
+            let os_input = os_input.clone();
+            let send_input_instructions = send_input_instructions.clone();
+            let stdin_ansi_parser = stdin_ansi_parser.clone();
+            move || {
+                stdin_loop(
+                    os_input,
+                    send_input_instructions,
+                    stdin_ansi_parser,
+                    explicitly_disable_kitty_keyboard_protocol,
+                    support_kitty_graphics_protocol,
+                    !is_a_reconnect,
+                    Some(resize_sender),
+                )
+            }
+        });
+
+    // Apps running inside Tessera panes can issue a whitelisted set
+    // of queries to the host terminal (bg/fg colour, palette
+    // registers, window pixel dimensions). Each query opens a
+    // "forward slot" on the client: we write the query + a
+    // Primary-DA barrier to stdout, then collect any reply bytes
+    // that arrive on stdin until the barrier reply closes the slot.
+    // The pane that asked gets the captured bytes piped to its pty.
+    //
+    // If the host never answers, we must close the slot anyway so
+    // the server can dispatch the next queued forward. A per-slot
+    // timer task enforces that deadline: opening a forward spawns
+    // an async sleep on `forward_timeout_runtime()`; on wake it
+    // tries to close the slot for that specific token. If the
+    // barrier (or a later forward) closed the slot first, the
+    // timer's close call is a no-op — the token-guard makes
+    // cancellation implicit. Spawn site: the
+    // `ClientInstruction::ForwardQueryToHost` handler below.
+
+    let _input_thread = thread::Builder::new()
+        .name("input_handler".to_string())
+        .spawn({
+            let send_client_instructions = send_client_instructions.clone();
+            let command_is_executing = command_is_executing.clone();
+            let os_input = os_input.clone();
+            let default_mode = config_options.default_mode.unwrap_or_default();
+            let nested_reannounce = nested_reannounce.clone();
+            let exit_intent = exit_intent.clone();
+            move || {
+                input_loop(
+                    os_input,
+                    crate::input_handler::InputHandlerSettings {
+                        exit_intent: exit_intent.clone(),
+                        config,
+                        options: config_options,
+                        mode: default_mode,
+                    },
+                    command_is_executing,
+                    send_client_instructions,
+                    receive_input_instructions,
+                    nested_reannounce,
+                )
+            }
+        });
+
+    let signal_listener = os_input
+        .start_signal_listener(
+            Box::new({
+                let os_api = os_input.clone();
+                let stdin_ansi_parser = stdin_ansi_parser.clone();
+                move || {
+                    os_api.send_to_server(ClientToServerMsg::TerminalResize {
+                        new_size: os_api.get_terminal_size(),
+                    });
+                    #[cfg(not(windows))]
+                    {
+                        let mut stdin_ansi_parser = stdin_ansi_parser.lock().unwrap();
+                        if !stdin_ansi_parser.is_exit_draining() {
+                            stdin_ansi_parser.open_own_query_batch();
+                            let mut stdout = os_api.get_stdout_writer();
+                            let _ =
+                                stdout.write_all(crate::stdin_handler::PIXEL_SIZE_QUERY.as_bytes());
+                            let _ = stdout.write_all(stdin_ansi_parser::PRIMARY_DA_QUERY);
+                            let _ = stdout.flush();
+                        }
+                    }
+                    #[cfg(windows)]
+                    let _ = &stdin_ansi_parser;
+                }
+            }),
+            Box::new({
+                let os_api = os_input.clone();
+                move || {
+                    exit_intent
+                        .intentional
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    os_api.send_to_server(ClientToServerMsg::Action {
+                        action: on_force_close.into(),
+                        terminal_id: None,
+                        client_id: None,
+                        is_cli_client: false,
+                    });
+                }
+            }),
+            Some(resize_receiver),
+        )
+        .unwrap();
+
+    let router_thread = thread::Builder::new()
+        .name("router".to_string())
+        .spawn({
+            let os_input = os_input.clone();
+            let mut should_break = false;
+            let mut consecutive_unknown_messages_received = 0;
+            move || loop {
+                match os_input.try_recv_from_server() {
+                    Ok((instruction, err_ctx)) => {
+                        consecutive_unknown_messages_received = 0;
+                        err_ctx.update_thread_ctx();
+                        if let ServerToClientMsg::Exit { .. } = instruction {
+                            should_break = true;
+                        }
+                        send_client_instructions.send(instruction.into()).unwrap();
+                        if should_break {
+                            break;
+                        }
+                    },
+                    Err(IpcReceiveError::Disconnected) => {
+                        log::error!("Lost connection to the Tessera server");
+                        send_client_instructions
+                            .send(ClientInstruction::UnblockInputThread)
+                            .unwrap();
+                        send_client_instructions
+                            .send(ClientInstruction::TransportDisconnected)
+                            .unwrap();
+                        break;
+                    },
+                    Err(IpcReceiveError::Undecodable) => {
+                        consecutive_unknown_messages_received += 1;
+                        send_client_instructions
+                            .send(ClientInstruction::UnblockInputThread)
+                            .unwrap();
+                        if consecutive_unknown_messages_received == 1 {
+                            log::error!("Received unknown message from server");
+                        }
+                        if consecutive_unknown_messages_received >= 1000 {
+                            send_client_instructions
+                                .send(ClientInstruction::Error(
+                                    "Received empty unknown from server".to_string(),
+                                ))
+                                .unwrap();
+                            break;
+                        }
+                    },
+                }
+            }
+        })
+        .unwrap();
+
+    let handle_error = |backtrace: String, include_grapheme_cluster_exit: bool| {
+        quiet_host_input(
+            &*os_input,
+            &stdin_ansi_parser,
+            !explicitly_disable_kitty_keyboard_protocol,
+            EXIT_DRAIN_TIMEOUT,
+        );
+        let _ = os_input.unset_raw_mode();
+        os_input.restore_console_mode();
+        let error = terminal_teardown_message(
+            &backtrace,
+            full_screen_ws.rows,
+            false,
+            include_grapheme_cluster_exit,
+        );
+        terminal_title::disarm();
+        let mut stdout = os_input.get_stdout_writer();
+        let _ = stdout.write_all(error.as_bytes());
+        let _ = stdout.flush();
+        std::process::exit(1);
+    };
+
+    let mut exit_msg = String::new();
+    let mut host_status_writer = host_status::HostStatusWriter::default();
+    let mut synchronised_output = match os_input.env_variable("TERM").as_deref() {
+        Some("alacritty") => Some(SyncOutput::Dcs),
+        _ => None,
+    };
+    let mut outer_grapheme_cluster_mode = OuterGraphemeClusterMode::default();
+
+    loop {
+        let (client_instruction, mut err_ctx) = receive_client_instructions
+            .recv()
+            .expect("failed to receive app instruction on channel");
+
+        err_ctx.add_call(ContextType::Client((&client_instruction).into()));
+
+        match client_instruction {
+            ClientInstruction::Exit(reason) => {
+                os_input.send_to_server(ClientToServerMsg::ClientExited);
+
+                if cli_args.ssh_client && !usable_attachment {
+                    handle_error(
+                        format!("The remote session ended before attaching: {reason}"),
+                        outer_grapheme_cluster_mode.is_enabled(),
+                    );
+                }
+
+                if let ExitReason::Error(_) = reason {
+                    handle_error(reason.to_string(), outer_grapheme_cluster_mode.is_enabled());
+                }
+                if reconnect_enabled
+                    && matches!(
+                        reason,
+                        ExitReason::Normal | ExitReason::Disconnect | ExitReason::ForceDetached
+                    )
+                {
+                    automatic_destination = history.recover(
+                        &ipc_pipe,
+                        usable_attachment,
+                        previous_session::resolve_available,
+                    );
+                }
+                exit_msg = reason.to_string();
+                break;
+            },
+            ClientInstruction::TransportDisconnected => {
+                let message = "Lost connection to the Tessera server";
+                if reconnect_enabled {
+                    automatic_destination = history.recover(
+                        &ipc_pipe,
+                        usable_attachment,
+                        previous_session::resolve_available,
+                    );
+                }
+                if automatic_destination.is_none() {
+                    handle_error(message.to_owned(), outer_grapheme_cluster_mode.is_enabled());
+                }
+                exit_msg = message.to_owned();
+                break;
+            },
+            ClientInstruction::Error(backtrace) => {
+                handle_error(backtrace, outer_grapheme_cluster_mode.is_enabled());
+            },
+            ClientInstruction::Render(output) => {
+                if !usable_attachment {
+                    attachment_deadline.take();
+                    usable_attachment = true;
+                    history
+                        .intent
+                        .user_input
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                    history.attached(
+                        previous_session::Destination {
+                            name: own_session_name.clone(),
+                            endpoint: ipc_pipe.clone(),
+                            managed_worktree_id: cli_args.managed_worktree_id.clone(),
+                        },
+                        automatic.is_some(),
+                        previous_session::recordable_destination,
+                    );
+                }
+                let mut stdout = os_input.get_stdout_writer();
+                if let Err(e) = write_render_output(&mut *stdout, &output, synchronised_output) {
+                    let message = format!("Failed to write to the terminal: {}", e);
+                    log::error!("{}", message);
+                    os_input.send_to_server(ClientToServerMsg::ClientExited);
+                    handle_error(message, outer_grapheme_cluster_mode.is_enabled());
+                }
+            },
+            ClientInstruction::OuterGraphemeClusterMode(value) => {
+                let mut stdout = os_input.get_stdout_writer();
+                outer_grapheme_cluster_mode.handle_reply(value, &mut *stdout);
+            },
+            ClientInstruction::UnblockInputThread => {
+                command_is_executing.unblock_input_thread();
+            },
+            ClientInstruction::Log(lines_to_log) => {
+                for line in lines_to_log {
+                    log::info!("{line}");
+                }
+            },
+            ClientInstruction::LogError(lines_to_log) => {
+                for line in lines_to_log {
+                    log::error!("{line}");
+                }
+            },
+            ClientInstruction::SwitchSession(connect_to_session) => {
+                reconnect_to_session = Some(connect_to_session);
+                os_input.send_to_server(ClientToServerMsg::ClientExited);
+                break;
+            },
+            ClientInstruction::SetSynchronizedOutput(enabled) => {
+                synchronised_output = enabled;
+            },
+            ClientInstruction::QueryTerminalSize => {
+                os_input.send_to_server(ClientToServerMsg::TerminalResize {
+                    new_size: os_input.get_terminal_size(),
+                });
+            },
+            ClientInstruction::ForwardQueryToHost {
+                token,
+                query_bytes,
+                resolve_async: true,
+            } => {
+                {
+                    let mut stdin_ansi_parser = stdin_ansi_parser.lock().unwrap();
+                    if let Some((stale_token, stale_reply_bytes)) =
+                        stdin_ansi_parser.take_active_clipboard_forward()
+                    {
+                        log::warn!(
+                            "clipboard forward slot for token {} was still open when token {} was \
+                             dispatched ({} accumulated bytes); closing it out",
+                            stale_token,
+                            token,
+                            stale_reply_bytes.len(),
+                        );
+                        let _ = send_input_instructions.send(
+                            InputInstruction::ForwardedReplyFromHostComplete {
+                                token: stale_token,
+                                reply_bytes: stale_reply_bytes,
+                            },
+                        );
+                    }
+                    stdin_ansi_parser.open_clipboard_forward(token);
+                }
+                let runtime = stdin_ansi_parser::forward_timeout_runtime();
+                let parser_for_timer = stdin_ansi_parser.clone();
+                let sender_for_timer = send_input_instructions.clone();
+                stdin_ansi_parser::schedule_clipboard_forward_timeout(
+                    runtime.handle(),
+                    parser_for_timer,
+                    token,
+                    std::time::Duration::from_millis(
+                        stdin_ansi_parser::CLIENT_CLIPBOARD_FORWARD_TIMEOUT_MS,
+                    ),
+                    move |token, reply_bytes| {
+                        let _ = sender_for_timer.send(
+                            InputInstruction::ForwardedReplyFromHostComplete { token, reply_bytes },
+                        );
+                    },
+                );
+                let mut out = os_input.get_stdout_writer();
+                let _ = out.write_all(&query_bytes);
+                let _ = out.flush();
+            },
+            ClientInstruction::ForwardQueryToHost {
+                token, query_bytes, ..
+            } => {
+                // 1. Open a forwarding window on the parser so any reply
+                //    events that arrive before the barrier are captured.
+                //    A slot may still be open here: the server's backstop
+                //    timeout can give up on the previous token and dispatch
+                //    this one before this client's per-slot timer got to
+                //    run. Hand that slot over instead of clobbering it.
+                let stale_forward = {
+                    let mut stdin_ansi_parser = stdin_ansi_parser.lock().unwrap();
+                    let stale_forward = stdin_ansi_parser.take_active_forward();
+                    stdin_ansi_parser.open_forward(token);
+                    let mut blob = query_bytes;
+                    blob.extend_from_slice(stdin_ansi_parser::PRIMARY_DA_QUERY);
+                    let mut out = os_input.get_stdout_writer();
+                    let _ = out.write_all(&blob);
+                    let _ = out.flush();
+                    stale_forward
+                };
+                if let Some((stale_token, stale_reply_bytes)) = stale_forward {
+                    log::warn!(
+                        "forward slot for token {} was still open when token {} was dispatched \
+                         ({} accumulated bytes); closing it out",
+                        stale_token,
+                        token,
+                        stale_reply_bytes.len(),
+                    );
+                    let _ = send_input_instructions.send(
+                        InputInstruction::ForwardedReplyFromHostComplete {
+                            token: stale_token,
+                            reply_bytes: stale_reply_bytes,
+                        },
+                    );
+                }
+                // 2. Spawn a per-forward timer on the dedicated async
+                //    runtime. When the deadline fires, the task closes
+                //    the slot (if it's still open for this token) and
+                //    relays `ForwardedReplyFromHostComplete` so the
+                //    server releases `forward_in_flight` and dispatches
+                //    the next queued forward.
+                let runtime = stdin_ansi_parser::forward_timeout_runtime();
+                let parser_for_timer = stdin_ansi_parser.clone();
+                let sender_for_timer = send_input_instructions.clone();
+                stdin_ansi_parser::schedule_forward_timeout(
+                    runtime.handle(),
+                    parser_for_timer,
+                    token,
+                    std::time::Duration::from_millis(500),
+                    move |token, reply_bytes| {
+                        let _ = sender_for_timer.send(
+                            InputInstruction::ForwardedReplyFromHostComplete { token, reply_bytes },
+                        );
+                    },
+                );
+            },
+            ClientInstruction::EmitNestedSessionFrame(payload_bytes)
+                if nested_reannounce.host_contacted() =>
+            {
+                let frame = nested_session::encode_frame_from_payload(&payload_bytes);
+                let mut out = os_input.get_stdout_writer();
+                let _ = out.write_all(&frame);
+                let _ = out.flush();
+            },
+            ClientInstruction::HostProgramStatus(status) => {
+                if let Some(sequence) = host_status_writer.update(status) {
+                    let mut out = os_input.get_stdout_writer();
+                    let _ = out.write_all(sequence.as_bytes());
+                    let _ = out.flush();
+                }
+            },
+            ClientInstruction::HostProgramStatusSupported => {
+                if let Some(sequence) = host_status_writer.set_supported() {
+                    let mut out = os_input.get_stdout_writer();
+                    let _ = out.write_all(sequence.as_bytes());
+                    let _ = out.flush();
+                }
+            },
+            _ => {},
+        }
+    }
+
+    if let Some(sequence) = host_status_writer.teardown() {
+        let mut out = os_input.get_stdout_writer();
+        let _ = out.write_all(sequence.as_bytes());
+        let _ = out.flush();
+    }
+
+    nested_reannounce.stop();
+
+    router_thread.join().unwrap();
+    drop(signal_listener);
+    attachment_deadline.take();
+
+    if reconnect_to_session.is_none() && automatic_destination.is_none() {
+        os_input.forget_host_state();
+    }
+    if says_goodbye_to_host(
+        nested_reannounce.host_contacted(),
+        reconnect_to_session.is_some() || automatic_destination.is_some(),
+    ) {
+        let mut stdout = os_input.get_stdout_writer();
+        let _ = stdout.write_all(&nested_session::encode_frame(
+            &nested_session::NestedSessionMessage::Bye,
+        ));
+        let _ = stdout.flush();
+    }
+
+    if reconnect_to_session.is_none() && automatic_destination.is_none() {
+        let goodbye_message = terminal_teardown_message(
+            &exit_msg,
+            full_screen_ws.rows,
+            false,
+            outer_grapheme_cluster_mode.is_enabled(),
+        );
+        let exit_drain_timeout = if nested_reannounce.host_contacted() {
+            NESTED_EXIT_DRAIN_TIMEOUT
+        } else {
+            EXIT_DRAIN_TIMEOUT
+        };
+        quiet_host_input(
+            &*os_input,
+            &stdin_ansi_parser,
+            !explicitly_disable_kitty_keyboard_protocol,
+            exit_drain_timeout,
+        );
+        info!("{}", exit_msg);
+        let _ = os_input.unset_raw_mode();
+        os_input.restore_console_mode();
+        let mut stdout = os_input.get_stdout_writer();
+        terminal_title::disarm();
+        let _ = stdout.write_all(goodbye_message.as_bytes());
+        let _ = stdout.flush();
+    } else {
+        let clear_screen = "\u{1b}[2J";
+        let mut stdout = os_input.get_stdout_writer();
+        if outer_grapheme_cluster_mode.is_enabled() {
+            let _ = stdout.write_all(DISABLE_GRAPHEME_CLUSTER_MODE.as_bytes());
+        }
+        let _ = stdout.write_all(clear_screen.as_bytes());
+        let _ = stdout.flush();
+    }
+
+    let _ = send_input_instructions.send(InputInstruction::Exit);
+
+    match automatic_destination {
+        Some(destination) => ClientRunExit::Recover(destination),
+        None => ClientRunExit::Finished(reconnect_to_session),
+    }
+}
+
+fn options_for_detached_startup(
+    cli_args: &CliArgs,
+    effective_options: &Options,
+) -> Option<Options> {
+    let mut options = tessera_utils::setup::command_line_options(cli_args)?;
+    if options.default_mode.is_some() || options.keybinds_preset.is_some() {
+        options.default_mode = effective_options.default_mode;
+    }
+    Some(options)
+}
+
+pub fn start_server_detached(
+    mut os_input: Box<dyn ClientOsApi>,
+    cli_args: CliArgs,
+    config: Config,
+    config_options: Options,
+    info: ClientInfo,
+) {
+    envs::set_tessera("0".to_string());
+    config.env.set_vars();
+
+    let (first_msg, ipc_pipe) = match info {
+        ClientInfo::Resurrect(name, path_to_layout, force_run_commands, cwd) => {
+            envs::set_session_name(name.clone());
+
+            let cli_assets = CliAssets {
+                config_file_path: Config::config_file_path(&cli_args),
+                config_dir: cli_args.config_dir.clone(),
+                should_ignore_config: cli_args.is_setup_clean(),
+                configuration_options: Some(config_options.clone()),
+                layout: Some(LayoutInfo::File(
+                    path_to_layout.display().to_string(),
+                    LayoutMetadata::default(),
+                )),
+                terminal_window_size: Size { cols: 50, rows: 50 }, // static number until a
+                // client connects
+                data_dir: cli_args.data_dir.clone(),
+                is_debug: cli_args.debug,
+                max_panes: cli_args.max_panes,
+                force_run_layout_commands: force_run_commands,
+                cwd,
+                host_terminal_env: host_terminal_env(),
+                initial_panes: None,
+                switch_context: None,
+            };
+
+            let ipc_pipe = if let Some(id) = cli_args.ssh_session_id.as_deref() {
+                prepare_sock_dir(None);
+                let path = tessera_utils::consts::session_id_socket_path(id);
+                check_ipc_pipe_length(&path);
+                path
+            } else if let Some(id) = cli_args.managed_worktree_id.as_deref() {
+                managed_worktree_endpoint(id)
+                    .unwrap_or_else(|error| exit_after_startup_error(None, error))
+            } else {
+                create_ipc_pipe(&name, None)
+            };
+            os_input.update_session_name(name);
+
+            (
+                ClientToServerMsg::FirstClientConnected { cli_assets },
+                ipc_pipe,
+            )
+        },
+        ClientInfo::New(name, layout_info, layout_cwd, initial_panes) => {
+            envs::set_session_name(name.clone());
+
+            let cli_assets = CliAssets {
+                config_file_path: Config::config_file_path(&cli_args),
+                config_dir: cli_args.config_dir.clone(),
+                should_ignore_config: cli_args.is_setup_clean(),
+                // The server reads the config file itself.
+                configuration_options: options_for_detached_startup(&cli_args, &config_options),
+                layout: layout_info.or_else(|| {
+                    cli_args
+                        .layout
+                        .as_ref()
+                        .and_then(|l| {
+                            LayoutInfo::from_cli(
+                                &config_options.layout_dir,
+                                &Some(l.clone()),
+                                std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                            )
+                        })
+                        .or_else(|| {
+                            LayoutInfo::from_config(
+                                &config_options.layout_dir,
+                                &config_options.default_layout,
+                            )
+                        })
+                }),
+                terminal_window_size: Size { cols: 50, rows: 50 }, // static number until a
+                // client connects
+                data_dir: cli_args.data_dir.clone(),
+                is_debug: cli_args.debug,
+                max_panes: cli_args.max_panes,
+                force_run_layout_commands: false,
+                cwd: layout_cwd,
+                host_terminal_env: host_terminal_env(),
+                initial_panes,
+                switch_context: None,
+            };
+
+            let ipc_pipe = if let Some(id) = cli_args.ssh_session_id.as_deref() {
+                prepare_sock_dir(None);
+                let path = tessera_utils::consts::session_id_socket_path(id);
+                check_ipc_pipe_length(&path);
+                path
+            } else if let Some(id) = cli_args.managed_worktree_id.as_deref() {
+                managed_worktree_endpoint(id)
+                    .unwrap_or_else(|error| exit_after_startup_error(None, error))
+            } else {
+                create_ipc_pipe(&name, None)
+            };
+            os_input.update_session_name(name);
+
+            (
+                ClientToServerMsg::FirstClientConnected { cli_assets },
+                ipc_pipe,
+            )
+        },
+        _ => {
+            eprintln!("Session already exists");
+            std::process::exit(1);
+        },
+    };
+
+    let managed = cli_args.managed_worktree_id.is_some()
+        || endpoint_has_managed_identity(&ipc_pipe).unwrap_or_else(|error| {
+            exit_after_managed_startup_error(&*os_input, &config_options, false, error)
+        });
+    if let Err(error) = os_input.spawn_server(&ipc_pipe, cli_args.debug) {
+        exit_after_startup_error(None, spawn_server_error_message(error));
+    }
+    let connection = if managed {
+        os_input.connect_to_managed_server(&ipc_pipe)
+    } else {
+        os_input.connect_to_server(&ipc_pipe)
+    };
+    if let Err(error) = connection {
+        if managed {
+            exit_after_managed_startup_error(
+                &*os_input,
+                &config_options,
+                false,
+                connect_error_message(error),
+            );
+        }
+        exit_after_startup_error(None, connect_error_message(error));
+    }
+    os_input.send_to_server(first_msg);
+}
+
+fn write_render_output(
+    stdout: &mut dyn Write,
+    output: &str,
+    synchronised_output: Option<SyncOutput>,
+) -> std::io::Result<()> {
+    if let Some(sync) = synchronised_output {
+        stdout.write_all(sync.start_seq())?;
+    }
+    stdout.write_all(output.as_bytes())?;
+    if let Some(sync) = synchronised_output {
+        stdout.write_all(sync.end_seq())?;
+    }
+    stdout.flush()
+}
+
+fn input_reporting_off_sequence(include_kitty_exit: bool) -> String {
+    let kitty_exit = if include_kitty_exit {
+        EXIT_KITTY_KEYBOARD_MODE
+    } else {
+        ""
+    };
+    format!(
+        "{}{}{}{}",
+        kitty_exit, DISABLE_BRACKETED_PASTE, DISABLE_HOST_THEME_NOTIFY, DISABLE_FOCUS_REPORTING
+    )
+}
+
+fn quiet_host_input(
+    os_input: &dyn ClientOsApi,
+    stdin_ansi_parser: &Arc<Mutex<StdinAnsiParser>>,
+    include_kitty_exit: bool,
+    timeout: std::time::Duration,
+) {
+    os_input.disable_mouse().non_fatal();
+    let sentinel_reply = {
+        let mut stdin_ansi_parser = stdin_ansi_parser.lock().unwrap();
+        let expect_sentinel_reply = stdin_ansi_parser.host_answers_queries();
+        let sentinel_reply = stdin_ansi_parser.begin_exit_drain(expect_sentinel_reply);
+        let mut stdout = os_input.get_stdout_writer();
+        let _ = stdout.write_all(input_reporting_off_sequence(include_kitty_exit).as_bytes());
+        if sentinel_reply.is_some() {
+            let _ = stdout.write_all(stdin_ansi_parser::PRIMARY_DA_QUERY);
+        }
+        let _ = stdout.flush();
+        sentinel_reply
+    };
+    if let Some(sentinel_reply) = sentinel_reply {
+        if sentinel_reply.recv_timeout(timeout).is_err() {
+            log::warn!("host terminal did not answer the exit query in time");
+        }
+    }
+    os_input.discard_pending_input();
+}
+
+fn terminal_teardown_message(
+    message: &str,
+    rows: usize,
+    include_kitty_exit: bool,
+    include_grapheme_cluster_exit: bool,
+) -> String {
+    let goto_start_of_last_line = format!("\u{1b}[{};{}H", rows, 1);
+    let kitty_exit = if include_kitty_exit {
+        EXIT_KITTY_KEYBOARD_MODE
+    } else {
+        ""
+    };
+    let grapheme_cluster_exit = if include_grapheme_cluster_exit {
+        DISABLE_GRAPHEME_CLUSTER_MODE
+    } else {
+        ""
+    };
+    format!(
+        "{}{}{}{}{}{}{}{}{}{}{}\n",
+        kitty_exit,
+        DISABLE_BRACKETED_PASTE,
+        DISABLE_HOST_THEME_NOTIFY,
+        DISABLE_FOCUS_REPORTING,
+        grapheme_cluster_exit,
+        EXIT_ALTERNATE_SCREEN,
+        RESET_STYLE,
+        SHOW_CURSOR,
+        terminal_title::RESTORE,
+        goto_start_of_last_line,
+        message
+    )
+}
+
+#[cfg(test)]
+mod unit;
+
+pub struct SessionFocus {
+    pub tab_position_to_focus: Option<usize>,
+    pub pane_id_to_focus: Option<(u32, bool)>,
+    pub switch_context: Option<tessera_utils::session_history::SwitchContext>,
+}
+
+pub struct ClientStartup {
+    pub focus: SessionFocus,
+    pub is_a_reconnect: bool,
+    pub start_detached_and_exit: bool,
+}

@@ -1,0 +1,93 @@
+#![cfg(unix)]
+
+use insta::assert_snapshot;
+use tessera_integration_tests::{
+    claim_first_terminal_and_wait_for_prompt, col, keys, normalized,
+    split_right_and_wait_for_prompt, start_tessera, FakePtyHandle, TestSession,
+};
+
+fn resize_focused_pane_left(zellij: &TestSession) {
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'r']);
+    zellij.send_stdin(&keys::key('h'));
+    zellij.send_stdin(&keys::ENTER);
+}
+
+fn column_count(terminal: &FakePtyHandle, what: &str) -> u16 {
+    terminal.wait_for_size(what, |_, _| true).0
+}
+
+#[test]
+fn starts_with_one_terminal() {
+    let mut zellij = start_tessera();
+    claim_first_terminal_and_wait_for_prompt(&zellij);
+    let grid_snapshot = zellij.wait_until("steady loaded state", |grid_snapshot| {
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.cursor_is_at(col(2).row(1))
+    });
+    assert_snapshot!(normalized(&grid_snapshot));
+    zellij.quit();
+}
+
+#[test]
+fn split_terminals_vertically() {
+    let mut zellij = start_tessera();
+    claim_first_terminal_and_wait_for_prompt(&zellij);
+    split_right_and_wait_for_prompt(&zellij);
+    let grid_snapshot = zellij.wait_until("split rendered in normal mode", |grid_snapshot| {
+        grid_snapshot
+            .text
+            .lines()
+            .next()
+            .is_some_and(|top| top.contains(" NORMAL "))
+            && grid_snapshot.cursor_is_at(col(62).row(2))
+    });
+    assert_snapshot!(normalized(&grid_snapshot));
+    zellij.quit();
+}
+
+#[test]
+fn resize_pane() {
+    let mut zellij = start_tessera();
+    let first_terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
+    let right_terminal = split_right_and_wait_for_prompt(&zellij);
+    let initial_cols = column_count(&right_terminal, "right terminal initial width");
+
+    resize_focused_pane_left(&zellij);
+
+    let resized_cols = right_terminal
+        .wait_for_size("right terminal grew", |cols, _| cols > initial_cols)
+        .0;
+    first_terminal.wait_for_size("left terminal shrank", |cols, _| cols < initial_cols);
+
+    let cursor_shift_left = (resized_cols.saturating_sub(initial_cols)) as usize;
+    let grid_snapshot = zellij.wait_until("resized layout in normal mode", |grid_snapshot| {
+        grid_snapshot
+            .text
+            .lines()
+            .next()
+            .is_some_and(|top| top.contains(" NORMAL "))
+            && grid_snapshot.cursor_is_at(col(62 - cursor_shift_left).row(2))
+    });
+    assert_snapshot!(normalized(&grid_snapshot));
+    zellij.quit();
+}
+
+#[test]
+fn command_pane_closes_on_exit() {
+    let mut zellij = start_tessera();
+    claim_first_terminal_and_wait_for_prompt(&zellij);
+    let right_terminal = split_right_and_wait_for_prompt(&zellij);
+
+    right_terminal.output(b"about to exit");
+    zellij.wait_until("right terminal output rendered", |grid_snapshot| {
+        grid_snapshot.contains("about to exit")
+    });
+
+    right_terminal.exit(Some(0));
+    zellij.wait_until(
+        "right terminal closed, focus back on first",
+        |grid_snapshot| {
+            !grid_snapshot.contains("about to exit") && grid_snapshot.cursor_is_at(col(2).row(1))
+        },
+    );
+    zellij.quit();
+}

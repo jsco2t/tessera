@@ -1,0 +1,6 @@
+---
+source: tessera-integration-tests/tests/nested_sessions.rs
+expression: normalized(&host_after_new_tab)
+---
+ Tessera  NORMAL (test)  test-1  Tab #2  + 
+$ █

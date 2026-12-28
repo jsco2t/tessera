@@ -1,6 +1,6 @@
 pub mod components;
 use std::time::Duration;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 use crate::session_list::{SelectedIndex, SessionList};
 use components::{

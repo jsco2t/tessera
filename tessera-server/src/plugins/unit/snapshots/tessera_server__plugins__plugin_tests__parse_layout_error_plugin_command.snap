@@ -1,0 +1,7 @@
+---
+source: tessera-server/src/plugins/./unit/plugin_tests.rs
+expression: "format!(\"{:#?}\", plugin_bytes_event)"
+---
+Some(
+    "Parse error: KdlError { kdl_error: KdlError { error_message: \"If this was supposed to be a string, wrap it in quotes.\\nIf this was supposed to be a new node, terminate the previous node with `;` or a newline.\", src: None, offset: Some(14), len: Some(2), help_message: None }, file_name: \"parse_layout_api\", source_code: \"layout { this is not valid kdl }\" }\n\r",
+)

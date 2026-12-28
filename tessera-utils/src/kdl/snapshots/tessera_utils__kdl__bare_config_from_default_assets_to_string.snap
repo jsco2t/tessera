@@ -1,0 +1,33 @@
+---
+source: tessera-utils/src/kdl/mod.rs
+expression: fake_config_stringified
+---
+plugins {
+    about location="tessera:about"
+    configuration location="tessera:configuration"
+    context-menu location="tessera:context-menu"
+    devtools location="tessera:devtools"
+    filepicker location="tessera:strider" {
+        cwd "/"
+    }
+    plugin-manager location="tessera:plugin-manager"
+    prompt location="tessera:prompt"
+    session-manager location="tessera:session-manager"
+    sidebar location="tessera:bars" {
+        auto_collapse_below "80"
+        role "sidebar"
+    }
+    strider location="tessera:strider"
+    tab-bar location="tessera:bars" {
+        role "tab-bar"
+    }
+    welcome-screen location="tessera:session-manager" {
+        welcome_screen true
+    }
+}
+load_plugins {
+    tessera:bars {
+        role "link"
+    }
+}
+scroll_mode_sync false

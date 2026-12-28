@@ -4,7 +4,7 @@ use super::{KeyResponse, OptimisticUpdate, Screen};
 use crate::ui::{Controls, LayoutDetail, LayoutsTable};
 use crate::DisplayLayout;
 use search::SearchState;
-use zellij_tile::prelude::*;
+use tessera_tile::prelude::*;
 
 #[derive(Clone)]
 pub struct LayoutListScreen {
