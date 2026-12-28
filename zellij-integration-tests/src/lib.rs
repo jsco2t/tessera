@@ -21,11 +21,11 @@ pub use fake_pty::FakePtyHandle;
 pub use harness::{
     claim_first_terminal_and_wait_for_prompt, split_down_and_wait_for_prompt,
     split_right_and_wait_for_prompt, start_zellij, PROMPT, TERMINAL_SIZE,
+    TOP_BAR_WITHOUT_CONTEXTUAL_HELP,
 };
 pub use nested::{
     composite_contains_settled_guest_grid, guest_ascended_bar_settled, host_descended_bar_settled,
-    host_descended_bar_with_ascend_keys_settled, wait_for_settled_composite,
-    NestedDepthThreeHarness, NestedHarness,
+    wait_for_settled_composite, NestedDepthThreeHarness, NestedHarness,
 };
 pub use runner::{
     assert_same_rendered_grid, normalized, BackgroundTestSession, CliCaller, CliOutputHandle,

@@ -1,35 +1,47 @@
 #![cfg(unix)]
 
-use insta::assert_snapshot;
 use zellij_integration_tests::{
-    claim_first_terminal_and_wait_for_prompt, col, keys, normalized, start_zellij, PROMPT,
+    claim_first_terminal_and_wait_for_prompt, keys, split_right_and_wait_for_prompt, start_zellij,
+    TestRunner, TestSession, PROMPT, TERMINAL_SIZE,
 };
 
+fn wait_for_mode(session: &TestSession, mode: &str) {
+    session.wait_until(mode, |grid| {
+        grid.text
+            .lines()
+            .next()
+            .is_some_and(|top| top.contains(mode))
+    });
+}
+
+fn start_with_custom_keys(bindings: &str) -> TestSession {
+    TestRunner::new(TERMINAL_SIZE)
+        .with_config(&format!(
+            "default_layout \"tab-bar\"\nkeybinds {{\n{bindings}\n}}"
+        ))
+        .start()
+}
+
 #[test]
-fn switch_to_pane_mode() {
-    let mut zellij = start_zellij();
+fn explicit_custom_binding_can_still_enter_pane_mode() {
+    let mut zellij =
+        start_with_custom_keys(r#"normal { bind "Ctrl p" { SwitchToMode "Pane"; }; }"#);
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
     zellij.send_stdin(&keys::ctrl('p'));
 
-    let grid_snapshot = zellij.wait_until("pane mode active", |grid_snapshot| {
-        grid_snapshot.contains("PANE") && !grid_snapshot.contains("LOCK")
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
+    wait_for_mode(&zellij, "PANE");
     zellij.quit();
 }
 
 #[test]
-fn switch_to_tab_mode() {
-    let mut zellij = start_zellij();
+fn explicit_custom_binding_can_still_enter_tab_mode() {
+    let mut zellij = start_with_custom_keys(r#"normal { bind "Ctrl t" { SwitchToMode "Tab"; }; }"#);
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
     zellij.send_stdin(&keys::ctrl('t'));
 
-    let grid_snapshot = zellij.wait_until("tab mode active", |grid_snapshot| {
-        grid_snapshot.contains("TAB") && !grid_snapshot.contains("LOCK")
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
+    wait_for_mode(&zellij, "TAB");
     zellij.quit();
 }
 
@@ -38,12 +50,9 @@ fn switch_to_resize_mode() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'r']);
 
-    let grid_snapshot = zellij.wait_until("resize mode active", |grid_snapshot| {
-        grid_snapshot.contains("RESIZE") && !grid_snapshot.contains("LOCK")
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
+    wait_for_mode(&zellij, "RESIZE");
     zellij.quit();
 }
 
@@ -52,12 +61,9 @@ fn switch_to_move_mode() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('h'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'm']);
 
-    let grid_snapshot = zellij.wait_until("move mode active", |grid_snapshot| {
-        grid_snapshot.contains("MOVE") && !grid_snapshot.contains("LOCK")
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
+    wait_for_mode(&zellij, "MOVE");
     zellij.quit();
 }
 
@@ -66,26 +72,21 @@ fn switch_to_scroll_mode() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'[']);
 
-    let grid_snapshot = zellij.wait_until("scroll mode active", |grid_snapshot| {
-        grid_snapshot.contains("Edit") && !grid_snapshot.contains("LOCK")
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
+    wait_for_mode(&zellij, "SCROLL");
     zellij.quit();
 }
 
 #[test]
-fn switch_to_session_mode() {
-    let mut zellij = start_zellij();
+fn explicit_custom_binding_can_still_enter_session_mode() {
+    let mut zellij =
+        start_with_custom_keys(r#"normal { bind "Ctrl o" { SwitchToMode "Session"; }; }"#);
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
     zellij.send_stdin(&keys::ctrl('o'));
 
-    let grid_snapshot = zellij.wait_until("session mode active", |grid_snapshot| {
-        grid_snapshot.contains("Detach") && !grid_snapshot.contains("LOCK")
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
+    wait_for_mode(&zellij, "SESSION");
     zellij.quit();
 }
 
@@ -94,13 +95,9 @@ fn enter_search_mode() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('s'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'/']);
 
-    let grid_snapshot = zellij.wait_until("search input mode active", |grid_snapshot| {
-        grid_snapshot.contains("ENTERING SEARCH TERM") && !grid_snapshot.contains("LOCK")
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
+    wait_for_mode(&zellij, "ENTER SEARCH");
     zellij.quit();
 }
 
@@ -109,50 +106,50 @@ fn switch_to_search_mode() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('s'));
-    zellij.send_stdin(&keys::key('s'));
-    zellij.wait_until("search input mode active", |grid_snapshot| {
-        grid_snapshot.contains("ENTERING SEARCH TERM")
-    });
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'/']);
+    wait_for_mode(&zellij, "ENTER SEARCH");
+    zellij.send_stdin(b"needle");
     zellij.send_stdin(&keys::ENTER);
 
-    let grid_snapshot = zellij.wait_until("search navigation mode active", |grid_snapshot| {
-        grid_snapshot.contains("SEARCHING")
-            && grid_snapshot.contains("Case")
-            && !grid_snapshot.contains("LOCK")
+    zellij.wait_until("search navigation mode active", |grid| {
+        grid.text
+            .lines()
+            .next()
+            .is_some_and(|top| top.contains("SEARCH") && !top.contains("ENTER SEARCH"))
     });
-    assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
 
 #[test]
 fn return_to_normal_mode() {
     let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
+    let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("pane mode active", |grid_snapshot| {
-        grid_snapshot.contains("PANE") && !grid_snapshot.contains("LOCK")
-    });
+    zellij.send_stdin(&[keys::TMUX_PREFIX]);
+    wait_for_mode(&zellij, "TMUX");
 
     zellij.send_stdin(&keys::ENTER);
 
-    let grid_snapshot = zellij.wait_until("returned to normal mode", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(1))
+    wait_for_mode(&zellij, "NORMAL");
+    zellij.send_stdin(b"q");
+    terminal.wait_for_stdin("q is ordinary application input again", |bytes| {
+        bytes.ends_with(b"q")
     });
-    assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
 
 #[test]
 fn lock_mode() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_custom_keys(
+        r#"
+        normal { bind "Ctrl g" { SwitchToMode "Locked"; }; }
+        locked { bind "Ctrl g" { SwitchToMode "Normal"; }; }
+        "#,
+    );
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
 
     zellij.send_stdin(&keys::ctrl('g'));
-    zellij.wait_until("interface locked", |grid_snapshot| {
-        grid_snapshot.contains("LOCK") && !grid_snapshot.contains("PANE")
-    });
+    wait_for_mode(&zellij, "LOCKED");
 
     zellij.send_stdin(&keys::ctrl('t'));
     zellij.send_stdin(&keys::key('n'));
@@ -161,18 +158,12 @@ fn lock_mode() {
     terminal.wait_for_stdin("forwarded keys reached the pane", |stdin_bytes| {
         stdin_bytes.windows(3).any(|window| window == b"abc")
     });
-    let grid_snapshot =
-        zellij.wait_until("forwarded keys rendered in locked pane", |grid_snapshot| {
-            grid_snapshot.contains("abc")
-                && !grid_snapshot.contains("PANE")
-                && !grid_snapshot.contains("Tab #2")
-        });
-    assert_snapshot!(normalized(&grid_snapshot));
+    zellij.wait_until("forwarded keys rendered in locked pane", |grid_snapshot| {
+        grid_snapshot.contains("abc") && !grid_snapshot.contains("Tab #2")
+    });
 
     zellij.send_stdin(&keys::ctrl('g'));
-    zellij.wait_until("interface unlocked", |grid_snapshot| {
-        grid_snapshot.contains("PANE")
-    });
+    wait_for_mode(&zellij, "NORMAL");
     zellij.quit();
 }
 
@@ -181,15 +172,17 @@ fn tmux_mode() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('b'));
-    zellij.send_stdin(&keys::key('%'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'%']);
     let right_terminal = zellij.expect_pty_spawn();
     right_terminal.output(PROMPT);
 
-    let grid_snapshot = zellij.wait_until("right terminal opened via tmux mode", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(2))
+    zellij.wait_until("right terminal opened via tmux mode", |grid_snapshot| {
+        grid_snapshot
+            .cursor
+            .is_some_and(|cursor| cursor.x > TERMINAL_SIZE.cols / 2)
     });
-    assert_snapshot!(normalized(&grid_snapshot));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'q']);
+    zellij.wait_for_main_client_to_exit();
     zellij.quit();
 }
 
@@ -199,20 +192,16 @@ fn bracketed_paste() {
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
 
     zellij.send_stdin(&keys::BRACKETED_PASTE_START);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     zellij.send_stdin(b"abc");
     zellij.send_stdin(&keys::BRACKETED_PASTE_END);
 
     terminal.wait_for_stdin("pasted text reached the pane", |stdin_bytes| {
         stdin_bytes.windows(3).any(|window| window == b"abc")
     });
-    let grid_snapshot = zellij.wait_until("pasted text rendered, no new tab", |grid_snapshot| {
-        grid_snapshot.contains("abc")
-            && grid_snapshot.status_bar_appears()
-            && !grid_snapshot.contains("Tab #2")
+    zellij.wait_until("pasted text rendered, no new tab", |grid_snapshot| {
+        grid_snapshot.contains("abc") && !grid_snapshot.contains("Tab #2")
     });
-    assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
 
@@ -272,29 +261,25 @@ fn scrolling_inside_a_pane() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
-    let right_terminal = zellij.expect_pty_spawn();
-    right_terminal.output(PROMPT);
-    zellij.wait_until("right terminal prompt rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(2))
-    });
+    let right_terminal = split_right_and_wait_for_prompt(&zellij);
 
-    for line in 1..=22 {
+    for line in 1..=40 {
         right_terminal.output(format!("line{}\r\n", line).as_bytes());
     }
-    zellij.wait_until("right terminal filled past its viewport", |grid_snapshot| {
-        grid_snapshot.contains("line22")
+    zellij.wait_until("right terminal filled past its viewport", |grid| {
+        grid.contains("line40")
     });
-
-    zellij.send_stdin(&keys::ctrl('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'[']);
+    wait_for_mode(&zellij, "SCROLL");
+    let before = zellij.wait_until("latest output fills the viewport", |grid| {
+        grid.position_of("line20").is_some_and(|(_, y)| y == 2)
+    });
+    let (x, y) = before.position_of("line20").unwrap();
     zellij.send_stdin(&keys::key('k'));
     zellij.send_stdin(&keys::key('k'));
 
-    let grid_snapshot =
-        zellij.wait_until("scrolled up one line inside the pane", |grid_snapshot| {
-            grid_snapshot.contains("SCROLL: 2/2") && grid_snapshot.contains("PgDn|PgUp")
-        });
-    assert_snapshot!(normalized(&grid_snapshot));
+    zellij.wait_until("scrollback reveals two earlier lines", |grid| {
+        grid.position_of("line18") == Some((x, y)) && grid.position_of("line20") == Some((x, y + 2))
+    });
     zellij.quit();
 }

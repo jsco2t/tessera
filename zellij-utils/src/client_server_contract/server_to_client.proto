@@ -4,7 +4,7 @@ package client_server_contract;
 import "common_types.proto";
 
 message ServerToClientMsg {
-  reserved 17, 19;
+  reserved 17, 19, 20, 21, 22, 27;
   oneof message {
     RenderMsg render = 1;
     UnblockInputThreadMsg unblock_input_thread = 2;
@@ -22,14 +22,10 @@ message ServerToClientMsg {
     SubscribedPaneClosedMsg subscribed_pane_closed = 15;
     ForwardQueryToHostMsg forward_query_to_host = 16;
     EmitNestedSessionFrameMsg emit_nested_session_frame = 18;
-    RenderFrameMsg render_frame = 20;
-    HostThemeModeMsg host_theme_mode = 21;
-    TerminalSettingsMsg terminal_settings = 22;
     HostProgramStatusMsg host_program_status = 23;
     SessionAttentionMsg session_attention = 24;
     SessionPreviewMsg session_preview = 25;
     ServerPaneMirrorMsg pane_mirror = 26;
-    PasteFromClipboardMsg paste_from_clipboard = 27;
     SessionEventMsg session_event = 28;
   }
   reserved 11;
@@ -58,16 +54,13 @@ message RenderMsg {
   string content = 1;
 }
 
-message RenderFrameMsg {
-  bytes frame = 1;
-}
-
 message UnblockInputThreadMsg {
   // Empty message
 }
 
 message ExitMsg {
   ExitReason exit_reason = 1;
+  // NORMAL_DETACHED with "intentional_quit" conveys a deliberate session stop.
   optional string payload = 2;
 }
 
@@ -109,14 +102,6 @@ message ConfigFileUpdatedMsg {
   // Empty message
 }
 
-message TerminalSettingsMsg {
-  string settings_json = 1;
-}
-
-message HostThemeModeMsg {
-  HostTerminalThemeIndication mode = 1;
-}
-
 message PaneRenderUpdateMsg {
   PaneId pane_id = 1;
   repeated string viewport = 2;
@@ -137,10 +122,6 @@ message ForwardQueryToHostMsg {
   uint32 token = 1;
   bytes query_bytes = 2;
   bool resolve_async = 3;
-}
-
-message PasteFromClipboardMsg {
-  optional PaneId pane_id = 1;
 }
 
 message EmitNestedSessionFrameMsg {

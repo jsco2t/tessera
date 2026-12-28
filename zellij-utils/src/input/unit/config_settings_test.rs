@@ -4,7 +4,6 @@ use super::super::options::{
     Clipboard, HostNotificationProtocol, NestedSessionHandling, OnForceClose, Options,
     PaneFrameStyle,
 };
-use super::super::terminal::TerminalConfig;
 use super::super::theme::{FrameConfig, UiConfig};
 use crate::data::{
     BorderStyleOverride, InputMode, LineStyle, SettingKey, SettingSection, ThemeHue,
@@ -15,6 +14,7 @@ use std::path::PathBuf;
 
 fn every_option_set() -> Options {
     Options {
+        reconnect_to_previous_session: Some(true),
         window_title_hostname: Some(true),
         simplified_ui: Some(true),
         theme: Some("dracula".to_owned()),
@@ -141,89 +141,6 @@ context_menu {
 }
 ";
 
-const EVERY_WINDOW_SETTING_SET: &str = "terminal {
-    font \"Iosevka Term\"
-    font_bold \"Iosevka Term Bold\"
-    font_italic \"Iosevka Term Italic\"
-    font_bold_italic \"Iosevka Term Bold Italic\"
-    font_size 13.5
-    font_weight 500
-    system_fonts false
-    ligatures false
-    font_features \"calt\" \"ss01\"
-    cursor_style \"bar\"
-    cursor_blink false
-    cursor_unfocused_hollow false
-    startup_mode \"maximized\"
-    terminal_requests \"existing_session\"
-    initial_columns 120
-    initial_rows 40
-    opacity 0.9
-    opacity_mode \"everything\"
-    blur true
-    window_decorations false
-    titlebar_theme \"dark\"
-    padding 4
-    padding_top 2.5
-    padding_right 3
-    padding_bottom 5
-    padding_left 6
-    padding_balance true
-    padding_color \"extend\"
-    line_height 1.2
-    cell_width 1.1
-    baseline_offset 1
-    underline_offset -1
-    underline_thickness 2
-    minimum_contrast 3.5
-    smooth_scrolling false
-    scroll_animation_duration 200
-    scroll_momentum false
-    scroll_momentum_friction 4.5
-    bell \"both\"
-    open_links false
-    open_links_with_shift false
-    shift_drag_selects false
-    reuse_session_windows false
-    middle_click_paste false
-    allow_remote_clipboard_read true
-    hide_pointer_while_typing true
-    macos_option_as_alt \"both\"
-    paste_keys \"Ctrl Shift v\" \"Shift Insert\"
-    copy_keys \"Ctrl Shift c\"
-    zoom_in_keys \"Ctrl =\"
-    zoom_out_keys \"Ctrl -\"
-    zoom_reset_keys \"Ctrl 0\"
-    fullscreen_keys \"F11\" \"Alt Enter\"
-    theme {
-        foreground 200 201 202
-        background \"#101112\"
-        cursor 7
-        black 0 0 0
-        red \"#ff0000\"
-        green 0 255 0
-        yellow 255 255 0
-        blue 0 0 255
-        magenta 255 0 255
-        cyan 0 255 255
-        white 250 250 250
-        bright_black 80 80 80
-        bright_red 255 80 80
-        bright_green 80 255 80
-        bright_yellow 255 255 80
-        bright_blue 80 80 255
-        bright_magenta 255 80 255
-        bright_cyan 80 255 255
-        bright_white 255 255 255
-    }
-}
-";
-
-pub(crate) fn every_window_setting_set() -> TerminalConfig {
-    let document: KdlDocument = EVERY_WINDOW_SETTING_SET.parse().unwrap();
-    TerminalConfig::from_kdl(document.get("terminal").unwrap()).unwrap()
-}
-
 pub(crate) fn every_setting_set() -> Config {
     let with_preset = Config::from_kdl(
         EVERY_BLOCK_SET,
@@ -248,7 +165,6 @@ pub(crate) fn every_setting_set() -> Config {
                 floating_border_style: every_border_override_set(LineStyle::Double),
             },
         },
-        terminal: every_window_setting_set(),
         attention: crate::input::attention::AttentionConfig {
             frame_markers: Some(false),
             host_status: Some(false),
@@ -259,23 +175,8 @@ pub(crate) fn every_setting_set() -> Config {
             idle_activity_secs: Some(20),
             idle_silence_secs: Some(5),
             startup_card: Some(crate::input::attention::StartupCard::Never),
-            tray_icon: Some(false),
             enabled: Some(false),
-            desktop_notifications: crate::input::attention::StatusMap {
-                needs_you: Some(true),
-                failed: Some(false),
-                done: Some(true),
-                ..Default::default()
-            },
-            tray_badge: crate::input::attention::StatusMap {
-                needs_you: Some(true),
-                failed: Some(true),
-                done: Some(false),
-                working: Some(false),
-                quiet: Some(true),
-                new_output: Some(true),
-            },
-            tray_badge_colors: crate::input::attention::StatusMap {
+            badge_colors: crate::input::attention::StatusMap {
                 needs_you: Some([1, 2, 3]),
                 failed: Some([4, 5, 6]),
                 done: Some([7, 8, 9]),
@@ -283,7 +184,6 @@ pub(crate) fn every_setting_set() -> Config {
                 quiet: Some([13, 14, 15]),
                 new_output: Some([16, 17, 18]),
             },
-            notification_details: Some(false),
         },
         ..Default::default()
     }
@@ -300,7 +200,6 @@ fn kdl_names_in(config: &Config) -> BTreeSet<(SettingSection, String)> {
         "ui",
         "env",
         "context_menu",
-        "terminal",
         "attention",
     ];
     let mut names = BTreeSet::new();
@@ -308,7 +207,7 @@ fn kdl_names_in(config: &Config) -> BTreeSet<(SettingSection, String)> {
         let name = node.name().value();
         if !blocks.contains(&name) {
             names.insert((SettingSection::TopLevel, name.to_owned()));
-        } else if !["keybinds", "mousebinds", "ui", "terminal", "attention"].contains(&name) {
+        } else if !["keybinds", "mousebinds", "ui", "attention"].contains(&name) {
             names.insert((SettingSection::Blocks, name.to_owned()));
         }
     }
@@ -329,9 +228,7 @@ fn kdl_names_in(config: &Config) -> BTreeSet<(SettingSection, String)> {
         .unwrap();
     for node in attention.nodes() {
         let section = match node.name().value() {
-            "desktop_notifications" => Some(SettingSection::AttentionPopups),
-            "tray_badge" => Some(SettingSection::AttentionBadge),
-            "tray_badge_colors" => Some(SettingSection::AttentionBadgeColors),
+            "badge_colors" => Some(SettingSection::AttentionBadgeColors),
             _ => None,
         };
         match section {
@@ -343,23 +240,6 @@ fn kdl_names_in(config: &Config) -> BTreeSet<(SettingSection, String)> {
             None => {
                 names.insert((SettingSection::Attention, node.name().value().to_owned()));
             },
-        }
-    }
-    let window = document
-        .get("terminal")
-        .and_then(|window| window.children())
-        .unwrap();
-    for node in window.nodes() {
-        let name = node.name().value();
-        if name == "theme" {
-            for colour in node.children().unwrap().nodes() {
-                names.insert((
-                    SettingSection::TerminalTheme,
-                    colour.name().value().to_owned(),
-                ));
-            }
-        } else {
-            names.insert((SettingSection::Terminal, name.to_owned()));
         }
     }
     names
@@ -487,54 +367,6 @@ fn a_partial_ui_block_keeps_the_other_values() {
         differing_settings(&base, &changed),
         vec![SettingKey::FrameBorderTop]
     );
-}
-
-#[test]
-fn window_values_are_shown_as_plain_text() {
-    let config = every_setting_set();
-    assert_eq!(
-        setting_value(&config, SettingKey::TerminalFontSize).as_deref(),
-        Some("13.5")
-    );
-    assert_eq!(
-        setting_value(&config, SettingKey::TerminalOpacity).as_deref(),
-        Some("0.9")
-    );
-    assert_eq!(
-        setting_value(&config, SettingKey::TerminalPadding).as_deref(),
-        Some("4")
-    );
-    assert_eq!(
-        setting_value(&config, SettingKey::TerminalPasteKeys).as_deref(),
-        Some("Ctrl Shift v, Shift insert")
-    );
-    assert_eq!(
-        setting_value(&config, SettingKey::TerminalColorForeground).as_deref(),
-        Some("#c8c9ca")
-    );
-    assert_eq!(
-        setting_value(&config, SettingKey::TerminalColorRed).as_deref(),
-        Some("#ff0000")
-    );
-    assert_eq!(
-        setting_value(&config, SettingKey::TerminalColorCursor).as_deref(),
-        Some("7")
-    );
-}
-
-#[test]
-fn a_window_setting_applied_live_changes_only_that_setting() {
-    let base = every_setting_set();
-    for (key, value) in [
-        (SettingKey::TerminalOpacity, "0.5"),
-        (SettingKey::TerminalFontFeatures, "liga, zero"),
-        (SettingKey::TerminalColorBlue, "#123456"),
-        (SettingKey::TerminalCursorStyle, "underline"),
-    ] {
-        let changed = Config::from_kdl(&key.kdl_snippet(value), Some(base.clone())).unwrap();
-        assert_eq!(differing_settings(&base, &changed), vec![key]);
-        assert_eq!(setting_value(&changed, key).as_deref(), Some(value));
-    }
 }
 
 #[test]

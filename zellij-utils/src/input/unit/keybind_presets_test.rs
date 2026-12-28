@@ -8,14 +8,19 @@ use kdl::KdlDocument;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const EXPECTED_DEFAULT_KEYBINDS: &str = include_str!(concat!(
+const LEGACY_DEFAULT_KEYBINDS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/src/test-fixtures/keybind-presets/expected-default-keybinds.kdl"
 ));
 
-const EXPECTED_UNLOCK_FIRST_KEYBINDS: &str = include_str!(concat!(
+const LEGACY_UNLOCK_FIRST_KEYBINDS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/src/test-fixtures/keybind-presets/expected-unlock-first-keybinds.kdl"
+));
+
+const CUSTOM_LOCKED_PRESET: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/src/test-fixtures/keybind-presets/custom-locked.kdl"
 ));
 
 fn keybinds_from_fixture(fixture: &str) -> Keybinds {
@@ -29,7 +34,9 @@ fn keybinds_from_fixture(fixture: &str) -> Keybinds {
 }
 
 fn today_default_keybinds() -> Keybinds {
-    keybinds_from_fixture(EXPECTED_DEFAULT_KEYBINDS)
+    let preset = KeybindPreset::from_kdl(DEFAULT_KEYBIND_PRESET_ASSET).unwrap();
+    let values = preset.leader_values(&BTreeMap::new()).unwrap();
+    preset.keybinds(&values, &Options::default()).unwrap()
 }
 
 fn user_config(text: &str) -> Config {
@@ -46,6 +53,17 @@ fn user_config_in_dir(text: &str, config_dir: &Path) -> Config {
     Config::from_kdl(text, Some(base)).unwrap()
 }
 
+fn custom_locked_config(text: &str) -> (tempfile::TempDir, Config) {
+    let dir = tempfile::tempdir().unwrap();
+    write_preset(
+        &dir.path().join("keybinds"),
+        "custom-locked",
+        CUSTOM_LOCKED_PRESET,
+    );
+    let config = user_config_in_dir(text, dir.path());
+    (dir, config)
+}
+
 fn key(text: &str) -> KeyWithModifier {
     text.parse().unwrap()
 }
@@ -59,6 +77,189 @@ fn actions_for(config: &Config, mode: InputMode, key_text: &str) -> Option<Vec<A
 
 fn switch_to(mode: InputMode) -> Vec<Action> {
     vec![Action::SwitchToMode { input_mode: mode }]
+}
+
+#[test]
+fn stock_tmux_prefix_dispatches_commands_and_passes_ordinary_input() {
+    let config = Config::from_default_assets().unwrap();
+    let normal = config.options.default_mode.unwrap_or_default();
+    assert_eq!(normal, InputMode::Normal);
+    assert_eq!(
+        actions_for(&config, normal, "Ctrl Space"),
+        Some(switch_to(InputMode::Tmux))
+    );
+    for (chord, bytes) in [
+        ("c", vec![b'c']),
+        ("Ctrl p", vec![16]),
+        ("Alt n", vec![27, b'n']),
+    ] {
+        let key_with_modifier = key(chord);
+        assert_eq!(
+            config
+                .keybinds
+                .get_actions_for_key_in_mode_or_default_action(
+                    &normal,
+                    &key_with_modifier,
+                    bytes.clone(),
+                    normal,
+                    false,
+                ),
+            vec![Action::Write {
+                key_with_modifier: Some(key_with_modifier),
+                bytes,
+                is_kitty_keyboard_protocol: false,
+            }],
+            "ordinary chord {chord} must reach the application"
+        );
+    }
+    for (chord, byte) in [("Ctrl Space", 0), ("Ctrl b", 2)] {
+        assert_eq!(
+            actions_for(&config, InputMode::Tmux, chord),
+            Some(vec![
+                Action::Write {
+                    key_with_modifier: Some(key(chord)),
+                    bytes: vec![byte],
+                    is_kitty_keyboard_protocol: false,
+                },
+                Action::SwitchToMode { input_mode: normal },
+            ])
+        );
+    }
+    for mode in [InputMode::Tmux, InputMode::Resize, InputMode::Move] {
+        assert_eq!(actions_for(&config, mode, "Esc"), Some(switch_to(normal)));
+    }
+}
+
+#[test]
+fn stock_tmux_reaches_the_concrete_actions_from_both_legacy_presets() {
+    use std::collections::BTreeSet;
+
+    let config = Config::from_default_assets().unwrap();
+    let mut reachable_modes = BTreeSet::new();
+    let mut pending_modes = vec![InputMode::Tmux];
+    let mut reachable_actions = Vec::new();
+    while let Some(mode) = pending_modes.pop() {
+        if mode == InputMode::Normal || !reachable_modes.insert(mode) {
+            continue;
+        }
+        if let Some(bindings) = config.keybinds.0.get(&mode) {
+            for action in bindings.values().flatten() {
+                if let Action::SwitchToMode { input_mode } = action {
+                    pending_modes.push(*input_mode);
+                }
+                reachable_actions.push(action);
+            }
+        }
+    }
+
+    let mut missing_actions = BTreeSet::new();
+    for legacy in [LEGACY_DEFAULT_KEYBINDS, LEGACY_UNLOCK_FIRST_KEYBINDS] {
+        for action in keybinds_from_fixture(legacy)
+            .0
+            .values()
+            .flat_map(|keys| keys.values().flatten())
+        {
+            // The new model deliberately replaces the legacy mode-entry transitions.
+            let preserved = reachable_actions.iter().any(|current| {
+                match (action, *current) {
+                    // Semantic key metadata preserves the raw bytes for legacy panes.
+                    (
+                        Action::Write {
+                            key_with_modifier: None,
+                            bytes: legacy,
+                            is_kitty_keyboard_protocol: false,
+                        },
+                        Action::Write {
+                            bytes: current,
+                            is_kitty_keyboard_protocol: false,
+                            ..
+                        },
+                    ) => legacy == current,
+                    _ => action == *current,
+                }
+            });
+            if !matches!(action, Action::SwitchToMode { .. }) && !preserved {
+                missing_actions.insert(format!("{action:?}"));
+            }
+        }
+    }
+    assert!(
+        missing_actions.is_empty(),
+        "missing TMUX actions: {missing_actions:#?}"
+    );
+    assert!(
+        reachable_modes.is_disjoint(&BTreeSet::from([
+            InputMode::Locked,
+            InputMode::Pane,
+            InputMode::Tab,
+            InputMode::Session,
+        ])),
+        "legacy command modes must not be reachable in the stock map: {reachable_modes:?}"
+    );
+}
+
+#[test]
+fn stock_tmux_is_the_only_builtin_preset_even_if_a_retired_one_is_requested() {
+    assert_eq!(builtin_keybind_preset_names(), vec!["default"]);
+    assert!(builtin_keybind_preset_text("unlock-first").is_none());
+    let stock = Config::from_default_assets().unwrap();
+    let from_file = user_config("keybinds preset=\"unlock-first\"");
+    assert_eq!(from_file.keybinds, stock.keybinds);
+    assert_eq!(
+        from_file.options.default_mode.unwrap_or_default(),
+        InputMode::Normal
+    );
+    assert!(from_file.keybinds_layers.active.error.is_some());
+    assert_eq!(from_file.keybinds_layers.active.info.name, "default");
+
+    let mut from_cli = stock.clone();
+    from_cli.apply_command_line_keybinds(&command_line_options(Some("unlock-first"), None));
+    assert_eq!(from_cli.keybinds, stock.keybinds);
+    assert_eq!(
+        from_cli.options.default_mode.unwrap_or_default(),
+        InputMode::Normal
+    );
+    assert!(from_cli.keybinds_layers.active.error.is_some());
+    assert_eq!(from_cli.keybinds_layers.active.info.name, "default");
+}
+
+#[test]
+fn stock_tmux_migrates_retired_initial_modes_that_have_no_custom_keys() {
+    let mut config = user_config("default_mode \"locked\"\nkeybinds preset=\"unlock-first\"");
+    assert_eq!(config.options.default_mode, Some(InputMode::Normal));
+    config.resolve_keybinds();
+    assert_eq!(config.options.default_mode, Some(InputMode::Normal));
+    assert_eq!(
+        actions_for(&config, InputMode::Normal, "Ctrl Space"),
+        Some(switch_to(InputMode::Tmux))
+    );
+    assert!(config.to_string(false).contains("default_mode \"locked\""));
+
+    for mode in ["locked", "pane", "tab", "session"] {
+        let stock = user_config(&format!("default_mode \"{mode}\""));
+        assert_eq!(
+            stock.options.default_mode,
+            Some(InputMode::Normal),
+            "{mode}"
+        );
+        assert!(stock
+            .to_string(false)
+            .contains(&format!("default_mode \"{mode}\"")));
+    }
+
+    let custom = user_config(
+        r#"
+        default_mode "locked"
+        keybinds preset="unlock-first" {
+            locked { bind "Ctrl y" { SwitchToMode "Normal"; }; }
+        }
+        "#,
+    );
+    assert_eq!(custom.options.default_mode, Some(InputMode::Locked));
+    assert_eq!(
+        actions_for(&custom, InputMode::Locked, "Ctrl y"),
+        Some(switch_to(InputMode::Normal))
+    );
 }
 
 fn write_preset(dir: &Path, name: &str, text: &str) {
@@ -106,12 +307,11 @@ fn the_builtin_default_preset_with_its_default_values_equals_todays_keybindings(
 }
 
 #[test]
-fn the_builtin_unlock_first_preset_with_its_default_values_equals_todays_unlock_first_keybindings()
-{
-    let config = user_config("keybinds preset=\"unlock-first\"");
+fn an_explicit_custom_preset_can_still_select_its_own_base_mode() {
+    let (_dir, config) = custom_locked_config("keybinds preset=\"custom-locked\"");
     assert_eq!(
-        *config.keybinds,
-        keybinds_from_fixture(EXPECTED_UNLOCK_FIRST_KEYBINDS)
+        actions_for(&config, InputMode::Locked, "Ctrl g"),
+        Some(switch_to(InputMode::Normal))
     );
     assert_eq!(config.options.default_mode, Some(InputMode::Locked));
 }
@@ -220,7 +420,7 @@ fn a_layout_keybinds_block_is_applied_on_top_of_the_user_keybindings() {
 
 #[test]
 fn a_layout_preset_overrides_the_config_preset_and_keeps_user_changes_on_top() {
-    let config = user_config(
+    let (_dir, config) = custom_locked_config(
         r#"
         keybinds preset="default" primary="Alt" secondary="Ctrl" {
             locked {
@@ -230,11 +430,11 @@ fn a_layout_preset_overrides_the_config_preset_and_keeps_user_changes_on_top() {
         "#,
     );
     let config = Config::from_layout_kdl(
-        "keybinds preset=\"unlock-first\" unlock=\"Ctrl u\"",
+        "keybinds preset=\"custom-locked\" unlock=\"Ctrl u\"",
         Some(config),
     )
     .unwrap();
-    assert_eq!(config.keybinds_layers.active.info.name, "unlock-first");
+    assert_eq!(config.keybinds_layers.active.info.name, "custom-locked");
     assert_eq!(
         actions_for(&config, InputMode::Locked, "Ctrl u"),
         Some(switch_to(InputMode::Normal))
@@ -264,10 +464,10 @@ fn a_bare_name_is_looked_up_in_the_keybinds_folder_before_the_builtins() {
     let config_dir = tempfile::tempdir().unwrap();
     write_preset(
         &config_dir.path().join("keybinds"),
-        "unlock-first",
+        "default",
         HARD_CODED_PRESET,
     );
-    let config = user_config_in_dir("keybinds preset=\"unlock-first\"", config_dir.path());
+    let config = user_config_in_dir("keybinds preset=\"default\"", config_dir.path());
     assert_eq!(
         config.keybinds_layers.active.info.source,
         KeybindPresetSource::Folder
@@ -287,14 +487,14 @@ fn a_bare_name_missing_from_the_folder_uses_the_builtin() {
         "other",
         HARD_CODED_PRESET,
     );
-    let config = user_config_in_dir("keybinds preset=\"unlock-first\"", config_dir.path());
+    let config = user_config_in_dir("keybinds preset=\"default\"", config_dir.path());
     assert_eq!(
         config.keybinds_layers.active.info.source,
         KeybindPresetSource::BuiltIn
     );
     assert_eq!(
-        actions_for(&config, InputMode::Locked, "Ctrl g"),
-        Some(switch_to(InputMode::Normal))
+        actions_for(&config, InputMode::Normal, "Ctrl Space"),
+        Some(switch_to(InputMode::Tmux))
     );
 }
 
@@ -360,26 +560,18 @@ fn a_missing_preset_falls_back_to_the_default_preset_with_an_error() {
 
 #[test]
 fn placeholders_take_the_block_attributes_first() {
-    let config = user_config("keybinds primary=\"Alt\" secondary=\"Ctrl\"");
+    let dir = tempfile::tempdir().unwrap();
+    write_preset(&dir.path().join("keybinds"), "leaders", PLACEHOLDER_PRESET);
+    let config = user_config_in_dir(
+        "keybinds preset=\"leaders\" primary=\"Alt\" secondary=\"Ctrl\"",
+        dir.path(),
+    );
     assert_eq!(
         actions_for(&config, InputMode::Normal, "Alt p"),
         Some(switch_to(InputMode::Pane))
     );
-    assert_eq!(
-        actions_for(&config, InputMode::Normal, "Alt n"),
-        Some(switch_to(InputMode::Resize))
-    );
     assert!(actions_for(&config, InputMode::Normal, "Ctrl n").is_some());
-    assert_eq!(
-        actions_for(&config, InputMode::Scroll, "Ctrl c"),
-        Some(vec![
-            Action::ScrollToBottom,
-            Action::SwitchToMode {
-                input_mode: InputMode::Normal
-            }
-        ]),
-        "keys written without placeholders stay as they are"
-    );
+    assert!(actions_for(&config, InputMode::Normal, "Ctrl p").is_none());
 }
 
 #[test]
@@ -481,8 +673,8 @@ fn a_hard_coded_preset_ignores_leader_values() {
 
 #[test]
 fn choosing_another_preset_forgets_the_leader_values_of_the_previous_one() {
-    let config = user_config("keybinds primary=\"Alt\" secondary=\"Ctrl\"");
-    let config = Config::from_kdl("keybinds preset=\"unlock-first\"", Some(config)).unwrap();
+    let (_dir, config) = custom_locked_config("keybinds primary=\"Alt\" secondary=\"Ctrl\"");
+    let config = Config::from_kdl("keybinds preset=\"custom-locked\"", Some(config)).unwrap();
     assert_eq!(config.keybinds_layers.user.primary, None);
     assert_eq!(config.keybinds_layers.user.secondary, None);
     assert_eq!(config.keybinds_layers.active.error, None);
@@ -490,9 +682,9 @@ fn choosing_another_preset_forgets_the_leader_values_of_the_previous_one() {
 
 #[test]
 fn the_config_file_keeps_only_the_attributes_and_the_users_own_changes() {
-    let config = user_config(
+    let (dir, config) = custom_locked_config(
         r#"
-        keybinds preset="unlock-first" unlock="Ctrl u" {
+        keybinds preset="custom-locked" unlock="Ctrl u" {
             normal {
                 bind "Alt y" { SwitchToMode "Tab"; }
             }
@@ -505,7 +697,7 @@ fn the_config_file_keeps_only_the_attributes_and_the_users_own_changes() {
     let keybinds = document.get("keybinds").unwrap();
     assert_eq!(
         keybinds.get("preset").and_then(|e| e.value().as_string()),
-        Some("unlock-first")
+        Some("custom-locked")
     );
     assert_eq!(
         keybinds.get("unlock").and_then(|e| e.value().as_string()),
@@ -518,7 +710,7 @@ fn the_config_file_keeps_only_the_attributes_and_the_users_own_changes() {
         "the preset's default mode is not written: {}",
         text
     );
-    let reloaded = Config::from_kdl(&text, None).unwrap();
+    let reloaded = user_config_in_dir(&text, dir.path());
     assert_eq!(reloaded.keybinds, config.keybinds);
     assert_eq!(reloaded.keybinds_layers.user, config.keybinds_layers.user);
     assert_eq!(reloaded.options.default_mode, Some(InputMode::Locked));
@@ -570,7 +762,7 @@ fn per_mode_clear_defaults_and_unbinds_round_trip() {
 
 #[test]
 fn rebinding_keys_is_recorded_as_a_user_change() {
-    let mut config = user_config("keybinds preset=\"unlock-first\"");
+    let (_dir, mut config) = custom_locked_config("keybinds preset=\"custom-locked\"");
     config.keybinds_layers.user.changes.bind(
         InputMode::Locked,
         key("Alt y"),
@@ -590,7 +782,7 @@ fn listing_presets_shows_folder_and_builtin_presets_and_broken_files() {
     write_preset(dir.path(), "broken", "keybinds {");
     let (presets, errors) = list_keybind_presets(Some(dir.path()), &[]);
     let names: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, vec!["default", "unlock-first", "fixed", "leaders"]);
+    assert_eq!(names, vec!["default", "fixed", "leaders"]);
     let fixed = presets.iter().find(|p| p.name == "fixed").unwrap();
     assert_eq!(fixed.source, KeybindPresetSource::Folder);
     assert_eq!(
@@ -600,11 +792,8 @@ fn listing_presets_shows_folder_and_builtin_presets_and_broken_files() {
     assert!(fixed.placeholders.is_empty());
     let leaders = presets.iter().find(|p| p.name == "leaders").unwrap();
     assert_eq!(leaders.placeholders, vec!["primary", "secondary"]);
-    let unlock_first = presets.iter().find(|p| p.name == "unlock-first").unwrap();
-    assert_eq!(
-        unlock_first.placeholders,
-        vec!["primary", "secondary", "unlock"]
-    );
+    let default = presets.iter().find(|p| p.name == "default").unwrap();
+    assert_eq!(default.placeholders, vec!["primary", "secondary"]);
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].name, "broken");
 }
@@ -613,7 +802,7 @@ fn listing_presets_shows_folder_and_builtin_presets_and_broken_files() {
 fn copying_a_preset_writes_it_under_a_new_name() {
     let dir = tempfile::tempdir().unwrap();
     let keybinds_dir = dir.path().join("keybinds");
-    let path = copy_keybind_preset_to_folder("unlock-first", "mine", &keybinds_dir, None).unwrap();
+    let path = copy_keybind_preset_to_folder("default", "mine", &keybinds_dir, None).unwrap();
     assert_eq!(path, keybinds_dir.join("mine.kdl"));
     let preset = KeybindPreset::from_kdl(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(preset.display_name.as_deref(), Some("mine"));
@@ -629,7 +818,7 @@ fn dump_keybinds_prints_the_builtin_presets() {
     );
     assert_eq!(
         crate::setup::specified_keybinds_text("unlock-first").as_deref(),
-        Some(UNLOCK_FIRST_KEYBIND_PRESET_ASSET)
+        None
     );
     assert_eq!(
         crate::setup::specified_keybinds_text("does-not-exist"),
@@ -653,13 +842,18 @@ fn command_line_options(preset: Option<&str>, primary: Option<&str>) -> Options 
 
 #[test]
 fn a_command_line_preset_beats_the_config_and_the_layout() {
-    let config = user_config("keybinds preset=\"default\"");
+    let (_dir, config) = custom_locked_config("keybinds preset=\"default\"");
     let mut config = Config::from_layout_kdl("keybinds preset=\"default\"", Some(config)).unwrap();
-    config.apply_command_line_keybinds(&command_line_options(Some("unlock-first"), None));
-    assert_eq!(config.keybinds_layers.active.info.name, "unlock-first");
+    config.apply_command_line_keybinds(&command_line_options(Some("custom-locked"), None));
+    assert_eq!(config.keybinds_layers.active.info.name, "custom-locked");
     assert_eq!(
         *config.keybinds,
-        keybinds_from_fixture(EXPECTED_UNLOCK_FIRST_KEYBINDS)
+        KeybindPreset::from_kdl(CUSTOM_LOCKED_PRESET)
+            .and_then(|preset| {
+                let values = preset.leader_values(&BTreeMap::new())?;
+                preset.keybinds(&values, &Options::default())
+            })
+            .unwrap()
     );
     assert_eq!(config.options.default_mode, Some(InputMode::Locked));
     let snapshot = config.keybinds_selection_snapshot();
@@ -693,8 +887,8 @@ fn command_line_leader_values_beat_the_config_values_for_the_same_preset() {
 
 #[test]
 fn config_leader_values_are_not_used_for_a_different_command_line_preset() {
-    let mut config = user_config("keybinds primary=\"Super\" secondary=\"Ctrl\"");
-    config.apply_command_line_keybinds(&command_line_options(Some("unlock-first"), None));
+    let (_dir, mut config) = custom_locked_config("keybinds primary=\"Super\" secondary=\"Ctrl\"");
+    config.apply_command_line_keybinds(&command_line_options(Some("custom-locked"), None));
     assert_eq!(
         config
             .keybinds_layers
@@ -717,10 +911,10 @@ fn config_leader_values_are_not_used_for_a_different_command_line_preset() {
 
 #[test]
 fn command_line_keybinds_are_neither_written_nor_read_from_the_config_file() {
-    let mut config = user_config("mouse_mode false");
-    config.apply_command_line_keybinds(&command_line_options(Some("unlock-first"), Some("Alt")));
+    let (_dir, mut config) = custom_locked_config("mouse_mode false");
+    config.apply_command_line_keybinds(&command_line_options(Some("custom-locked"), Some("Alt")));
     let text = config.to_string(false);
-    assert!(!text.contains("unlock-first"), "{}", text);
+    assert!(!text.contains("custom-locked"), "{}", text);
     assert!(!text.contains("keybinds_preset"), "{}", text);
     assert!(
         !text
@@ -729,7 +923,7 @@ fn command_line_keybinds_are_neither_written_nor_read_from_the_config_file() {
         "{}",
         text
     );
-    let read = user_config("keybinds_preset \"unlock-first\"\nkeybinds_primary \"Alt\"");
+    let read = user_config("keybinds_preset \"custom-locked\"\nkeybinds_primary \"Alt\"");
     assert_eq!(read.options.keybinds_preset, None);
     assert_eq!(read.options.keybinds_primary, None);
     assert_eq!(read.keybinds_layers.active.info.name, "default");
@@ -737,8 +931,8 @@ fn command_line_keybinds_are_neither_written_nor_read_from_the_config_file() {
 
 #[test]
 fn clearing_command_line_keybinds_returns_to_the_config_preset() {
-    let mut config = user_config("mouse_mode false");
-    config.apply_command_line_keybinds(&command_line_options(Some("unlock-first"), None));
+    let (_dir, mut config) = custom_locked_config("mouse_mode false");
+    config.apply_command_line_keybinds(&command_line_options(Some("custom-locked"), None));
     config.clear_command_line_keybinds();
     config.resolve_keybinds();
     assert_eq!(*config.keybinds, today_default_keybinds());
@@ -758,9 +952,9 @@ fn a_relative_command_line_preset_path_is_resolved_from_the_current_directory() 
                 .to_string()
         )
     );
-    let mut options = command_line_options(Some("unlock-first"), None);
+    let mut options = command_line_options(Some("custom-locked"), None);
     command_line_preset_relative_to(&mut options, Path::new("/work"));
-    assert_eq!(options.keybinds_preset.as_deref(), Some("unlock-first"));
+    assert_eq!(options.keybinds_preset.as_deref(), Some("custom-locked"));
 }
 
 #[test]
@@ -777,11 +971,15 @@ fn keybinds_preset_flags_are_parsed() {
     use crate::cli::CliArgs;
     use crate::setup::Setup;
     use clap::Parser;
+    let (dir, _) = custom_locked_config("");
+    let config_dir = dir.path().to_str().unwrap();
     let from_options = CliArgs::try_parse_from([
         "tessera",
+        "--config-dir",
+        config_dir,
         "options",
         "--keybinds-preset",
-        "unlock-first",
+        "custom-locked",
         "--keybinds-unlock",
         "Ctrl u",
     ])
@@ -789,10 +987,10 @@ fn keybinds_preset_flags_are_parsed() {
     let (config, _, config_options, _, _) = Setup::from_cli_args(&from_options).unwrap();
     assert_eq!(
         config_options.keybinds_preset.as_deref(),
-        Some("unlock-first")
+        Some("custom-locked")
     );
     assert_eq!(config_options.keybinds_unlock.as_deref(), Some("Ctrl u"));
-    assert_eq!(config.keybinds_layers.active.info.name, "unlock-first");
+    assert_eq!(config.keybinds_layers.active.info.name, "custom-locked");
     assert_eq!(
         config
             .keybinds_layers
@@ -804,29 +1002,34 @@ fn keybinds_preset_flags_are_parsed() {
     );
     let from_attach = CliArgs::try_parse_from([
         "tessera",
+        "--config-dir",
+        config_dir,
         "attach",
         "some-session",
         "options",
         "--keybinds-preset",
-        "unlock-first",
+        "custom-locked",
     ])
     .unwrap();
     let (_, _, config_options, _, _) = Setup::from_cli_args(&from_attach).unwrap();
     assert_eq!(
         config_options.keybinds_preset.as_deref(),
-        Some("unlock-first")
+        Some("custom-locked")
     );
 }
 
 #[test]
 fn preset_headers_carry_example_keys_for_the_settings_screen() {
     let (presets, _) = list_keybind_presets(None, &[]);
-    let unlock_first = presets.iter().find(|p| p.name == "unlock-first").unwrap();
+    let default = presets.iter().find(|p| p.name == "default").unwrap();
     assert_eq!(
-        unlock_first.examples,
+        default.examples,
         vec![
-            ("{unlock} + p".to_owned(), "to enter PANE mode".to_owned()),
-            ("{unlock} + t".to_owned(), "to enter TAB mode".to_owned()),
+            ("Ctrl+Space c".to_owned(), "to create a tab".to_owned()),
+            (
+                "Ctrl+Space o".to_owned(),
+                "to open the session navigator".to_owned()
+            ),
         ]
     );
     let error =
@@ -861,7 +1064,7 @@ fn a_command_line_preset_overrides_a_config_block_that_clears_the_defaults() {
 
 #[test]
 fn a_command_line_preset_keeps_config_additions_that_do_not_clear_the_defaults() {
-    let mut config = user_config(
+    let (_dir, mut config) = custom_locked_config(
         r#"
         keybinds {
             normal {
@@ -870,7 +1073,7 @@ fn a_command_line_preset_keeps_config_additions_that_do_not_clear_the_defaults()
         }
         "#,
     );
-    config.apply_command_line_keybinds(&command_line_options(Some("unlock-first"), None));
+    config.apply_command_line_keybinds(&command_line_options(Some("custom-locked"), None));
     assert_eq!(
         actions_for(&config, InputMode::Normal, "Alt y"),
         Some(switch_to(InputMode::Tab))
@@ -879,7 +1082,14 @@ fn a_command_line_preset_keeps_config_additions_that_do_not_clear_the_defaults()
 
 #[test]
 fn a_command_line_preset_overrides_the_config_default_mode_without_changing_the_file() {
-    let mut config = user_config("default_mode \"locked\"");
+    let mut config = user_config(
+        r#"
+        default_mode "locked"
+        keybinds {
+            locked { bind "Ctrl y" { SwitchToMode "Normal"; }; }
+        }
+        "#,
+    );
     config.apply_command_line_keybinds(&command_line_options(Some("default"), None));
     assert_eq!(config.options.default_mode, Some(InputMode::Normal));
     let text = config.to_string(false);
@@ -892,16 +1102,16 @@ fn a_command_line_preset_overrides_the_config_default_mode_without_changing_the_
     config.resolve_keybinds();
     assert_eq!(config.options.default_mode, Some(InputMode::Locked));
 
-    let mut config = user_config("default_mode \"normal\"");
-    config.apply_command_line_keybinds(&command_line_options(Some("unlock-first"), None));
+    let (_dir, mut config) = custom_locked_config("default_mode \"normal\"");
+    config.apply_command_line_keybinds(&command_line_options(Some("custom-locked"), None));
     assert_eq!(config.options.default_mode, Some(InputMode::Locked));
 }
 
 #[test]
 fn an_explicit_command_line_default_mode_beats_the_command_line_preset() {
-    let mut config = user_config("default_mode \"locked\"");
+    let (_dir, mut config) = custom_locked_config("default_mode \"locked\"");
     config.options.default_mode = Some(InputMode::Pane);
-    config.apply_command_line_keybinds(&command_line_options(Some("unlock-first"), None));
+    config.apply_command_line_keybinds(&command_line_options(Some("custom-locked"), None));
     assert_eq!(config.options.default_mode, Some(InputMode::Pane));
 }
 

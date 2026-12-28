@@ -1,6 +1,0 @@
----
-source: zellij-integration-tests/tests/cli.rs
-expression: normalized(&grid_snapshot)
----
-$ █
- Tessera (test) NORMAL  Tab #1 

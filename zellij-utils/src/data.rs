@@ -1383,7 +1383,6 @@ pub enum Event {
     CommandFinished(PaneId, crate::attention::CommandOutcome),
     GlobalAttentionUpdate(crate::attention::GlobalAttention),
     SessionHistoryUpdate(crate::session_history::SessionHistoryInfo),
-    DesktopIntegration(String),
     PluginSettingsEntries(Vec<PluginSettingsEntry>),
     RemoteConnectionsUpdate(crate::remote::RemoteConnections),
     LiveViewStateChanged {
@@ -1457,10 +1456,6 @@ pub struct SessionSuggestions {
     pub suggestions: Vec<SessionSuggestion>,
     pub command_submitted: bool,
     pub from_script: bool,
-    #[serde(default)]
-    pub desktop_app_running: bool,
-    #[serde(default)]
-    pub desktop_window_sessions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1609,8 +1604,6 @@ pub struct ContextMenuContext {
     pub line: usize,
     pub column: usize,
     pub client_id: ClientId,
-    #[serde(default)]
-    pub paste_shortcut: Option<String>,
 }
 
 impl ContextMenuContext {
@@ -1639,12 +1632,11 @@ pub enum ClickedPaneAction {
     ToggleIgnoreOutput,
     ToggleWatch,
     HideBar,
-    PasteFromClipboard,
     ToggleStackListOrientation,
 }
 
 impl ClickedPaneAction {
-    pub const ALL: [ClickedPaneAction; 12] = [
+    pub const ALL: [ClickedPaneAction; 11] = [
         ClickedPaneAction::CloseFocus,
         ClickedPaneAction::ToggleFocusFullscreen,
         ClickedPaneAction::ToggleEmbedOrFloating,
@@ -1655,7 +1647,6 @@ impl ClickedPaneAction {
         ClickedPaneAction::ToggleIgnoreOutput,
         ClickedPaneAction::ToggleWatch,
         ClickedPaneAction::HideBar,
-        ClickedPaneAction::PasteFromClipboard,
         ClickedPaneAction::ToggleStackListOrientation,
     ];
     pub fn kdl_name(&self) -> &'static str {
@@ -1670,7 +1661,6 @@ impl ClickedPaneAction {
             ClickedPaneAction::ToggleIgnoreOutput => "IgnorePaneOutputByPaneId",
             ClickedPaneAction::ToggleWatch => "WatchPaneByPaneId",
             ClickedPaneAction::HideBar => "HideBarByPaneId",
-            ClickedPaneAction::PasteFromClipboard => "PasteFromClipboardByPaneId",
             ClickedPaneAction::ToggleStackListOrientation => "ToggleStackListOrientationByPaneId",
         }
     }
@@ -1695,7 +1685,6 @@ impl ClickedPaneAction {
             ClickedPaneAction::ToggleIgnoreOutput => Action::IgnorePaneOutputByPaneId { pane_id },
             ClickedPaneAction::ToggleWatch => Action::WatchPaneByPaneId { pane_id },
             ClickedPaneAction::HideBar => Action::HideBarByPaneId { pane_id },
-            ClickedPaneAction::PasteFromClipboard => Action::PasteFromClipboardByPaneId { pane_id },
             ClickedPaneAction::ToggleStackListOrientation => {
                 Action::ToggleStackListOrientationByPaneId { pane_id }
             },
@@ -2806,22 +2795,18 @@ pub struct ModeInfo {
 
 pub const ALL_BARS: &str = "all";
 pub const TAB_BAR: &str = "tab-bar";
-pub const STATUS_BAR: &str = "status-bar";
-pub const COMPACT_BAR: &str = "compact-bar";
 pub const SIDEBAR: &str = "sidebar";
 
 pub fn bar_role_label(bar_name: &str) -> Option<&'static str> {
     match bar_name {
         TAB_BAR => Some("tab bar"),
-        STATUS_BAR => Some("status bar"),
-        COMPACT_BAR => Some("compact bar"),
         SIDEBAR => Some("sidebar"),
         _ => None,
     }
 }
 
-pub fn bar_shows_mode(bar_name: &str) -> bool {
-    matches!(bar_name, STATUS_BAR | COMPACT_BAR | SIDEBAR)
+pub fn bar_shows_mode(bar_name: &str, mode_indicator: bool) -> bool {
+    bar_name == SIDEBAR || bar_name == TAB_BAR && mode_indicator
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -3465,9 +3450,9 @@ pub struct TabInfo {
     pub active_swap_layout_name: Option<String>,
     /// Whether the user manually changed the layout, moving out of the swap layout scheme
     pub is_swap_layout_dirty: bool,
-    /// Row count in the viewport (including all non-ui panes, eg. will exclude the status bar)
+    /// Row count in the content viewport, excluding UI rows such as the tab bar
     pub viewport_rows: usize,
-    /// Column count in the viewport (including all non-ui panes, eg. will exclude the status bar)
+    /// Column count in the content viewport, excluding UI columns such as the sidebar
     pub viewport_columns: usize,
     /// Row count in the display area (including all panes, will typically be larger than the
     /// viewport)
@@ -3550,7 +3535,7 @@ pub struct PaneInfo {
     /// plugin or `file:/path/to/my/plugin.component` for a local plugin)
     pub plugin_url: Option<String>,
     /// Unselectable panes are often used for UI elements that do not have direct user interaction
-    /// (eg. the default `status-bar` or `tab-bar`).
+    /// (for example, the stock `sidebar` or `tab-bar`).
     pub is_selectable: bool,
     /// Grouped panes (usually through an explicit user action) that are staged for a bulk action
     /// the index is kept track of in order to preserve the pane group order
@@ -4310,43 +4295,10 @@ impl MessageToPlugin {
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
-pub struct SessionTerminalRequest {
-    pub session_name: Option<String>,
-    pub new_window: bool,
-    pub pane_id: Option<PaneId>,
-    pub layout: Option<LayoutInfo>,
-    pub cwd: Option<PathBuf>,
-}
-
-impl SessionTerminalRequest {
-    pub fn existing(session_name: &str, pane_id: Option<PaneId>, new_window: bool) -> Self {
-        SessionTerminalRequest {
-            session_name: Some(session_name.to_owned()),
-            new_window,
-            pane_id,
-            ..Default::default()
-        }
-    }
-    pub fn new_session(
-        session_name: Option<&str>,
-        layout: Option<LayoutInfo>,
-        cwd: Option<PathBuf>,
-    ) -> Self {
-        SessionTerminalRequest {
-            session_name: session_name.map(|n| n.to_owned()),
-            new_window: true,
-            layout,
-            cwd,
-            ..Default::default()
-        }
-    }
-    pub fn creates_a_session(&self) -> bool {
-        self.session_name.is_none() || self.layout.is_some()
-    }
-}
-
-#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConnectToSession {
+    /// Mandatory exact local identity for managed worktree reconnects.
+    #[serde(default)]
+    pub managed_worktree_id: Option<String>,
     pub name: Option<String>,
     pub tab_position: Option<usize>,
     pub pane_id: Option<(u32, bool)>, // (id, is_plugin)
@@ -5362,6 +5314,17 @@ pub enum PluginCommand {
     ListWindowsVolumes,
     GetSessionList,
     KillSessionsAndReply(Vec<String>), // one or more session names; sends a response back
+    ListWorktreeSessions,
+    ListRelatedWorktreeSessions,
+    PrepareWorktreeSession {
+        session_id: String,
+    },
+    CreateWorktreeSession {
+        branch: String,
+    },
+    RemoveWorktreeSession {
+        session_id: String,
+    },
     DeleteDeadSessionAndReply(String), // session name; sends a response back
     DeleteAllDeadSessionsAndReply,     // no payload; sends a response back
     FocusHostSession,
@@ -5441,7 +5404,6 @@ pub enum PluginCommand {
         anchor: Option<PreviewAnchor>,
     },
     GetSavedSessionPreview(String),
-    DesktopIntegration(String),
     MarkSessionPaneSeen {
         session_name: String,
         pane_id: PaneId,
@@ -5449,7 +5411,6 @@ pub enum PluginCommand {
     MarkAllSeen {
         session_name: Option<String>,
     },
-    OpenSessionTerminal(SessionTerminalRequest),
     WriteToSessionPane {
         session_name: String,
         pane_id: PaneId,
@@ -5497,13 +5458,9 @@ pub enum PluginCommand {
 pub enum SettingSection {
     TopLevel,
     PaneFrames,
-    Terminal,
-    TerminalTheme,
     Keybinds,
     Blocks,
     Attention,
-    AttentionPopups,
-    AttentionBadge,
     AttentionBadgeColors,
 }
 
@@ -5511,28 +5468,8 @@ pub enum SettingSection {
 pub enum SettingValueShape {
     Flag,
     Number,
-    Decimal,
     Text,
-    List,
     Colour,
-}
-
-pub const SETTING_LIST_SEPARATOR: &str = ", ";
-
-pub fn split_setting_list(text: &str) -> Vec<String> {
-    text.split(SETTING_LIST_SEPARATOR)
-        .map(|item| item.trim())
-        .filter(|item| !item.is_empty())
-        .map(|item| item.to_owned())
-        .collect()
-}
-
-pub fn join_setting_list<S: AsRef<str>>(items: &[S]) -> String {
-    items
-        .iter()
-        .map(|item| item.as_ref())
-        .collect::<Vec<_>>()
-        .join(SETTING_LIST_SEPARATOR)
 }
 
 macro_rules! setting_keys {
@@ -5649,78 +5586,6 @@ setting_keys! {
     FrameFloatingBorderBottom => (PaneFrames, "floating_border_bottom", false, Text),
     FrameFloatingBorderLeft => (PaneFrames, "floating_border_left", false, Text),
     FrameFloatingBorderRoundedCorners => (PaneFrames, "floating_border_rounded_corners", false, Flag),
-    TerminalFont => (Terminal, "font", false, Text),
-    TerminalFontBold => (Terminal, "font_bold", false, Text),
-    TerminalFontItalic => (Terminal, "font_italic", false, Text),
-    TerminalFontBoldItalic => (Terminal, "font_bold_italic", false, Text),
-    TerminalFontSize => (Terminal, "font_size", false, Decimal),
-    TerminalFontWeight => (Terminal, "font_weight", false, Number),
-    TerminalSystemFonts => (Terminal, "system_fonts", false, Flag),
-    TerminalLigatures => (Terminal, "ligatures", false, Flag),
-    TerminalFontFeatures => (Terminal, "font_features", false, List),
-    TerminalCursorStyle => (Terminal, "cursor_style", false, Text),
-    TerminalCursorBlink => (Terminal, "cursor_blink", false, Flag),
-    TerminalCursorUnfocusedHollow => (Terminal, "cursor_unfocused_hollow", false, Flag),
-    TerminalStartupMode => (Terminal, "startup_mode", true, Text),
-    TerminalTerminalRequests => (Terminal, "terminal_requests", false, Text),
-    TerminalInitialColumns => (Terminal, "initial_columns", true, Number),
-    TerminalInitialRows => (Terminal, "initial_rows", true, Number),
-    TerminalOpacity => (Terminal, "opacity", false, Decimal),
-    TerminalOpacityMode => (Terminal, "opacity_mode", false, Text),
-    TerminalBlur => (Terminal, "blur", false, Flag),
-    TerminalWindowDecorations => (Terminal, "window_decorations", true, Flag),
-    TerminalTitlebarTheme => (Terminal, "titlebar_theme", false, Text),
-    TerminalPadding => (Terminal, "padding", false, Decimal),
-    TerminalPaddingTop => (Terminal, "padding_top", false, Decimal),
-    TerminalPaddingRight => (Terminal, "padding_right", false, Decimal),
-    TerminalPaddingBottom => (Terminal, "padding_bottom", false, Decimal),
-    TerminalPaddingLeft => (Terminal, "padding_left", false, Decimal),
-    TerminalPaddingBalance => (Terminal, "padding_balance", false, Flag),
-    TerminalPaddingColor => (Terminal, "padding_color", false, Text),
-    TerminalLineHeight => (Terminal, "line_height", false, Decimal),
-    TerminalCellWidth => (Terminal, "cell_width", false, Decimal),
-    TerminalBaselineOffset => (Terminal, "baseline_offset", false, Number),
-    TerminalUnderlineOffset => (Terminal, "underline_offset", false, Number),
-    TerminalUnderlineThickness => (Terminal, "underline_thickness", false, Number),
-    TerminalMinimumContrast => (Terminal, "minimum_contrast", false, Decimal),
-    TerminalSmoothScrolling => (Terminal, "smooth_scrolling", false, Flag),
-    TerminalScrollAnimationDuration => (Terminal, "scroll_animation_duration", false, Number),
-    TerminalScrollMomentum => (Terminal, "scroll_momentum", false, Flag),
-    TerminalScrollMomentumFriction => (Terminal, "scroll_momentum_friction", false, Decimal),
-    TerminalBell => (Terminal, "bell", false, Text),
-    TerminalOpenLinks => (Terminal, "open_links", false, Flag),
-    TerminalOpenLinksWithShift => (Terminal, "open_links_with_shift", false, Flag),
-    TerminalShiftDragSelects => (Terminal, "shift_drag_selects", false, Flag),
-    TerminalReuseSessionWindows => (Terminal, "reuse_session_windows", false, Flag),
-    TerminalMiddleClickPaste => (Terminal, "middle_click_paste", false, Flag),
-    TerminalAllowRemoteClipboardRead => (Terminal, "allow_remote_clipboard_read", false, Flag),
-    TerminalHidePointerWhileTyping => (Terminal, "hide_pointer_while_typing", false, Flag),
-    TerminalMacosOptionAsAlt => (Terminal, "macos_option_as_alt", false, Text),
-    TerminalPasteKeys => (Terminal, "paste_keys", false, List),
-    TerminalCopyKeys => (Terminal, "copy_keys", false, List),
-    TerminalZoomInKeys => (Terminal, "zoom_in_keys", false, List),
-    TerminalZoomOutKeys => (Terminal, "zoom_out_keys", false, List),
-    TerminalZoomResetKeys => (Terminal, "zoom_reset_keys", false, List),
-    TerminalFullscreenKeys => (Terminal, "fullscreen_keys", false, List),
-    TerminalColorForeground => (TerminalTheme, "foreground", false, Colour),
-    TerminalColorBackground => (TerminalTheme, "background", false, Colour),
-    TerminalColorCursor => (TerminalTheme, "cursor", false, Colour),
-    TerminalColorBlack => (TerminalTheme, "black", false, Colour),
-    TerminalColorRed => (TerminalTheme, "red", false, Colour),
-    TerminalColorGreen => (TerminalTheme, "green", false, Colour),
-    TerminalColorYellow => (TerminalTheme, "yellow", false, Colour),
-    TerminalColorBlue => (TerminalTheme, "blue", false, Colour),
-    TerminalColorMagenta => (TerminalTheme, "magenta", false, Colour),
-    TerminalColorCyan => (TerminalTheme, "cyan", false, Colour),
-    TerminalColorWhite => (TerminalTheme, "white", false, Colour),
-    TerminalColorBrightBlack => (TerminalTheme, "bright_black", false, Colour),
-    TerminalColorBrightRed => (TerminalTheme, "bright_red", false, Colour),
-    TerminalColorBrightGreen => (TerminalTheme, "bright_green", false, Colour),
-    TerminalColorBrightYellow => (TerminalTheme, "bright_yellow", false, Colour),
-    TerminalColorBrightBlue => (TerminalTheme, "bright_blue", false, Colour),
-    TerminalColorBrightMagenta => (TerminalTheme, "bright_magenta", false, Colour),
-    TerminalColorBrightCyan => (TerminalTheme, "bright_cyan", false, Colour),
-    TerminalColorBrightWhite => (TerminalTheme, "bright_white", false, Colour),
     Keybinds => (Keybinds, "keybinds", false, Text),
     Mousebinds => (Keybinds, "mousebinds", false, Text),
     PluginAliases => (Blocks, "plugins", false, Text),
@@ -5737,24 +5602,14 @@ setting_keys! {
     AttentionIdleActivitySecs => (Attention, "idle_activity_secs", false, Number),
     AttentionIdleSilenceSecs => (Attention, "idle_silence_secs", false, Number),
     AttentionStartupCard => (Attention, "startup_card", false, Text),
-    AttentionTrayIcon => (Attention, "tray_icon", false, Flag),
     AttentionEnabled => (Attention, "enabled", false, Flag),
-    AttentionNotificationDetails => (Attention, "notification_details", false, Flag),
-    AttentionPopupNeedsYou => (AttentionPopups, "needs_you", false, Flag),
-    AttentionPopupFailed => (AttentionPopups, "failed", false, Flag),
-    AttentionPopupDone => (AttentionPopups, "done", false, Flag),
-    AttentionBadgeNeedsYou => (AttentionBadge, "needs_you", false, Flag),
-    AttentionBadgeFailed => (AttentionBadge, "failed", false, Flag),
-    AttentionBadgeDone => (AttentionBadge, "done", false, Flag),
-    AttentionBadgeWorking => (AttentionBadge, "working", false, Flag),
-    AttentionBadgeQuiet => (AttentionBadge, "quiet", false, Flag),
-    AttentionBadgeNewOutput => (AttentionBadge, "new_output", false, Flag),
     AttentionBadgeColorNeedsYou => (AttentionBadgeColors, "needs_you", false, Colour),
     AttentionBadgeColorFailed => (AttentionBadgeColors, "failed", false, Colour),
     AttentionBadgeColorDone => (AttentionBadgeColors, "done", false, Colour),
     AttentionBadgeColorWorking => (AttentionBadgeColors, "working", false, Colour),
     AttentionBadgeColorQuiet => (AttentionBadgeColors, "quiet", false, Colour),
     AttentionBadgeColorNewOutput => (AttentionBadgeColors, "new_output", false, Colour),
+    ReconnectToPreviousSession => (TopLevel, "reconnect_to_previous_session", false, Flag),
     WindowTitleHostname => (TopLevel, "window_title_hostname", false, Flag),
 }
 
@@ -5769,15 +5624,9 @@ impl SettingKey {
                 self.kdl_name().to_owned()
             },
             SettingSection::PaneFrames => format!("ui.pane_frames.{}", self.kdl_name()),
-            SettingSection::Terminal => format!("terminal.{}", self.kdl_name()),
-            SettingSection::TerminalTheme => format!("terminal.theme.{}", self.kdl_name()),
             SettingSection::Attention => format!("attention.{}", self.kdl_name()),
-            SettingSection::AttentionPopups => {
-                format!("attention.desktop_notifications.{}", self.kdl_name())
-            },
-            SettingSection::AttentionBadge => format!("attention.tray_badge.{}", self.kdl_name()),
             SettingSection::AttentionBadgeColors => {
-                format!("attention.tray_badge_colors.{}", self.kdl_name())
+                format!("attention.badge_colors.{}", self.kdl_name())
             },
         }
     }
@@ -5788,19 +5637,9 @@ impl SettingKey {
         match self.section() {
             SettingSection::TopLevel | SettingSection::Keybinds | SettingSection::Blocks => &[],
             SettingSection::PaneFrames => &["ui", "pane_frames"],
-            SettingSection::Terminal => &["terminal"],
-            SettingSection::TerminalTheme => &["terminal", "theme"],
             SettingSection::Attention => &["attention"],
-            SettingSection::AttentionPopups => &["attention", "desktop_notifications"],
-            SettingSection::AttentionBadge => &["attention", "tray_badge"],
-            SettingSection::AttentionBadgeColors => &["attention", "tray_badge_colors"],
+            SettingSection::AttentionBadgeColors => &["attention", "badge_colors"],
         }
-    }
-    pub fn is_terminal(&self) -> bool {
-        matches!(
-            self.section(),
-            SettingSection::Terminal | SettingSection::TerminalTheme
-        )
     }
     pub fn is_block(&self) -> bool {
         matches!(
@@ -5820,29 +5659,7 @@ impl SettingKey {
                 .parse::<i64>()
                 .ok()
                 .map(|number| vec![kdl::KdlValue::Base10(number)]),
-            SettingValueShape::Decimal => {
-                let number = value.trim().parse::<f64>().ok()?;
-                if !number.is_finite() {
-                    return None;
-                }
-                if number.fract() == 0.0 && number.abs() < i64::MAX as f64 {
-                    Some(vec![kdl::KdlValue::Base10(number as i64)])
-                } else {
-                    Some(vec![kdl::KdlValue::Base10Float(number)])
-                }
-            },
             SettingValueShape::Text => Some(vec![kdl::KdlValue::String(value.to_owned())]),
-            SettingValueShape::List => {
-                let items: Vec<kdl::KdlValue> = split_setting_list(value)
-                    .into_iter()
-                    .map(kdl::KdlValue::String)
-                    .collect();
-                if items.is_empty() {
-                    None
-                } else {
-                    Some(items)
-                }
-            },
             SettingValueShape::Colour => {
                 let text = value.trim();
                 if text.starts_with('#') {
@@ -6041,7 +5858,6 @@ pub struct ConfigSnapshot {
     pub keybindings: Vec<KeybindingEntry>,
     pub keybinds: KeybindsSelectionSnapshot,
     pub mousebindings: Vec<MousebindingEntry>,
-    pub font_families: Vec<String>,
 }
 
 impl ConfigSnapshot {
@@ -6584,17 +6400,17 @@ mod hidden_bars_tests {
     fn named_bars_hide_only_themselves() {
         let hidden_bars = HiddenBars::from_names(&[TAB_BAR]);
         assert!(hidden_bars.hides(TAB_BAR));
-        assert!(!hidden_bars.hides(STATUS_BAR));
+        assert!(!hidden_bars.hides(SIDEBAR));
         assert!(hidden_bars.hides_any(&["zellij:bars", TAB_BAR]));
-        assert!(HiddenBars::All.hides(STATUS_BAR));
-        assert!(!HiddenBars::None.hides(STATUS_BAR));
+        assert!(HiddenBars::All.hides(SIDEBAR));
+        assert!(!HiddenBars::None.hides(SIDEBAR));
     }
 
     #[test]
     fn hiding_more_bars_adds_to_what_is_hidden() {
         let hidden_bars =
-            HiddenBars::from_names(&[TAB_BAR]).union(&HiddenBars::from_names(&[STATUS_BAR]));
-        assert_eq!(hidden_bars, HiddenBars::from_names(&[TAB_BAR, STATUS_BAR]));
+            HiddenBars::from_names(&[TAB_BAR]).union(&HiddenBars::from_names(&[SIDEBAR]));
+        assert_eq!(hidden_bars, HiddenBars::from_names(&[TAB_BAR, SIDEBAR]));
         assert_eq!(hidden_bars.union(&HiddenBars::All), HiddenBars::All);
         assert_eq!(HiddenBars::None.union(&hidden_bars), hidden_bars);
     }
@@ -6602,18 +6418,18 @@ mod hidden_bars_tests {
     #[test]
     fn hidden_bars_parse_from_a_comma_separated_list() {
         assert_eq!(
-            "tab-bar,status-bar".parse::<HiddenBars>().unwrap(),
-            HiddenBars::from_names(&[TAB_BAR, STATUS_BAR])
+            "tab-bar,sidebar".parse::<HiddenBars>().unwrap(),
+            HiddenBars::from_names(&[TAB_BAR, SIDEBAR])
         );
         assert_eq!("none".parse::<HiddenBars>().unwrap(), HiddenBars::None);
         assert_eq!("all".parse::<HiddenBars>().unwrap(), HiddenBars::All);
         assert_eq!(
-            HiddenBars::from_names(&[TAB_BAR, STATUS_BAR])
+            HiddenBars::from_names(&[TAB_BAR, SIDEBAR])
                 .names()
                 .join(",")
                 .parse::<HiddenBars>()
                 .unwrap(),
-            HiddenBars::from_names(&[TAB_BAR, STATUS_BAR])
+            HiddenBars::from_names(&[TAB_BAR, SIDEBAR])
         );
     }
 
@@ -6625,15 +6441,15 @@ mod hidden_bars_tests {
                 role.map(|role| BTreeMap::from([("role".to_owned(), role.to_owned())]));
             Run::Plugin(RunPluginOrAlias::from_url(url, &configuration, None, None).unwrap())
         };
-        assert!(bar("zellij:bars", Some(STATUS_BAR))
+        assert!(bar("zellij:bars", Some(SIDEBAR))
             .bar_names()
-            .contains(&STATUS_BAR.to_owned()));
+            .contains(&SIDEBAR.to_owned()));
         assert!(bar("zellij:bars", None)
             .bar_names()
             .contains(&TAB_BAR.to_owned()));
-        assert!(bar("zellij:status-bar", None)
+        assert!(bar("zellij:tab-bar", None)
             .bar_names()
-            .contains(&STATUS_BAR.to_owned()));
+            .contains(&TAB_BAR.to_owned()));
         assert_eq!(
             bar("zellij:my-bar", None).bar_names(),
             vec!["zellij:my-bar".to_owned()]
@@ -6641,11 +6457,14 @@ mod hidden_bars_tests {
     }
 
     #[test]
-    fn only_the_status_and_compact_bars_show_the_mode() {
-        assert!(bar_shows_mode(STATUS_BAR));
-        assert!(bar_shows_mode(COMPACT_BAR));
-        assert!(!bar_shows_mode(TAB_BAR));
-        assert_eq!(bar_role_label(STATUS_BAR), Some("status bar"));
+    fn retired_bottom_bars_have_no_native_role() {
+        assert!(!bar_shows_mode("status-bar", true));
+        assert!(!bar_shows_mode("compact-bar", true));
+        assert!(bar_shows_mode(SIDEBAR, false));
+        assert!(bar_shows_mode(TAB_BAR, true));
+        assert!(!bar_shows_mode(TAB_BAR, false));
+        assert_eq!(bar_role_label("status-bar"), None);
+        assert_eq!(bar_role_label("compact-bar"), None);
         assert_eq!(bar_role_label("my-bar"), None);
     }
 }

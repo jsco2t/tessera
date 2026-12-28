@@ -5,9 +5,21 @@ pub const TERMINAL_SIZE: Size = Size {
     rows: 24,
 };
 pub const PROMPT: &[u8] = b"$ ";
+pub const TOP_BAR_WITHOUT_CONTEXTUAL_HELP: &str = r#"
+layout {
+    pane size=1 borderless=true {
+        plugin location="tab-bar" {
+            tab_style "powerline"
+            mode_indicator true
+            contextual_help false
+        }
+    }
+    pane focus=true
+}
+"#;
 
 pub fn start_zellij() -> TestSession {
-    TestRunner::new(TERMINAL_SIZE).start()
+    TestRunner::new(TERMINAL_SIZE).with_top_bar().start()
 }
 
 pub fn claim_first_terminal_and_wait_for_prompt(zellij: &TestSession) -> FakePtyHandle {
@@ -15,42 +27,27 @@ pub fn claim_first_terminal_and_wait_for_prompt(zellij: &TestSession) -> FakePty
     terminal.output(PROMPT);
     zellij.wait_until(
         "first terminal prompt rendered in loaded app",
-        |grid_snapshot| {
-            grid_snapshot.tab_bar_appears()
-                && grid_snapshot.status_bar_appears()
-                && grid_snapshot.cursor_is_at(col(2).row(1))
-        },
+        |grid_snapshot| grid_snapshot.contains("$ ") && grid_snapshot.cursor.is_some(),
     );
     terminal
 }
 
-fn enter_pane_mode_and_wait_for_status_bar(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("status bar shows pane mode", |grid_snapshot| {
-        grid_snapshot.contains("<p> PANE")
-            && grid_snapshot.contains("Fullscreen")
-            && !grid_snapshot.status_bar_appears()
-    });
-}
-
 pub fn split_right_and_wait_for_prompt(zellij: &TestSession) -> FakePtyHandle {
-    enter_pane_mode_and_wait_for_status_bar(zellij);
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("right terminal prompt rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(2))
+        grid_snapshot.cursor_is_at(col(62).row(2))
     });
     terminal
 }
 
 pub fn split_down_and_wait_for_prompt(zellij: &TestSession) -> FakePtyHandle {
-    enter_pane_mode_and_wait_for_status_bar(zellij);
-    zellij.send_stdin(&keys::key('d'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b's']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("lower terminal prompt rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(13))
+        grid_snapshot.cursor_is_at(col(2).row(14))
     });
     terminal
 }

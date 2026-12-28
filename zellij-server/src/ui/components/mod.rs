@@ -204,7 +204,7 @@ impl<'a> UiComponentParser<'a> {
 }
 
 fn parse_flag(stringified: &mut String, flag: char) -> bool {
-    const FLAG_CHARS: [char; 8] = ['x', 'z', 'd', 'h', 'a', 'o', 'n', 'b'];
+    const FLAG_CHARS: [char; 10] = ['x', 'z', 'd', 'h', 'a', 'o', 'n', 'b', 'P', 'S'];
     let prefix_len = stringified
         .chars()
         .take_while(|c| FLAG_CHARS.contains(c))
@@ -236,15 +236,19 @@ pub struct RibbonFlags {
     pub overflow: bool,
     pub unpadded: bool,
     pub open_start: bool,
+    pub powerline: Option<bool>,
 }
 
 fn parse_ribbon_flags(stringified: &mut String) -> RibbonFlags {
+    let powerline = parse_flag(stringified, 'P');
+    let simple = parse_flag(stringified, 'S');
     RibbonFlags {
         hovered: parse_flag(stringified, 'h'),
         alternate: parse_flag(stringified, 'a'),
         overflow: parse_flag(stringified, 'o'),
         unpadded: parse_flag(stringified, 'n'),
         open_start: parse_flag(stringified, 'b'),
+        powerline: (powerline != simple).then_some(powerline),
     }
 }
 

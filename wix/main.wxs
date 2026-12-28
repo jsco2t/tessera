@@ -24,11 +24,6 @@
     Quick install: TesseraWelcomeDlg → [Install] (per-user, no UAC)
     Maintenance:   MaintenanceWelcomeDlg → MaintenanceTypeDlg → VerifyReadyDlg
 
-  Start menu shortcut:
-    A separate feature (StartMenuShortcut), on by default. The welcome dialog's
-    checkbox adds or removes it on every way out of that dialog. Silent installs
-    can leave it out with REMOVE=StartMenuShortcut.
-
   Build:
     wix build wix\main.wxs wix\Tessera.wxl -d Version=X.Y.Z -arch x64
       -ext WixToolset.UI.wixext -o target\wix\tessera-x86_64-pc-windows-msvc.msi
@@ -47,9 +42,6 @@
     <Property Id="WixAppFolder" Value="WixPerUserFolder" />
     <Property Id="WIXUI_INSTALLDIR" Value="APPLICATIONFOLDER" />
 
-    <!-- Bound to the welcome dialog's Start menu shortcut checkbox, checked by default -->
-    <Property Id="STARTMENUSHORTCUT" Value="1" />
-
     <!-- Icon shown in Add/Remove Programs -->
     <Icon Id="TesseraIcon" SourceFile="assets\logo128.ico" />
     <Property Id="ARPPRODUCTICON" Value="TesseraIcon" />
@@ -64,7 +56,6 @@
     <StandardDirectory Id="ProgramFilesFolder">
       <Directory Id="APPLICATIONFOLDER" Name="Tessera" />
     </StandardDirectory>
-    <StandardDirectory Id="ProgramMenuFolder" />
 
     <!-- ===== Custom actions for folder resolution =====
          The stock WixUI_Advanced CAs (WixSetPerUserFolder / WixSetPerMachineFolder)
@@ -95,7 +86,7 @@
     </InstallUISequence>
 
     <!-- ===== Components =====
-         Four components: binary and launcher (always), plus two conditional PATH components.
+         Two conditional PATH components cover per-user and per-machine installs.
          ALLUSERS is set by InstallScopeDlg: 1 for per-machine, empty for per-user.
          Default (quick install without scope dialog): ALLUSERS=2, which is <> 1,
          so path_user activates — correct for the per-user default. -->
@@ -108,80 +99,12 @@
             KeyPath="yes" />
     </Component>
 
-    <!-- tessera-terminal.exe opens the window without a console; it starts tessera.exe next to it -->
-    <Component Id="launcher"
-               Directory="APPLICATIONFOLDER"
-               Guid="E20C270C-92ED-5F8D-BE9B-93B3221B5BA6">
-      <File Id="tessera_terminal_exe"
-            Source="target\release\tessera-terminal.exe"
-            KeyPath="yes" />
+    <Component Id="license" Directory="APPLICATIONFOLDER" Guid="*">
+      <File Id="license_md" Source="LICENSE.md" KeyPath="yes" />
     </Component>
 
-    <!-- Start menu shortcut to the launcher. Its AppUserModelID matches the one the window
-         declares, so the shortcut, its taskbar pin and the running window share one button.
-         HKMU makes the key path follow the install scope chosen at install time (HKCU per
-         user, HKLM per machine), as ProgramMenuFolder does. ICE57 flags this combination
-         because validation can't know the scope; HKMU is Windows Installer's answer for
-         dual-scope packages, and splitting per scope trips ICE38/43/57 instead. -->
-    <Component Id="start_menu_shortcut"
-               Directory="ProgramMenuFolder"
-               Guid="5E080DC2-8B83-5F12-A59A-581509E4A325">
-      <Shortcut Id="tessera_start_menu_shortcut"
-                Name="Tessera"
-                Description="Manage Your Terminal Applications"
-                Target="[APPLICATIONFOLDER]tessera-terminal.exe">
-        <ShortcutProperty Key="System.AppUserModel.ID" Value="tessera.terminal" />
-      </Shortcut>
-      <RegistryValue Root="HKMU"
-                     Key="Software\Tessera"
-                     Name="StartMenuShortcut"
-                     Type="integer"
-                     Value="1"
-                     KeyPath="yes" />
-    </Component>
-
-    <!-- The window registers its toast identity at run time, per user
-         (HKCU\Software\Classes\AppUserModelId\tessera.terminal). Remove it on uninstall for the
-         user who uninstalls. The key path is a per-user marker, as per-user data needs. -->
-    <Component Id="toast_identity_cleanup"
-               Directory="APPLICATIONFOLDER"
-               Guid="CF8738D6-5B49-5E59-9F4B-03BC4AE02F9D">
-      <RegistryValue Root="HKCU"
-                     Key="Software\Tessera"
-                     Name="ToastIdentityCleanup"
-                     Type="integer"
-                     Value="1"
-                     KeyPath="yes" />
-      <RemoveRegistryKey Root="HKCU"
-                         Key="Software\Classes\AppUserModelId\tessera.terminal"
-                         Action="removeOnUninstall" />
-    </Component>
-
-    <Component Id="explorer_item"
-               Directory="APPLICATIONFOLDER"
-               Guid="10B3BCF9-3096-501F-A228-27FA89B5F90E">
-      <RegistryKey Root="HKMU" Key="Software\Classes\Directory\shell\Tessera">
-        <RegistryValue Type="string" Value="Open Tessera here" />
-        <RegistryValue Name="Icon" Type="string" Value="[APPLICATIONFOLDER]tessera-terminal.exe" />
-        <RegistryKey Key="command">
-          <RegistryValue Type="string"
-                         Value="&quot;[APPLICATIONFOLDER]tessera-terminal.exe&quot; --working-directory &quot;%V&quot;" />
-        </RegistryKey>
-      </RegistryKey>
-      <RegistryKey Root="HKMU" Key="Software\Classes\Directory\Background\shell\Tessera">
-        <RegistryValue Type="string" Value="Open Tessera here" />
-        <RegistryValue Name="Icon" Type="string" Value="[APPLICATIONFOLDER]tessera-terminal.exe" />
-        <RegistryKey Key="command">
-          <RegistryValue Type="string"
-                         Value="&quot;[APPLICATIONFOLDER]tessera-terminal.exe&quot; --working-directory &quot;%V&quot;" />
-        </RegistryKey>
-      </RegistryKey>
-      <RegistryValue Root="HKMU"
-                     Key="Software\Tessera"
-                     Name="ExplorerItem"
-                     Type="integer"
-                     Value="1"
-                     KeyPath="yes" />
+    <Component Id="third_party_licenses" Directory="APPLICATIONFOLDER" Guid="*">
+      <File Id="third_party_licenses_md" Source="THIRD_PARTY_LICENSES.md" KeyPath="yes" />
     </Component>
 
     <Component Id="path_machine"
@@ -225,18 +148,10 @@
     <!-- ===== Feature ===== -->
     <Feature Id="MainFeature" Title="Tessera" Level="1">
       <ComponentRef Id="binary" />
-      <ComponentRef Id="launcher" />
-      <ComponentRef Id="toast_identity_cleanup" />
+      <ComponentRef Id="license" />
+      <ComponentRef Id="third_party_licenses" />
       <ComponentRef Id="path_machine" />
       <ComponentRef Id="path_user" />
-    </Feature>
-
-    <Feature Id="StartMenuShortcut" Title="Start menu shortcut" Level="1">
-      <ComponentRef Id="start_menu_shortcut" />
-    </Feature>
-
-    <Feature Id="ExplorerItem" Title="Open Tessera here in Explorer" Level="1">
-      <ComponentRef Id="explorer_item" />
     </Feature>
 
     <!-- ===== Custom UI =====
@@ -296,9 +211,6 @@
         <Control Id="LicenseAcceptedCheckBox" Type="CheckBox" X="20" Y="162" Width="226" Height="18"
                  CheckBoxValue="1" Property="LicenseAccepted"
                  Text="!(loc.WelcomeEulaDlgLicenseAcceptedCheckBox)" />
-        <Control Id="StartMenuShortcutCheckBox" Type="CheckBox" X="20" Y="180" Width="226" Height="18"
-                 CheckBoxValue="1" Property="STARTMENUSHORTCUT"
-                 Text="!(loc.TesseraStartMenuShortcutCheckBox)" />
         <Control Id="LicenseText" Type="ScrollableText" X="20" Y="55" Width="330" Height="103"
                  Sunken="yes" TabSkip="no">
           <Text SourceFile="!(wix.WixUILicenseRtf)" />
@@ -315,8 +227,6 @@
                  ShowCondition="ALLUSERS">
           <Publish Event="SpawnWaitDialog" Value="WaitForCostingDlg"
                    Condition="!(wix.WixUICostingPopupOptOut) OR CostingComplete = 1" />
-          <Publish Event="AddLocal" Value="StartMenuShortcut" Condition="STARTMENUSHORTCUT" />
-          <Publish Event="Remove" Value="StartMenuShortcut" Condition="NOT STARTMENUSHORTCUT" />
           <Publish Event="EndDialog" Value="Return"
                    Condition="OutOfDiskSpace &lt;&gt; 1" />
           <Publish Event="SpawnDialog" Value="OutOfRbDiskDlg"
@@ -336,8 +246,6 @@
                  ShowCondition="NOT ALLUSERS">
           <Publish Event="SpawnWaitDialog" Value="WaitForCostingDlg"
                    Condition="!(wix.WixUICostingPopupOptOut) OR CostingComplete = 1" />
-          <Publish Event="AddLocal" Value="StartMenuShortcut" Condition="STARTMENUSHORTCUT" />
-          <Publish Event="Remove" Value="StartMenuShortcut" Condition="NOT STARTMENUSHORTCUT" />
           <Publish Event="EndDialog" Value="Return"
                    Condition="OutOfDiskSpace &lt;&gt; 1" />
           <Publish Event="SpawnDialog" Value="OutOfRbDiskDlg"
@@ -360,10 +268,6 @@
            Scope dialog sets ALLUSERS, MSIINSTALLPERUSER, and fires our
            folder CAs so InstallDirDlg shows the correct default path.
            ========================================== -->
-      <Publish Dialog="TesseraWelcomeDlg" Control="Advanced"
-               Event="AddLocal" Value="StartMenuShortcut" Condition="STARTMENUSHORTCUT" />
-      <Publish Dialog="TesseraWelcomeDlg" Control="Advanced"
-               Event="Remove" Value="StartMenuShortcut" Condition="NOT STARTMENUSHORTCUT" />
       <Publish Dialog="TesseraWelcomeDlg" Control="Advanced"
                Event="NewDialog" Value="InstallScopeDlg" />
 

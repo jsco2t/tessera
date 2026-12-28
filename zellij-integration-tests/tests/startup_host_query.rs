@@ -4,8 +4,8 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use zellij_integration_tests::{
-    claim_first_terminal_and_wait_for_prompt, keys, start_zellij, HostTerminal, TestRunner,
-    TestSession, TERMINAL_SIZE,
+    claim_first_terminal_and_wait_for_prompt, keys, HostTerminal, TestRunner, TestSession,
+    TERMINAL_SIZE,
 };
 
 const IDLE_BEYOND_SHORT_FLUSH: Duration = Duration::from_millis(150);
@@ -21,27 +21,42 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn start_zellij_with_a_silent_host() -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_host_terminal(HostTerminal::Manual)
+        .start()
+}
+
+fn start_with_lock_binding() -> TestSession {
+    TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
+        .with_config(
+            r#"
+            keybinds {
+                normal { bind "Ctrl g" { SwitchToMode "Locked"; }; }
+                locked { bind "Ctrl g" { SwitchToMode "Normal"; }; }
+            }
+            "#,
+        )
         .start()
 }
 
 fn lock_interface(zellij: &TestSession) {
     zellij.send_stdin(&keys::ctrl('g'));
     zellij.wait_until("interface locked", |grid_snapshot| {
-        grid_snapshot.contains("LOCK") && !grid_snapshot.contains("PANE")
+        grid_snapshot.lines()[0].contains(" LOCKED ")
     });
 }
 
 fn unlock_interface(zellij: &TestSession) {
     zellij.send_stdin(&keys::ctrl('g'));
     zellij.wait_until("interface unlocked", |grid_snapshot| {
-        grid_snapshot.contains("PANE")
+        grid_snapshot.lines()[0].contains(" NORMAL ")
     });
 }
 
 #[test]
 fn fragmented_attach_reply_burst_does_not_leak_into_focused_pane() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     lock_interface(&zellij);
 
@@ -139,7 +154,7 @@ fn startup_replies_arriving_while_a_pane_query_is_forwarded_are_not_handed_to_th
 
 #[test]
 fn theme_query_from_pane_is_answered_when_host_mode_is_unknown() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
 
     terminal.output(b"\x1b[?996n");
@@ -155,7 +170,7 @@ fn theme_query_from_pane_is_answered_when_host_mode_is_unknown() {
 
 #[test]
 fn fragmented_function_key_arrives_intact() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     lock_interface(&zellij);
 
@@ -173,7 +188,7 @@ fn fragmented_function_key_arrives_intact() {
 
 #[test]
 fn normal_typing_is_not_delayed_or_duplicated() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     lock_interface(&zellij);
 
@@ -203,8 +218,7 @@ fn a_detaching_client_waits_for_the_host_to_stop_reporting_and_drops_input_meanw
     terminal.disable_echo();
     zellij.send_stdin(PRIMARY_DA_REPLY);
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('d'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'd']);
     zellij.wait_until_raw_output(
         "the client turned host reporting off and asked the host to confirm",
         |bytes| contains_bytes(bytes, EXIT_QUERY),

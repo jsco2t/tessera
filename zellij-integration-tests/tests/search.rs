@@ -2,13 +2,16 @@
 
 use insta::assert_snapshot;
 use zellij_integration_tests::{
-    claim_first_terminal_and_wait_for_prompt, keys, normalized, start_zellij, FakePtyHandle,
-    TestRunner, TestSession, TERMINAL_SIZE,
+    claim_first_terminal_and_wait_for_prompt, keys, normalized, FakePtyHandle, LayoutInfo,
+    TestRunner, TestSession, TERMINAL_SIZE, TOP_BAR_WITHOUT_CONTEXTUAL_HELP,
 };
 
-fn start_zellij_with_full_frames() -> TestSession {
+fn start_search_session(config: &str) -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
-        .with_config("pane_frame_style \"full\"")
+        .with_layout(LayoutInfo::Stringified(
+            TOP_BAR_WITHOUT_CONTEXTUAL_HELP.to_owned(),
+        ))
+        .with_config(config)
         .start()
 }
 
@@ -42,21 +45,20 @@ fn fill_pane_with_two_matches(zellij: &TestSession) -> FakePtyHandle {
 }
 
 fn enter_search_for_needle(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('s'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'/']);
     zellij.wait_until("search input mode active", |grid_snapshot| {
-        grid_snapshot.contains("ENTERING SEARCH TERM")
+        grid_snapshot.lines()[0].contains(" ENTER SEARCH ")
     });
     zellij.send_stdin(b"NEEDLE");
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("search navigation mode active", |grid_snapshot| {
-        grid_snapshot.contains("PgDn|PgUp")
+        grid_snapshot.lines()[0].contains(" SEARCH ")
     });
 }
 
 #[test]
 fn search_input_jumps_to_a_match() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_search_session("");
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     for line in 1..=40 {
         let content = if line == 5 {
@@ -70,17 +72,14 @@ fn search_input_jumps_to_a_match() {
         grid_snapshot.contains("line40") && !grid_snapshot.contains("line05")
     });
 
-    zellij.send_stdin(&keys::ctrl('s'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'/']);
     zellij.wait_until("search input mode active", |grid_snapshot| {
-        grid_snapshot.contains("ENTERING SEARCH TERM")
+        grid_snapshot.lines()[0].contains(" ENTER SEARCH ")
     });
     zellij.send_stdin(b"NEEDLE");
 
     let grid_snapshot = zellij.wait_until("scrolled to the typed match", |grid_snapshot| {
-        grid_snapshot.contains("line05")
-            && grid_snapshot.contains("ENTERING SEARCH TERM")
-            && grid_snapshot.contains("SCROLL 15/19")
+        grid_snapshot.contains("line05") && grid_snapshot.lines()[0].contains(" ENTER SEARCH ")
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -88,7 +87,7 @@ fn search_input_jumps_to_a_match() {
 
 #[test]
 fn search_up_to_previous_match() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_search_session("");
     fill_pane_with_two_matches(&zellij);
     enter_search_for_needle(&zellij);
 
@@ -98,8 +97,8 @@ fn search_up_to_previous_match() {
     let grid_snapshot =
         zellij.wait_until("upper match revealed by searching up", |grid_snapshot| {
             grid_snapshot.contains("NEEDLE upper")
-                && grid_snapshot.contains("PgDn|PgUp")
-                && grid_snapshot.contains("SCROLL 15/19")
+                && grid_snapshot.lines()[0].contains(" SEARCH ")
+                && grid_snapshot.lines()[0].contains("[ SCROLL 14/18 ]")
         });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -107,14 +106,14 @@ fn search_up_to_previous_match() {
 
 #[test]
 fn search_down_to_next_match() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_search_session("");
     fill_pane_with_two_matches(&zellij);
     enter_search_for_needle(&zellij);
 
     zellij.send_stdin(&keys::key('p'));
     zellij.send_stdin(&keys::key('p'));
     zellij.wait_until("upper match revealed by searching up", |grid_snapshot| {
-        grid_snapshot.contains("NEEDLE upper") && grid_snapshot.contains("SCROLL 15/19")
+        grid_snapshot.contains("NEEDLE upper")
     });
 
     zellij.send_stdin(&keys::key('n'));
@@ -123,8 +122,7 @@ fn search_down_to_next_match() {
         zellij.wait_until("lower match revealed by searching down", |grid_snapshot| {
             grid_snapshot.contains("NEEDLE lower")
                 && !grid_snapshot.contains("NEEDLE upper")
-                && grid_snapshot.contains("SCROLL 6/19")
-                && grid_snapshot.contains("PgDn|PgUp")
+                && grid_snapshot.lines()[0].contains(" SEARCH ")
         });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -132,7 +130,7 @@ fn search_down_to_next_match() {
 
 #[test]
 fn search_toggle_case_sensitivity() {
-    let mut zellij = start_zellij_with_full_frames();
+    let mut zellij = start_search_session("pane_frame_style \"full\"");
     enter_search_on_visible_match_with_full_frames(&zellij);
 
     zellij.send_stdin(&keys::key('c'));
@@ -146,7 +144,7 @@ fn search_toggle_case_sensitivity() {
 
 #[test]
 fn search_toggle_wrap() {
-    let mut zellij = start_zellij_with_full_frames();
+    let mut zellij = start_search_session("pane_frame_style \"full\"");
     enter_search_on_visible_match_with_full_frames(&zellij);
 
     zellij.send_stdin(&keys::key('w'));
@@ -160,7 +158,7 @@ fn search_toggle_wrap() {
 
 #[test]
 fn search_toggle_whole_word() {
-    let mut zellij = start_zellij_with_full_frames();
+    let mut zellij = start_search_session("pane_frame_style \"full\"");
     enter_search_on_visible_match_with_full_frames(&zellij);
 
     zellij.send_stdin(&keys::key('o'));

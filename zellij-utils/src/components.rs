@@ -19,6 +19,8 @@ pub enum HostResponse {
     Text(String),
     TextResult(Result<String, String>),
     UnitResult(Result<(), String>),
+    Worktree(Result<crate::worktrees::WorktreeSession, String>),
+    Worktrees(Result<Vec<crate::worktrees::WorktreeSession>, String>),
     Pane(Option<PaneId>),
     Tab(Option<usize>),
     Tabs(Vec<usize>),

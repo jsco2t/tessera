@@ -39,8 +39,7 @@ fn item_state(actions: &[ContextMenuAction], context: &ContextMenuContext) -> It
             ContextMenuAction::ClickedPane(
                 ClickedPaneAction::ToggleMute
                 | ClickedPaneAction::ToggleWatch
-                | ClickedPaneAction::ToggleIgnoreOutput
-                | ClickedPaneAction::PasteFromClipboard,
+                | ClickedPaneAction::ToggleIgnoreOutput,
             ) if !matches!(context.target_pane_id(), Some(PaneId::Terminal(_))) => {
                 return ItemState::Hidden;
             },
@@ -112,20 +111,11 @@ impl ContextMenuPlugin {
                         continue;
                     }
                     let mut item = MenuItem::new(label.clone());
-                    let pastes = actions.iter().any(|action| {
-                        matches!(
-                            action,
-                            ContextMenuAction::ClickedPane(ClickedPaneAction::PasteFromClipboard)
-                        )
-                    });
-                    let shortcut = if pastes {
-                        context.paste_shortcut.clone()
-                    } else {
-                        self.mode_info
-                            .as_ref()
-                            .and_then(|mode_info| shortcut_for(mode_info, actions))
-                    };
-                    if let Some(shortcut) = shortcut {
+                    if let Some(shortcut) = self
+                        .mode_info
+                        .as_ref()
+                        .and_then(|mode_info| shortcut_for(mode_info, actions))
+                    {
                         item = item.shortcut(shortcut);
                     }
                     if state == ItemState::Disabled {
@@ -279,7 +269,6 @@ mod tests {
             line: 0,
             column: 0,
             client_id: 1,
-            paste_shortcut: None,
         };
         let pinned = [pane(ClickedPaneAction::TogglePinned)];
         let close_pane = [pane(ClickedPaneAction::CloseFocus)];

@@ -1,4 +1,4 @@
-use crate::os_input_output::SignalEvent;
+use crate::os_input_output::{ConnectWait, SignalEvent};
 
 use async_trait::async_trait;
 use signal_hook::consts::signal::*;
@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use std::io;
 use std::io::Write;
 use std::path::Path;
+use std::sync::{atomic::AtomicBool, Arc};
 use zellij_utils::ipc::{IpcReceiverWithContext, IpcSenderWithContext};
 
 /// Async signal listener that maps Unix signals to `SignalEvent` variants.
@@ -46,15 +47,19 @@ impl crate::os_input_output::AsyncSignals for AsyncSignalListener {
 }
 
 /// Blocking signal iterator that maps Unix signals to `SignalEvent` variants.
-/// Used by `handle_signals()` on a dedicated thread.
+/// Used by the local client on a dedicated thread.
 pub(crate) struct BlockingSignalIterator {
     signals: Signals,
 }
 
 impl BlockingSignalIterator {
-    pub fn new(_resize_receiver: Option<std::sync::mpsc::Receiver<()>>) -> io::Result<Self> {
+    pub fn new(
+        _resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
+        _stopped: Arc<AtomicBool>,
+    ) -> io::Result<(Self, impl FnOnce() + Send + 'static)> {
         let signals = Signals::new([SIGWINCH, SIGTERM, SIGINT, SIGQUIT, SIGHUP])?;
-        Ok(Self { signals })
+        let handle = signals.handle();
+        Ok((Self { signals }, move || handle.close()))
     }
 }
 
@@ -79,7 +84,7 @@ impl Iterator for BlockingSignalIterator {
 /// Connects to the server at `path`, waiting for it to start listening.
 pub(crate) fn connect_ipc(
     path: &Path,
-    give_up_after: Option<std::time::Duration>,
+    wait: ConnectWait,
 ) -> std::io::Result<(
     IpcSenderWithContext<zellij_utils::ipc::ClientToServerMsg>,
     IpcReceiverWithContext<zellij_utils::ipc::ServerToClientMsg>,
@@ -89,10 +94,12 @@ pub(crate) fn connect_ipc(
         match zellij_utils::consts::ipc_connect(path) {
             Ok(socket) => break socket,
             Err(e) => {
-                if let Some(limit) = give_up_after {
-                    if e.kind() == io::ErrorKind::NotFound || started.elapsed() >= limit {
-                        return Err(e);
-                    }
+                if (matches!(wait, ConnectWait::Running(_)) && e.kind() == io::ErrorKind::NotFound)
+                    || wait
+                        .timeout()
+                        .is_some_and(|limit| started.elapsed() >= limit)
+                {
+                    return Err(e);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50))
             },
@@ -127,12 +134,31 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn managed_startup_waits_for_the_socket_until_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = Duration::from_millis(150);
+        let started = Instant::now();
+        let error = connect_ipc(
+            &dir.path().join("not-yet-bound"),
+            ConnectWait::Startup(Some(limit)),
+        )
+        .err()
+        .expect("the server never bound a socket");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(started.elapsed() >= limit);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
     fn a_session_whose_socket_is_gone_is_reported_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let started = Instant::now();
-        let error = connect_ipc(&dir.path().join("gone"), Some(Duration::from_secs(30)))
-            .err()
-            .expect("there is nothing to connect to");
+        let error = connect_ipc(
+            &dir.path().join("gone"),
+            ConnectWait::Running(Duration::from_secs(30)),
+        )
+        .err()
+        .expect("there is nothing to connect to");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(
@@ -149,7 +175,7 @@ mod tests {
         assert!(path.exists());
         let limit = Duration::from_millis(300);
         let started = Instant::now();
-        let error = connect_ipc(&path, Some(limit))
+        let error = connect_ipc(&path, ConnectWait::Running(limit))
             .err()
             .expect("nobody listens on a stale socket");
         assert_ne!(error.kind(), io::ErrorKind::NotFound);
@@ -163,6 +189,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("live");
         let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        assert!(connect_ipc(&path, Some(Duration::from_secs(5))).is_ok());
+        assert!(connect_ipc(&path, ConnectWait::Running(Duration::from_secs(5))).is_ok());
     }
 }

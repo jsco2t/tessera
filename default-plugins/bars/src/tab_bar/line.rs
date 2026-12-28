@@ -6,6 +6,7 @@ use crate::session_indicator::SessionIndicator;
 use crate::tab_bar::{LinePart, ARROW_SEPARATOR};
 use zellij_tile::graphemes::display_width;
 use zellij_tile::prelude::*;
+use zellij_tile::ui_components::serialize_ribbon_with_style;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TabLineHover {
@@ -21,14 +22,14 @@ fn dim_style() -> PaintStyle {
     PaintStyle::new().dimmed()
 }
 
-fn more_tabs_ribbon(more_text: &str, dimmed: bool) -> String {
+fn more_tabs_ribbon(more_text: &str, dimmed: bool, powerline: Option<bool>) -> String {
     let ribbon = Text::from(more_text).unpadded();
     let ribbon = if dimmed {
         ribbon.italic_all().unbold_all()
     } else {
         ribbon
     };
-    serialize_ribbon(&ribbon)
+    serialize_ribbon_with_style(&ribbon, powerline)
 }
 
 fn populate_tabs_in_tab_line(
@@ -38,6 +39,7 @@ fn populate_tabs_in_tab_line(
     cols: usize,
     capabilities: PluginCapabilities,
     dimmed: bool,
+    powerline: Option<bool>,
 ) {
     let mut middle_size = get_current_title_len(tabs_to_render);
 
@@ -53,6 +55,7 @@ fn populate_tabs_in_tab_line(
             tab_separator(capabilities),
             left_more_tab_index,
             dimmed,
+            powerline,
         );
 
         let right_more_tab_index = left_count + tabs_to_render.len();
@@ -61,6 +64,7 @@ fn populate_tabs_in_tab_line(
             tab_separator(capabilities),
             right_more_tab_index,
             dimmed,
+            powerline,
         );
 
         let total_size = collapsed_left.len + middle_size + collapsed_right.len;
@@ -122,6 +126,7 @@ fn left_more_message(
     separator: &str,
     tab_index: usize,
     dimmed: bool,
+    powerline: Option<bool>,
 ) -> LinePart {
     if tab_count_to_the_left == 0 {
         return LinePart::default();
@@ -133,7 +138,7 @@ fn left_more_message(
     };
     let more_text_len = display_width(&more_text) + 2 * display_width(separator);
     LinePart {
-        part: more_tabs_ribbon(&more_text, dimmed),
+        part: more_tabs_ribbon(&more_text, dimmed, powerline),
         len: more_text_len,
         tab_index: Some(tab_index),
     }
@@ -144,6 +149,7 @@ fn right_more_message(
     separator: &str,
     tab_index: usize,
     dimmed: bool,
+    powerline: Option<bool>,
 ) -> LinePart {
     if tab_count_to_the_right == 0 {
         return LinePart::default();
@@ -155,7 +161,7 @@ fn right_more_message(
     };
     let more_text_len = display_width(&more_text) + 2 * display_width(separator);
     LinePart {
-        part: more_tabs_ribbon(&more_text, dimmed),
+        part: more_tabs_ribbon(&more_text, dimmed, powerline),
         len: more_text_len,
         tab_index: Some(tab_index),
     }
@@ -279,6 +285,7 @@ pub fn tab_line(
     let TabLineConfig {
         session_name,
         capabilities,
+        powerline,
         hide_session_name,
         session_indicator,
         active_pane_scroll,
@@ -410,6 +417,7 @@ pub fn tab_line(
             cols.saturating_sub(non_tab_len),
             capabilities,
             dimmed,
+            powerline,
         );
     }
     prefix.append(&mut tabs_to_render);
@@ -422,7 +430,8 @@ pub fn tab_line(
     } else {
         is_alternate_tab
     };
-    let new_tab_button = new_tab_button_line_part(capabilities, new_tab_button_hovered, dimmed);
+    let new_tab_button =
+        new_tab_button_line_part(capabilities, new_tab_button_hovered, dimmed, powerline);
     let used = prefix.iter().map(|p| p.len).sum::<usize>();
     let current_indicator_len = swap_layout_indicator.as_ref().map(|s| s.len).unwrap_or(0);
     let room = cols
@@ -521,6 +530,7 @@ fn new_tab_button_line_part(
     capabilities: PluginCapabilities,
     hovered: bool,
     dimmed: bool,
+    powerline: Option<bool>,
 ) -> LinePart {
     let separator = tab_separator(capabilities);
     let separator_width = display_width(separator);
@@ -534,7 +544,7 @@ fn new_tab_button_line_part(
         ribbon
     };
     LinePart {
-        part: serialize_ribbon(&ribbon),
+        part: serialize_ribbon_with_style(&ribbon, powerline),
         len: display_width(text) + (separator_width * 2) + 2,
         tab_index: None,
     }
@@ -550,6 +560,7 @@ pub type TabLineOutput = (
 pub struct TabLineConfig<'a> {
     pub session_name: Option<&'a str>,
     pub capabilities: PluginCapabilities,
+    pub powerline: Option<bool>,
     pub hide_session_name: bool,
     pub session_indicator: &'a SessionIndicator,
     pub active_pane_scroll: Option<(usize, usize)>,

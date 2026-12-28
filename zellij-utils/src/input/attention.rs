@@ -8,6 +8,10 @@ pub const DEFAULT_DONE_THRESHOLD_SECS: u64 = 10;
 pub const DEFAULT_IDLE_ACTIVITY_SECS: u64 = 10;
 pub const DEFAULT_IDLE_SILENCE_SECS: u64 = 3;
 
+pub(crate) fn is_badge_colors_node(name: &str) -> bool {
+    matches!(name, "badge_colors" | "tray_badge_colors")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum IdleRuleScope {
     #[default]
@@ -57,12 +61,6 @@ impl StartupCard {
     }
 }
 
-pub const POPUP_STATUSES: [AttentionStatus; 3] = [
-    AttentionStatus::NeedsYou,
-    AttentionStatus::Failed,
-    AttentionStatus::Done,
-];
-
 pub const BADGE_STATUSES: [AttentionStatus; 6] = [
     AttentionStatus::NeedsYou,
     AttentionStatus::Failed,
@@ -71,43 +69,6 @@ pub const BADGE_STATUSES: [AttentionStatus; 6] = [
     AttentionStatus::Quiet,
     AttentionStatus::NewOutput,
 ];
-
-pub const DEFAULT_BADGE_STATUSES: [AttentionStatus; 4] = [
-    AttentionStatus::NeedsYou,
-    AttentionStatus::Failed,
-    AttentionStatus::Done,
-    AttentionStatus::Working,
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub struct StatusSet {
-    bits: u8,
-}
-
-impl StatusSet {
-    fn bit(status: AttentionStatus) -> u8 {
-        1 << (status as u8)
-    }
-    pub fn of(statuses: &[AttentionStatus]) -> Self {
-        statuses
-            .iter()
-            .fold(StatusSet::default(), |set, status| set.with(*status, true))
-    }
-    pub fn with(self, status: AttentionStatus, on: bool) -> Self {
-        let bits = if on {
-            self.bits | Self::bit(status)
-        } else {
-            self.bits & !Self::bit(status)
-        };
-        StatusSet { bits }
-    }
-    pub fn includes(&self, status: AttentionStatus) -> bool {
-        self.bits & Self::bit(status) != 0
-    }
-    pub fn is_empty(&self) -> bool {
-        self.bits == 0
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StatusMap<T> {
@@ -264,12 +225,9 @@ pub struct AttentionConfig {
     pub idle_activity_secs: Option<u64>,
     pub idle_silence_secs: Option<u64>,
     pub startup_card: Option<StartupCard>,
-    pub tray_icon: Option<bool>,
     pub enabled: Option<bool>,
-    pub desktop_notifications: StatusMap<bool>,
-    pub tray_badge: StatusMap<bool>,
-    pub tray_badge_colors: StatusMap<[u8; 3]>,
-    pub notification_details: Option<bool>,
+    #[serde(default, alias = "tray_badge_colors")]
+    pub badge_colors: StatusMap<[u8; 3]>,
 }
 
 fn kdl_error(message: String, node: &KdlNode) -> ConfigError {
@@ -339,40 +297,6 @@ impl AttentionConfig {
             StartupCard::Never
         }
     }
-    pub fn tray_icon(&self) -> bool {
-        self.tray_icon.unwrap_or(true)
-    }
-    pub fn desktop_notifications(&self) -> StatusSet {
-        if !self.enabled() {
-            return StatusSet::default();
-        }
-        POPUP_STATUSES
-            .iter()
-            .fold(StatusSet::default(), |set, status| {
-                set.with(
-                    *status,
-                    self.desktop_notifications.get(*status).unwrap_or(true),
-                )
-            })
-    }
-    pub fn tray_badge(&self) -> StatusSet {
-        if !self.enabled() {
-            return StatusSet::default();
-        }
-        BADGE_STATUSES
-            .iter()
-            .fold(StatusSet::default(), |set, status| {
-                let default = DEFAULT_BADGE_STATUSES.contains(status);
-                set.with(*status, self.tray_badge.get(*status).unwrap_or(default))
-            })
-    }
-    pub fn tray_badge_color(&self, status: AttentionStatus) -> Option<[u8; 3]> {
-        self.tray_badge_colors.get(status)
-    }
-    pub fn notification_details(&self) -> bool {
-        self.notification_details.unwrap_or(true)
-    }
-
     pub fn from_kdl(kdl: &KdlNode) -> Result<Self, ConfigError> {
         let mut config = AttentionConfig::default();
         let Some(children) = kdl.children() else {
@@ -405,20 +329,15 @@ impl AttentionConfig {
                             )
                         })?);
                 },
-                "tray_icon" => config.tray_icon = Some(bool_value(node)?),
                 "enabled" => config.enabled = Some(bool_value(node)?),
-                "notification_details" => config.notification_details = Some(bool_value(node)?),
-                "desktop_notifications" => {
-                    config.desktop_notifications =
-                        status_children(node, &POPUP_STATUSES, bool_value)?;
+                name if is_badge_colors_node(name) => {
+                    config.badge_colors = config.badge_colors.merge(&status_children(
+                        node,
+                        &BADGE_STATUSES,
+                        colour_value,
+                    )?);
                 },
-                "tray_badge" => {
-                    config.tray_badge = status_children(node, &BADGE_STATUSES, bool_value)?;
-                },
-                "tray_badge_colors" => {
-                    config.tray_badge_colors =
-                        status_children(node, &BADGE_STATUSES, colour_value)?;
-                },
+                "tray_icon" | "notification_details" | "desktop_notifications" | "tray_badge" => {},
                 other => {
                     return Err(kdl_error(
                         format!("Unknown attention setting \"{}\"", other),
@@ -468,27 +387,14 @@ impl AttentionConfig {
         if let Some(v) = self.startup_card {
             push("startup_card", KdlValue::String(v.as_str().to_owned()));
         }
-        if let Some(v) = self.tray_icon {
-            push("tray_icon", KdlValue::Bool(v));
-        }
         if let Some(v) = self.enabled {
             push("enabled", KdlValue::Bool(v));
         }
-        if let Some(v) = self.notification_details {
-            push("notification_details", KdlValue::Bool(v));
+        if let Some(colors) = status_block("badge_colors", &self.badge_colors, |colour| {
+            KdlValue::String(colour_text(colour))
+        }) {
+            children.nodes_mut().push(colors);
         }
-        let blocks = [
-            status_block(
-                "desktop_notifications",
-                &self.desktop_notifications,
-                KdlValue::Bool,
-            ),
-            status_block("tray_badge", &self.tray_badge, KdlValue::Bool),
-            status_block("tray_badge_colors", &self.tray_badge_colors, |colour| {
-                KdlValue::String(colour_text(colour))
-            }),
-        ];
-        children.nodes_mut().extend(blocks.into_iter().flatten());
         node.set_children(children);
         Some(node)
     }
@@ -504,14 +410,8 @@ impl AttentionConfig {
             idle_activity_secs: other.idle_activity_secs.or(self.idle_activity_secs),
             idle_silence_secs: other.idle_silence_secs.or(self.idle_silence_secs),
             startup_card: other.startup_card.or(self.startup_card),
-            tray_icon: other.tray_icon.or(self.tray_icon),
             enabled: other.enabled.or(self.enabled),
-            desktop_notifications: self
-                .desktop_notifications
-                .merge(&other.desktop_notifications),
-            tray_badge: self.tray_badge.merge(&other.tray_badge),
-            tray_badge_colors: self.tray_badge_colors.merge(&other.tray_badge_colors),
-            notification_details: other.notification_details.or(self.notification_details),
+            badge_colors: self.badge_colors.merge(&other.badge_colors),
         }
     }
 }
@@ -537,15 +437,7 @@ mod tests {
         assert_eq!(config.idle_activity_secs(), 10);
         assert_eq!(config.idle_silence_secs(), 3);
         assert_eq!(config.startup_card(), StartupCard::Attention);
-        assert!(config.tray_icon());
         assert!(config.enabled());
-        assert_eq!(
-            config.desktop_notifications(),
-            StatusSet::of(&POPUP_STATUSES)
-        );
-        assert_eq!(config.tray_badge(), StatusSet::of(&DEFAULT_BADGE_STATUSES));
-        assert_eq!(config.tray_badge_color(AttentionStatus::Failed), None);
-        assert!(config.notification_details());
         assert_eq!(config.to_kdl(), None);
     }
 
@@ -563,20 +455,10 @@ mod tests {
                 idle_activity_secs 20
                 idle_silence_secs 4
                 startup_card "never"
-                tray_icon false
                 enabled false
-                desktop_notifications {
-                    needs_you true
-                    done false
-                }
-                tray_badge {
-                    working false
-                    quiet true
-                }
                 tray_badge_colors {
                     failed "#112233"
                 }
-                notification_details false
             }
             "##,
         )
@@ -588,23 +470,13 @@ mod tests {
         assert_eq!(config.done_threshold_secs(), 5);
         assert!(!config.track_commands());
         assert_eq!(config.startup_card(), StartupCard::Never);
-        assert!(!config.tray_icon());
         assert!(!config.enabled());
-        assert_eq!(config.desktop_notifications(), StatusSet::default());
-        assert_eq!(config.tray_badge(), StatusSet::default());
-        assert_eq!(
-            config.desktop_notifications,
-            StatusMap {
-                needs_you: Some(true),
-                done: Some(false),
-                ..Default::default()
-            }
-        );
-        assert_eq!(
-            config.tray_badge_color(AttentionStatus::Failed),
-            Some([0x11, 0x22, 0x33])
-        );
-        assert!(!config.notification_details());
+        assert_eq!(config.badge_colors.failed, Some([0x11, 0x22, 0x33]));
+        assert!(config
+            .to_kdl()
+            .unwrap()
+            .to_string()
+            .contains("badge_colors"));
         let reparsed = AttentionConfig::from_kdl(&config.to_kdl().unwrap()).unwrap();
         assert_eq!(config, reparsed);
     }
@@ -616,11 +488,7 @@ mod tests {
         assert!(parse("attention {\n idle_silence_secs -1\n}").is_err());
         assert!(parse("attention {\n colour true\n}").is_err());
         assert!(parse("attention {\n startup_card \"sometimes\"\n}").is_err());
-        assert!(parse("attention {\n desktop_notifications {\n working true\n }\n}").is_err());
-        assert!(parse("attention {\n desktop_notifications {\n done \"no\"\n }\n}").is_err());
-        assert!(parse("attention {\n tray_badge {\n idle true\n }\n}").is_err());
-        assert!(parse("attention {\n tray_badge_colors {\n done \"red\"\n }\n}").is_err());
-        assert!(parse("attention {\n tray_icon \"no\"\n}").is_err());
+        assert!(parse("attention {\n badge_colors {\n done \"red\"\n }\n}").is_err());
         assert!(parse("attention {\n enabled \"off\"\n}").is_err());
     }
 
@@ -636,28 +504,15 @@ mod tests {
         assert!(!config.host_status());
         assert!(!config.track_commands());
         assert_eq!(config.startup_card(), StartupCard::Never);
-        assert!(config.desktop_notifications().is_empty());
-        assert!(config.tray_badge().is_empty());
         let merged = config.merge(parse("attention {\n enabled true\n}").unwrap());
         assert!(merged.enabled());
         assert!(merged.frame_markers());
         assert!(merged.track_commands());
         assert_eq!(merged.startup_card(), StartupCard::Always);
-        assert_eq!(
-            merged.desktop_notifications(),
-            StatusSet::of(&POPUP_STATUSES)
-        );
     }
 
     #[test]
-    fn a_status_set_holds_each_status_on_its_own() {
-        let set = StatusSet::of(&[AttentionStatus::NeedsYou, AttentionStatus::Done]);
-        assert!(set.includes(AttentionStatus::NeedsYou));
-        assert!(set.includes(AttentionStatus::Done));
-        assert!(!set.includes(AttentionStatus::Failed));
-        let set = set.with(AttentionStatus::NeedsYou, false);
-        assert!(!set.includes(AttentionStatus::NeedsYou));
-        assert!(set.with(AttentionStatus::Done, false).is_empty());
+    fn status_colours_parse_and_serialize() {
         assert_eq!(parse_colour("#FF8c00"), Some([255, 140, 0]));
         assert_eq!(parse_colour("ff8c00"), None);
         assert_eq!(parse_colour("#ff8c0"), None);
@@ -672,10 +527,5 @@ mod tests {
         let merged = base.merge(other);
         assert_eq!(merged.host_status, Some(false));
         assert_eq!(merged.idle_silence_secs, Some(2));
-        let base = parse("attention {\n tray_badge {\n done false\n working false\n }\n}").unwrap();
-        let other = parse("attention {\n tray_badge {\n done true\n }\n}").unwrap();
-        let merged = base.merge(other);
-        assert_eq!(merged.tray_badge.done, Some(true));
-        assert_eq!(merged.tray_badge.working, Some(false));
     }
 }

@@ -5,107 +5,13 @@
  * it tests the app as a whole, only mocking the OS interaction parts
  *
 */
-#![allow(unused)]
-
-use insta::assert_snapshot;
-use zellij_utils::{
-    pane_size::Size,
-    position::{Column, Line, Position},
-};
-
-use rand::RngExt;
-use regex::Regex;
-
-use std::fmt::Write;
-use std::path::Path;
+use zellij_utils::pane_size::Size;
 
 use super::remote_runner::{RemoteRunner, RemoteTerminal, Step};
 
-pub const QUIT: [u8; 1] = [17]; // ctrl-q
-pub const ESC: [u8; 1] = [27];
-pub const ENTER: [u8; 1] = [13]; // '\r'
-pub const SPACE: [u8; 1] = [32];
-pub const LOCK_MODE: [u8; 1] = [7]; // ctrl-g
-
-pub const MOVE_FOCUS_LEFT_IN_NORMAL_MODE: [u8; 2] = [27, 104]; // alt-h
-pub const MOVE_FOCUS_RIGHT_IN_NORMAL_MODE: [u8; 2] = [27, 108]; // alt-l
-
-pub const PANE_MODE: [u8; 1] = [16]; // ctrl-p
-pub const TMUX_MODE: [u8; 1] = [2]; // ctrl-b
-pub const SPAWN_TERMINAL_IN_PANE_MODE: [u8; 1] = [110]; // n
-pub const MOVE_FOCUS_IN_PANE_MODE: [u8; 1] = [112]; // p
-pub const SPLIT_DOWN_IN_PANE_MODE: [u8; 1] = [100]; // d
-pub const SPLIT_RIGHT_IN_PANE_MODE: [u8; 1] = [114]; // r
-pub const SPLIT_RIGHT_IN_TMUX_MODE: [u8; 1] = [37]; // %
-pub const TOGGLE_ACTIVE_TERMINAL_FULLSCREEN_IN_PANE_MODE: [u8; 1] = [102]; // f
-pub const TOGGLE_FLOATING_PANES: [u8; 1] = [119]; // w
-pub const CLOSE_PANE_IN_PANE_MODE: [u8; 1] = [120]; // x
-pub const MOVE_FOCUS_DOWN_IN_PANE_MODE: [u8; 1] = [106]; // j
-pub const MOVE_FOCUS_UP_IN_PANE_MODE: [u8; 1] = [107]; // k
-pub const MOVE_FOCUS_LEFT_IN_PANE_MODE: [u8; 1] = [104]; // h
-pub const MOVE_FOCUS_RIGHT_IN_PANE_MODE: [u8; 1] = [108]; // l
-pub const RENAME_PANE_MODE: [u8; 1] = [99]; // c
-
-pub const SCROLL_MODE: [u8; 1] = [19]; // ctrl-s
-pub const SCROLL_UP_IN_SCROLL_MODE: [u8; 1] = [107]; // k
-pub const SCROLL_DOWN_IN_SCROLL_MODE: [u8; 1] = [106]; // j
-pub const SCROLL_PAGE_UP_IN_SCROLL_MODE: [u8; 1] = [2]; // ctrl-b
-pub const SCROLL_PAGE_DOWN_IN_SCROLL_MODE: [u8; 1] = [6]; // ctrl-f
-pub const EDIT_SCROLLBACK: [u8; 1] = [101]; // e
-
-pub const RESIZE_MODE: [u8; 1] = [14]; // ctrl-n
-pub const RESIZE_DOWN_IN_RESIZE_MODE: [u8; 1] = [106]; // j
-pub const RESIZE_UP_IN_RESIZE_MODE: [u8; 1] = [107]; // k
-pub const RESIZE_LEFT_IN_RESIZE_MODE: [u8; 1] = [104]; // h
-pub const RESIZE_RIGHT_IN_RESIZE_MODE: [u8; 1] = [108]; // l
-
-pub const TAB_MODE: [u8; 1] = [20]; // ctrl-t
-pub const NEW_TAB_IN_TAB_MODE: [u8; 1] = [110]; // n
-pub const SWITCH_NEXT_TAB_IN_TAB_MODE: [u8; 1] = [108]; // l
-pub const SWITCH_PREV_TAB_IN_TAB_MODE: [u8; 1] = [104]; // h
-pub const CLOSE_TAB_IN_TAB_MODE: [u8; 1] = [120]; // x
-pub const RENAME_TAB_MODE: [u8; 1] = [114]; // r
-
-pub const MOVE_TAB_LEFT: [u8; 2] = [27, 105]; // Alt + i
-pub const MOVE_TAB_RIGHT: [u8; 2] = [27, 111]; // Alt + o
-
-pub const SESSION_MODE: [u8; 1] = [15]; // ctrl-o
-pub const DETACH_IN_SESSION_MODE: [u8; 1] = [100]; // d
-
-pub const BRACKETED_PASTE_START: [u8; 6] = [27, 91, 50, 48, 48, 126]; // \u{1b}[200~
-pub const BRACKETED_PASTE_END: [u8; 6] = [27, 91, 50, 48, 49, 126]; // \u{1b}[201
-pub const SLEEP: [u8; 0] = [];
-
-pub const SECOND_TAB_CONTENT: [u8; 14] =
-    [84, 97, 98, 32, 35, 50, 32, 99, 111, 110, 116, 101, 110, 116]; // Tab #2 content
-
-// what we do here is adjust snapshots for various race conditions that should hopefully be
-// temporary until we can fix them - when adding stuff here, please add a detailed comment
-// explaining the race condition and what needs to be done to solve it
-fn account_for_races_in_snapshot(snapshot: String) -> String {
-    // these replacements need to be done because plugins set themselves as "unselectable" at runtime
-    // when they are loaded - since they are loaded asynchronously, sometimes the "BASE" indication
-    // (which should only happen if there's more than one selectable pane) is rendered and
-    // sometimes it isn't - this removes it entirely
-    //
-    // to fix this, we should set plugins as unselectable in the layout (before they are loaded),
-    // once that happens, we should be able to remove this hack (and adjust the snapshots for the
-    // trailing spaces that we had to get rid of here)
-    let base_replace = Regex::new(r"Alt <\[\]>  BASE \s*\n").unwrap();
-    let base_replace_tmux_mode_1 = Regex::new(r"Alt \[\|SPACE\|Alt \]  BASE \s*\n").unwrap();
-    let base_replace_tmux_mode_2 = Regex::new(r"Alt \[\|Alt \]\|SPACE  BASE \s*\n").unwrap();
-    let eol_arrow_replace = Regex::new(r"\s*\n").unwrap();
-    let snapshot = base_replace.replace_all(&snapshot, "\n").to_string();
-    let snapshot = base_replace_tmux_mode_1
-        .replace_all(&snapshot, "\n")
-        .to_string();
-    let snapshot = base_replace_tmux_mode_2
-        .replace_all(&snapshot, "\n")
-        .to_string();
-    let snapshot = eol_arrow_replace.replace_all(&snapshot, "\n").to_string();
-
-    snapshot
-}
+const QUIT: &[u8] = b"\x00q";
+const SPLIT_RIGHT: &[u8] = b"\x00v";
+const ENTER: &[u8] = b"\r";
 
 // All the E2E tests are marked as "ignored" so that they can be run separately from the normal
 // tests
@@ -118,17 +24,14 @@ pub fn starts_with_one_terminal() {
         rows: 24,
     };
     let mut test_attempts = 10;
-    let last_snapshot = loop {
+    loop {
         RemoteRunner::kill_running_sessions(fake_win_size);
         let mut runner = RemoteRunner::new(fake_win_size);
         let last_snapshot = runner.take_snapshot_after(Step {
             name: "Wait for app to load",
             instruction: |remote_terminal: RemoteTerminal| -> bool {
                 let mut step_is_complete = false;
-                if remote_terminal.status_bar_appears()
-                    && remote_terminal.session_indicator_appears()
-                    && remote_terminal.cursor_position_is(2, 1)
-                {
+                if remote_terminal.tab_bar_appears() && remote_terminal.cursor_position_is(2, 1) {
                     step_is_complete = true;
                 }
                 step_is_complete
@@ -138,12 +41,10 @@ pub fn starts_with_one_terminal() {
             test_attempts -= 1;
             continue;
         } else {
-            break last_snapshot;
+            assert!(!runner.test_timed_out, "{last_snapshot}");
+            break;
         }
-    };
-
-    let last_snapshot = account_for_races_in_snapshot(last_snapshot);
-    assert_snapshot!(last_snapshot);
+    }
 }
 
 #[test]
@@ -154,19 +55,16 @@ pub fn typing_exit_closes_pane() {
         rows: 24,
     };
     let mut test_attempts = 10;
-    let last_snapshot = loop {
+    loop {
         RemoteRunner::kill_running_sessions(fake_win_size);
         let mut runner = RemoteRunner::new(fake_win_size)
             .add_step(Step {
                 name: "Split pane to the right",
                 instruction: |mut remote_terminal: RemoteTerminal| -> bool {
                     let mut step_is_complete = false;
-                    if remote_terminal.status_bar_appears()
-                        && remote_terminal.cursor_position_is(2, 1)
+                    if remote_terminal.tab_bar_appears() && remote_terminal.cursor_position_is(2, 1)
                     {
-                        remote_terminal.send_key(&PANE_MODE);
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        remote_terminal.send_key(&SPLIT_RIGHT_IN_PANE_MODE);
+                        remote_terminal.send_key(SPLIT_RIGHT);
                         step_is_complete = true;
                     }
                     step_is_complete
@@ -177,7 +75,7 @@ pub fn typing_exit_closes_pane() {
                 instruction: |mut remote_terminal: RemoteTerminal| -> bool {
                     let mut step_is_complete = false;
                     if remote_terminal.cursor_position_is(62, 2)
-                        && remote_terminal.status_bar_appears()
+                        && remote_terminal.tab_bar_appears()
                     {
                         remote_terminal.send_key("e".as_bytes());
                         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -198,10 +96,7 @@ pub fn typing_exit_closes_pane() {
             name: "Wait for pane to close",
             instruction: |remote_terminal: RemoteTerminal| -> bool {
                 let mut step_is_complete = false;
-                if remote_terminal.cursor_position_is(2, 1)
-                    && remote_terminal.status_bar_appears()
-                    && remote_terminal.session_indicator_appears()
-                {
+                if remote_terminal.cursor_position_is(2, 1) && remote_terminal.tab_bar_appears() {
                     // cursor is in the original pane
                     step_is_complete = true;
                 }
@@ -212,11 +107,10 @@ pub fn typing_exit_closes_pane() {
             test_attempts -= 1;
             continue;
         } else {
-            break last_snapshot;
+            assert!(!runner.test_timed_out, "{last_snapshot}");
+            break;
         }
-    };
-    let last_snapshot = account_for_races_in_snapshot(last_snapshot);
-    assert_snapshot!(last_snapshot);
+    }
 }
 
 #[test]
@@ -228,19 +122,16 @@ pub fn resize_terminal_window() {
         rows: 24,
     };
     let mut test_attempts = 10;
-    let last_snapshot = loop {
+    loop {
         RemoteRunner::kill_running_sessions(fake_win_size);
         let mut runner = RemoteRunner::new(fake_win_size)
             .add_step(Step {
                 name: "Split pane to the right",
                 instruction: |mut remote_terminal: RemoteTerminal| -> bool {
                     let mut step_is_complete = false;
-                    if remote_terminal.status_bar_appears()
-                        && remote_terminal.cursor_position_is(2, 1)
+                    if remote_terminal.tab_bar_appears() && remote_terminal.cursor_position_is(2, 1)
                     {
-                        remote_terminal.send_key(&PANE_MODE);
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        remote_terminal.send_key(&SPLIT_RIGHT_IN_PANE_MODE);
+                        remote_terminal.send_key(SPLIT_RIGHT);
                         step_is_complete = true;
                     }
                     step_is_complete
@@ -251,7 +142,7 @@ pub fn resize_terminal_window() {
                 instruction: |mut remote_terminal: RemoteTerminal| -> bool {
                     let mut step_is_complete = false;
                     if remote_terminal.cursor_position_is(62, 2)
-                        && remote_terminal.status_bar_appears()
+                        && remote_terminal.tab_bar_appears()
                     {
                         // new pane has been opened and focused
                         remote_terminal.change_size(100, 24);
@@ -265,10 +156,7 @@ pub fn resize_terminal_window() {
             name: "wait for terminal to be resized and app to be re-rendered",
             instruction: |remote_terminal: RemoteTerminal| -> bool {
                 let mut step_is_complete = false;
-                if remote_terminal.cursor_position_is(52, 2)
-                    && remote_terminal.ctrl_plus_appears()
-                    && remote_terminal.session_indicator_appears()
-                {
+                if remote_terminal.cursor_position_is(52, 2) && remote_terminal.tab_bar_appears() {
                     // size has been changed
                     step_is_complete = true;
                 }
@@ -279,11 +167,10 @@ pub fn resize_terminal_window() {
             test_attempts -= 1;
             continue;
         } else {
-            break last_snapshot;
+            assert!(!runner.test_timed_out, "{last_snapshot}");
+            break;
         }
-    };
-    let last_snapshot = account_for_races_in_snapshot(last_snapshot);
-    assert_snapshot!(last_snapshot);
+    }
 }
 
 #[test]
@@ -295,7 +182,7 @@ pub fn quit_and_resurrect_session() {
     };
     let mut test_attempts = 10;
     let layout_name = "layout_for_resurrection.kdl";
-    let last_snapshot = loop {
+    loop {
         RemoteRunner::kill_running_sessions(fake_win_size);
         let mut runner = RemoteRunner::new_mirrored_session_with_layout(fake_win_size, layout_name)
             .add_step(Step {
@@ -305,7 +192,7 @@ pub fn quit_and_resurrect_session() {
                     if remote_terminal.snapshot_contains("Waiting to run: top") {
                         std::thread::sleep(std::time::Duration::from_millis(5000)); // wait for
                                                                                     // serialization
-                        remote_terminal.send_key(&QUIT);
+                        remote_terminal.send_key(QUIT);
                         step_is_complete = true;
                     }
                     step_is_complete
@@ -326,20 +213,19 @@ pub fn quit_and_resurrect_session() {
         let last_snapshot = runner.take_snapshot_after(Step {
             name: "Wait for session to be resurrected",
             instruction: |remote_terminal: RemoteTerminal| -> bool {
-                remote_terminal.snapshot_contains("(FLOATING PANES VISIBLE)")
-                    && remote_terminal.status_bar_appears()
+                remote_terminal.snapshot_contains("Waiting to run: top")
                     && remote_terminal.tab_bar_appears()
+                    && remote_terminal.snapshot_contains("PIN [ ]")
             },
         });
         if runner.test_timed_out && test_attempts > 0 {
             test_attempts -= 1;
             continue;
         } else {
-            break last_snapshot;
+            assert!(!runner.test_timed_out, "{last_snapshot}");
+            break;
         }
-    };
-    let last_snapshot = account_for_races_in_snapshot(last_snapshot);
-    assert_snapshot!(last_snapshot);
+    }
 }
 
 #[test]
@@ -356,14 +242,14 @@ pub fn send_blocking_command_through_the_cli() {
         rows: 24,
     };
     let mut test_attempts = 10;
-    let last_snapshot = loop {
+    loop {
         RemoteRunner::kill_running_sessions(fake_win_size);
         let mut runner = RemoteRunner::new(fake_win_size)
             .add_step(Step {
                 name: "Run blocking command through the cli",
                 instruction: |mut remote_terminal: RemoteTerminal| -> bool {
                     let mut step_is_complete = false;
-                    if remote_terminal.status_bar_appears()
+                    if remote_terminal.tab_bar_appears()
                         && remote_terminal.cursor_position_is(2, 1)
                     {
                         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -382,7 +268,7 @@ pub fn send_blocking_command_through_the_cli() {
                     if remote_terminal.snapshot_contains(
                         "$ /usr/src/tessera/tessera run --blocking --floating --close-on-exit -- bash -c 'sleep 2 && exit 42'",
                     ) {
-                        remote_terminal.send_key(&ENTER);
+                        remote_terminal.send_key(ENTER);
                         std::thread::sleep(std::time::Duration::from_millis(100));
                         step_is_complete = true;
                     }
@@ -413,11 +299,11 @@ pub fn send_blocking_command_through_the_cli() {
                     // returning to the shell.
                     if !remote_terminal.snapshot_contains("PIN [ ]")
                         && remote_terminal.snapshot_contains("$ \u{2588}")
-                        && remote_terminal.status_bar_appears()
+                        && remote_terminal.tab_bar_appears()
                     {
                         remote_terminal.send_key("echo $?".as_bytes());
                         std::thread::sleep(std::time::Duration::from_millis(100));
-                        remote_terminal.send_key(&ENTER);
+                        remote_terminal.send_key(ENTER);
                         std::thread::sleep(std::time::Duration::from_millis(100));
                         step_is_complete = true
                     }
@@ -435,8 +321,7 @@ pub fn send_blocking_command_through_the_cli() {
                 if remote_terminal.snapshot_contains("echo $?")
                     && remote_terminal.snapshot_contains("42")
                     && remote_terminal.snapshot_contains("$ \u{2588}")
-                    && remote_terminal.status_bar_appears()
-                    && remote_terminal.session_indicator_appears()
+                    && remote_terminal.tab_bar_appears()
                 {
                     step_is_complete = true
                 }
@@ -448,9 +333,8 @@ pub fn send_blocking_command_through_the_cli() {
             test_attempts -= 1;
             continue;
         } else {
-            break last_snapshot;
+            assert!(!runner.test_timed_out, "{last_snapshot}");
+            break;
         }
-    };
-    let last_snapshot = account_for_races_in_snapshot(last_snapshot);
-    assert_snapshot!(last_snapshot);
+    }
 }

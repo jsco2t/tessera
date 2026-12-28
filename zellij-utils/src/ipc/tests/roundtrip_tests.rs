@@ -42,6 +42,40 @@ fn server_client_contract() {
         .expect("roundtrip test thread panicked");
 }
 
+#[test]
+fn legacy_kitty_local_media_is_ignored_without_losing_graphics_support() {
+    use crate::client_server_contract::client_server_contract::KittyGraphicsSupportMsg;
+    use prost::Message;
+
+    // Old desktop clients encoded supported=true in field 1 and local_media=true in field 2.
+    let message = KittyGraphicsSupportMsg::decode(&[0x08, 1, 0x10, 1][..]).unwrap();
+    assert!(message.supported);
+    assert_eq!(message.encode_to_vec(), [0x08, 1]);
+}
+
+#[test]
+fn intentional_quit_keeps_the_detach_wire_reason_for_older_clients() {
+    use crate::client_server_contract::client_server_contract as proto;
+
+    let message = proto::ServerToClientMsg::from(ServerToClientMsg::Exit {
+        exit_reason: ExitReason::IntentionalQuit,
+    });
+    let Some(proto::server_to_client_msg::Message::Exit(mut exit)) = message.message else {
+        panic!("expected an exit message");
+    };
+    assert_eq!(exit.exit_reason, proto::ExitReason::NormalDetached as i32);
+    assert!(exit.payload.take().is_some());
+    let legacy = proto::ServerToClientMsg {
+        message: Some(proto::server_to_client_msg::Message::Exit(exit)),
+    };
+    assert_eq!(
+        ServerToClientMsg::try_from(legacy).unwrap(),
+        ServerToClientMsg::Exit {
+            exit_reason: ExitReason::NormalDetached,
+        }
+    );
+}
+
 fn test_client_messages() {
     let empty_context = BTreeMap::new();
     let mut demo_context = BTreeMap::new();
@@ -335,9 +369,6 @@ fn test_client_messages() {
     demo_modifiers_4.insert(KeyModifier::Super);
 
     test_client_roundtrip!(ClientToServerMsg::DetachSession { client_ids: vec![] });
-    test_client_roundtrip!(ClientToServerMsg::FontFamilies {
-        families: vec!["Iosevka Term".to_owned(), "JetBrains Mono".to_owned()],
-    });
     test_client_roundtrip!(ClientToServerMsg::AdoptSessionHistory {
         history: crate::session_history::SessionHistory {
             back: vec!["docs".to_owned(), "api".to_owned()],
@@ -372,18 +403,8 @@ fn test_client_messages() {
             }),
         },
     });
-    test_client_roundtrip!(ClientToServerMsg::KittyGraphicsSupport {
-        supported: true,
-        local_media: false
-    });
-    test_client_roundtrip!(ClientToServerMsg::KittyGraphicsSupport {
-        supported: true,
-        local_media: true
-    });
-    test_client_roundtrip!(ClientToServerMsg::KittyGraphicsSupport {
-        supported: false,
-        local_media: false
-    });
+    test_client_roundtrip!(ClientToServerMsg::KittyGraphicsSupport { supported: true });
+    test_client_roundtrip!(ClientToServerMsg::KittyGraphicsSupport { supported: false });
     test_client_roundtrip!(ClientToServerMsg::KittyZlibSupport { supported: true });
     test_client_roundtrip!(ClientToServerMsg::KittyZlibSupport { supported: false });
     test_client_roundtrip!(ClientToServerMsg::SixelSupport { supported: true });
@@ -495,6 +516,7 @@ fn test_client_messages() {
             config_dir: Some(PathBuf::from("/path/to/config/dir")),
             should_ignore_config: true,
             configuration_options: Some(Options {
+                reconnect_to_previous_session: None,
                 window_title_hostname: None,
                 simplified_ui: Some(true),
                 theme: Some("theme".to_owned()),
@@ -2516,12 +2538,6 @@ fn test_client_messages() {
         is_cli_client: true,
     });
     test_client_roundtrip!(ClientToServerMsg::Action {
-        action: Action::ToggleTrayIcon,
-        terminal_id: None,
-        client_id: None,
-        is_cli_client: true,
-    });
-    test_client_roundtrip!(ClientToServerMsg::Action {
         action: Action::MarkPaneSeen {
             session: Some("api".to_owned()),
             pane_id: Some(crate::data::PaneId::Terminal(3)),
@@ -4261,22 +4277,6 @@ fn test_server_messages() {
     test_server_roundtrip!(ServerToClientMsg::Connected);
     test_server_roundtrip!(ServerToClientMsg::QueryTerminalSize);
     test_server_roundtrip!(ServerToClientMsg::ConfigFileUpdated);
-    test_server_roundtrip!(ServerToClientMsg::TerminalSettingsChanged {
-        settings: Box::new(crate::input::terminal::TerminalSettings::default()),
-    });
-    let mut window_config = crate::input::config::Config::from_kdl(
-        "theme \"dracula\"\nterminal {\n    font \"Iosevka\"\n    opacity 0.9\n    paste_keys \"Ctrl Shift v\" \"Shift Insert\"\n    theme {\n        red 1 2 3\n    }\n}\n",
-        Some(crate::input::config::Config::from_default_assets().unwrap()),
-    )
-    .unwrap();
-    window_config.themes = window_config
-        .themes
-        .merge(crate::setup::get_default_themes());
-    test_server_roundtrip!(ServerToClientMsg::TerminalSettingsChanged {
-        settings: Box::new(crate::input::terminal::TerminalSettings::from_config(
-            &window_config
-        )),
-    });
     test_server_roundtrip!(ServerToClientMsg::RenamedSession {
         name: "my-session".to_string(),
     });
@@ -4304,6 +4304,9 @@ fn test_server_messages() {
     });
     test_server_roundtrip!(ServerToClientMsg::Exit {
         exit_reason: ExitReason::NormalDetached,
+    });
+    test_server_roundtrip!(ServerToClientMsg::Exit {
+        exit_reason: ExitReason::IntentionalQuit,
     });
     test_server_roundtrip!(ServerToClientMsg::Exit {
         exit_reason: ExitReason::ForceDetached,
@@ -4374,10 +4377,11 @@ fn test_server_messages() {
             name: Some("new_session_name".to_owned()),
             tab_position: Some(5),
             pane_id: Some((5, true)),
-            layout: Some(LayoutInfo::BuiltIn("compact".to_owned())),
+            layout: Some(LayoutInfo::BuiltIn("tab-bar-simple".to_owned())),
             cwd: Some(PathBuf::from("/path/to/cwd")),
             switch_context: None,
             remote_url: None,
+            managed_worktree_id: None,
         }
     });
     test_server_roundtrip!(ServerToClientMsg::SwitchSession {
@@ -4396,6 +4400,7 @@ fn test_server_messages() {
             cwd: Some(PathBuf::from("/path/to/cwd")),
             switch_context: None,
             remote_url: None,
+            managed_worktree_id: None,
         }
     });
     test_server_roundtrip!(ServerToClientMsg::SwitchSession {
@@ -4407,6 +4412,7 @@ fn test_server_messages() {
             cwd: Some(PathBuf::from("/path/to/cwd")),
             switch_context: None,
             remote_url: None,
+            managed_worktree_id: None,
         }
     });
     test_server_roundtrip!(ServerToClientMsg::SwitchSession {
@@ -4420,6 +4426,7 @@ fn test_server_messages() {
             cwd: Some(PathBuf::from("/path/to/cwd")),
             switch_context: None,
             remote_url: None,
+            managed_worktree_id: None,
         }
     });
     test_server_roundtrip!(ServerToClientMsg::SwitchSession {
@@ -4875,5 +4882,43 @@ fn window_title_hostname_survives_options_protobuf_transport() {
             .try_into()
             .unwrap();
         assert_eq!(restored.window_title_hostname, value);
+    }
+}
+
+#[test]
+fn managed_worktree_intent_uses_independent_tag_nine_fixture_and_survives_roundtrip() {
+    use crate::client_server_contract::client_server_contract::ConnectToSession as Wire;
+    use prost::Message;
+    let fixture = b"\x4a\x08owned123";
+    let wire = Wire::decode(fixture.as_slice()).unwrap();
+    assert_eq!(wire.managed_worktree_id.as_deref(), Some("owned123"));
+    let native = ConnectToSession::try_from(wire).unwrap();
+    assert_eq!(Wire::from(native).encode_to_vec(), fixture);
+    assert!(ConnectToSession::try_from(Wire::decode(&[][..]).unwrap())
+        .unwrap()
+        .managed_worktree_id
+        .is_none());
+    test_server_roundtrip!(ServerToClientMsg::SwitchSession {
+        connect_to_session: ConnectToSession {
+            managed_worktree_id: Some("owned123".into()),
+            name: Some("owned-wt".into()),
+            ..Default::default()
+        }
+    });
+}
+
+#[test]
+fn previous_session_reconnect_reads_independent_wire_fixture() {
+    use crate::client_server_contract::client_server_contract::Options as Wire;
+    use prost::Message;
+    // Options field 92, wire type varint, explicit true/false; absence stays unset.
+    for (fixture, expected) in [
+        (&b"\xe0\x05\x01"[..], Some(true)),
+        (&b"\xe0\x05\x00"[..], Some(false)),
+        (&b""[..], None),
+    ] {
+        let native: Options = Wire::decode(fixture).unwrap().try_into().unwrap();
+        assert_eq!(native.reconnect_to_previous_session, expected);
+        assert_eq!(Wire::from(native).encode_to_vec(), fixture);
     }
 }

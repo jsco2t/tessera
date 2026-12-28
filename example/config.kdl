@@ -170,13 +170,6 @@ keybinds {
     }
 }
 
-plugins {
-    tab-bar { path "tab-bar"; }
-    status-bar { path "status-bar"; }
-    strider { path "strider"; }
-    compact-bar { path "compact-bar"; }
-}
-
 // Choose what to do when tessera receives SIGTERM, SIGINT, SIGQUIT or SIGHUP
 // eg. when terminal window with an active tessera session is closed
 // Options:

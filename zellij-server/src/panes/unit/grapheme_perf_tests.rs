@@ -1,5 +1,5 @@
 use super::super::Grid;
-use crate::output::{Output, StructuredClientState};
+use crate::output::Output;
 use crate::panes::cluster_table;
 use crate::panes::grid::SixelImageStore;
 use crate::panes::kitty_graphics::KittyImageStore;
@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use zellij_utils::data::{Palette, Style};
-use zellij_utils::pane_size::{Size, SizeInPixels};
+use zellij_utils::pane_size::SizeInPixels;
 
 const ROWS: usize = 50;
 const COLS: usize = 200;
@@ -40,19 +40,7 @@ fn new_grid() -> Grid {
     )
 }
 
-fn new_output(structured: bool) -> Output {
-    let structured_render_clients = Rc::new(RefCell::new(HashMap::new()));
-    if structured {
-        let mut clients = structured_render_clients.borrow_mut();
-        let state = clients
-            .entry(1)
-            .or_insert_with(StructuredClientState::default);
-        state.enabled = true;
-        state.reset_viewport(Size {
-            rows: ROWS,
-            cols: COLS,
-        });
-    }
+fn new_output() -> Output {
     Output::new(
         crate::output::OutputResources {
             sixel_image_store: Rc::new(RefCell::new(SixelImageStore::default())),
@@ -62,10 +50,8 @@ fn new_output(structured: bool) -> Output {
             }))),
             kitty_image_store: Rc::new(RefCell::new(KittyImageStore::default())),
             kitty_host_capabilities: Rc::new(RefCell::new(HashMap::new())),
-            kitty_local_media: Rc::new(RefCell::new(HashMap::new())),
             kitty_host_state: Rc::new(RefCell::new(HashMap::new())),
             sixel_host_capabilities: Rc::new(RefCell::new(HashMap::new())),
-            structured_render_clients,
         },
         crate::output::OutputCapabilities {
             styled_underlines: true,
@@ -204,13 +190,13 @@ fn feed(grid: &mut Grid, block: &str) -> (Duration, usize) {
     (elapsed, peak.max(cluster_table::bytes()))
 }
 
-fn serialize_screen(grid: &mut Grid, structured: bool) -> Duration {
+fn serialize_screen(grid: &mut Grid) -> Duration {
     let mut total = Duration::ZERO;
     for _ in 0..200 {
         grid.output_buffer.update_all_lines();
         let (chunks, _, _) = grid.read_changes(0, 0);
         assert_eq!(chunks.len(), ROWS);
-        let mut output = new_output(structured);
+        let mut output = new_output();
         let mut clients = HashSet::new();
         clients.insert(1);
         output.add_clients(&clients, Rc::new(RefCell::new(LinkHandler::new())), None);
@@ -244,14 +230,12 @@ fn grapheme_cluster_throughput() {
         let block = make(&mut rng);
         let mut grid = new_grid();
         let (feed_time, peak_table_bytes) = feed(&mut grid, &block);
-        let ansi_time = serialize_screen(&mut grid, false);
-        let frame_time = serialize_screen(&mut grid, true);
+        let ansi_time = serialize_screen(&mut grid);
         let stats = table_stats_line(&mut grid, peak_table_bytes);
         println!(
-            "PERF {name}: feed={:.3}s ansi_serialize_x200={:.3}s frame_serialize_x200={:.3}s {stats}",
+            "PERF {name}: feed={:.3}s ansi_serialize_x200={:.3}s {stats}",
             feed_time.as_secs_f64(),
             ansi_time.as_secs_f64(),
-            frame_time.as_secs_f64(),
         );
     }
 }

@@ -432,10 +432,6 @@ pub enum ScreenContext {
     SetKittyGraphicsSupport,
     SetKittyZlibSupport,
     SetSixelSupport,
-    SetStructuredRenderSupport,
-    SetClipboardPasteSupport,
-    PasteFromClipboard,
-    RenderFrameAck,
     ForwardHostQuery,
     NestedSessionMessageFromPane,
     PromptReturnedInPane,
@@ -837,8 +833,6 @@ pub enum ServerContext {
     ChangeModeForAllClients,
     Reconfigure,
     ConfigWrittenToDisk,
-    TerminalSettingsChanged,
-    FontFamilies,
     AdoptSessionHistory,
     FailedToWriteConfigToDisk,
     RebindKeys,
@@ -862,7 +856,6 @@ pub enum ServerContext {
     EmitNestedSessionFrameToClient,
     HostProgramStatus,
     PopupStateChanged,
-    HostTerminalThemeModeChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

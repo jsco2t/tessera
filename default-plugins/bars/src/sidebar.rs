@@ -80,7 +80,10 @@ impl SlotConfig {
             toggle: config
                 .get("toggle_key")
                 .and_then(|s| s.parse().ok())
-                .unwrap_or_else(|| "Tab".parse().unwrap()),
+                // Plain Tab is reserved for session selection, including for
+                // configurations written before that shortcut was introduced.
+                .filter(|key: &KeyWithModifier| key != &KeyWithModifier::new(BareKey::Tab))
+                .unwrap_or_else(|| "Shift Tab".parse().unwrap()),
         }
     }
 }
@@ -92,12 +95,14 @@ enum Intent {
     Width(SlotId, usize),
     Focus(PaneId),
     Switch(String, usize, Option<PaneId>),
+    SwitchManaged(String, String, usize, Option<PaneId>),
     Inbox(usize, usize),
     Exit,
     Preview(String),
 }
 #[derive(Debug, Default)]
 pub struct Sidebar {
+    worktrees: Vec<WorktreeSession>,
     pending_management: BTreeMap<String, PendingManagement>,
     management_generation: u64,
     management_timers: Vec<(u64, f64)>,
@@ -749,6 +754,18 @@ impl Sidebar {
             },
             Intent::Width(slot, width) => set_pane_width(PaneId::Plugin(slot), width),
             Intent::Focus(pane) => focus_pane_with_id(pane, false, false),
+            Intent::SwitchManaged(name, id, tab, pane) => {
+                switch_session_with_options(ConnectToSession {
+                    name: Some(name),
+                    managed_worktree_id: Some(id),
+                    tab_position: Some(tab),
+                    pane_id: pane.map(|pane| match pane {
+                        PaneId::Plugin(id) => (id, true),
+                        PaneId::Terminal(id) => (id, false),
+                    }),
+                    ..Default::default()
+                })
+            },
             Intent::Switch(name, tab, pane) => switch_session_with_focus(
                 &name,
                 Some(tab),
@@ -897,6 +914,25 @@ impl Sidebar {
             self.indicator.global.as_ref(),
         )
     }
+    fn matches_worktree_identity(
+        session: &SessionInfo,
+        id: &str,
+        registered_name: Option<&str>,
+    ) -> bool {
+        match session.session_id.as_deref() {
+            Some(actual) => actual == id,
+            None => registered_name == Some(session.name.as_str()),
+        }
+    }
+    fn refresh_worktrees(&mut self) {
+        #[cfg(not(test))]
+        match list_worktree_sessions() {
+            Ok(records) => self.worktrees = records,
+            Err(error) => {
+                zellij_tile::component_eprintln!("Cannot read worktree relationships: {}", error)
+            },
+        }
+    }
     fn content_pane(&self, session: &SessionInfo, pane: &PaneInfo) -> bool {
         if pane.is_plugin {
             if session.is_current_session && self.slots.contains_key(&pane.id) {
@@ -1003,6 +1039,28 @@ impl Sidebar {
         self.row_builds.set(self.row_builds.get() + 1);
         let sessions = self.sessions_for(id);
         let mut tree = SessionTree::default();
+        for record in &self.worktrees {
+            let child = sessions.iter().find(|s| {
+                Self::matches_worktree_identity(
+                    s,
+                    &record.session_id,
+                    record.registered_name.as_deref(),
+                )
+            });
+            let parent = sessions.iter().find(|s| {
+                Self::matches_worktree_identity(
+                    s,
+                    &record.parent_id,
+                    record.registered_parent_name.as_deref(),
+                )
+            });
+            if let (Some(child), Some(parent)) = (child, parent) {
+                if child.name != parent.name {
+                    tree.related_parents
+                        .insert(child.name.clone(), parent.name.clone());
+                }
+            }
+        }
         let mut listed = Vec::with_capacity(sessions.len());
         for (index, session) in sessions.iter().enumerate() {
             listed.push((index, session.name.clone(), false));
@@ -1039,7 +1097,11 @@ impl Sidebar {
         }
         let mut rows = vec![Row {
             node: Some(Node::Inbox),
-            text: if compact { "i:".into() } else { "Inbox".into() },
+            text: if compact {
+                "s:".into()
+            } else {
+                "Status".into()
+            },
             active: false,
             attention: false,
             mark: Mark::default(),
@@ -1075,6 +1137,30 @@ impl Sidebar {
                     } else {
                         &session.name
                     };
+                    let worktree = self.worktrees.iter().find(|r| {
+                        Self::matches_worktree_identity(
+                            session,
+                            &r.session_id,
+                            r.registered_name.as_deref(),
+                        )
+                    });
+                    let expanded_label = if let Some(record) = worktree {
+                        let orphan = if sessions.iter().any(|s| {
+                            Self::matches_worktree_identity(
+                                s,
+                                &record.parent_id,
+                                record.registered_parent_name.as_deref(),
+                            )
+                        }) {
+                            String::new()
+                        } else {
+                            format!(" ← {} (unavailable)", record.parent_name)
+                        };
+                        format!("[wt] {session_label}{orphan}")
+                    } else {
+                        session_label.to_owned()
+                    };
+                    let row_start = rows.len();
                     rows.push(Row {
                         node: Some(Node::Session(session.name.clone())),
                         text: if compact {
@@ -1084,13 +1170,13 @@ impl Sidebar {
                                 format!(
                                     "{}  {}",
                                     if session.is_current_session { "*" } else { " " },
-                                    session_label
+                                    expanded_label
                                 )
                             } else {
                                 format!(
                                     "{} {}",
                                     if session.is_current_session { "*" } else { " " },
-                                    session_label
+                                    expanded_label
                                 )
                             }
                         },
@@ -1099,6 +1185,11 @@ impl Sidebar {
                         mark,
                         marker_offset: Some(1),
                     });
+                    if !compact && row.depth > 0 {
+                        rows[row_start].text =
+                            format!("{}{}", " ".repeat(row.depth * 4), rows[row_start].text);
+                        rows[row_start].marker_offset = Some(1 + row.depth * 4);
+                    }
                 },
                 TreeNode::Tab(index) => {
                     let tab = &session.tabs[index];
@@ -1166,6 +1257,18 @@ impl Sidebar {
                 },
                 TreeNode::Exited | TreeNode::Recent => {},
             }
+            let normal_depth = match row.node {
+                TreeNode::Tab(_) => 1,
+                TreeNode::Pane(_, _) => 2,
+                _ => row.depth,
+            };
+            if !compact && row.depth > normal_depth {
+                if let Some(last) = rows.last_mut() {
+                    let extra = (row.depth - normal_depth) * 4;
+                    last.text = format!("{}{}", " ".repeat(extra), last.text);
+                    last.marker_offset = last.marker_offset.map(|offset| offset + extra);
+                }
+            }
         }
         rows
     }
@@ -1208,12 +1311,49 @@ impl Sidebar {
             )
             .map(|node| (*node).clone());
     }
+    fn next_session(&mut self, id: ClientId, compact: bool) {
+        let rows = self.reconcile(id, compact);
+        // The row model includes worktree grouping and the client's overlays.
+        // Use its order rather than independently sorting the session inventory.
+        let sessions: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match &row.node {
+                Some(Node::Session(name)) => Some(name),
+                _ => None,
+            })
+            .collect();
+        let client = self.clients.get_mut(&id).unwrap();
+        let owning_session = match &client.cursor {
+            Some(Node::Session(name) | Node::Tab(name, _) | Node::Pane(name, _, _)) => Some(name),
+            _ => None,
+        };
+        let next = owning_session
+            .and_then(|name| sessions.iter().position(|candidate| *candidate == name))
+            .map(|index| (index + 1) % sessions.len())
+            .unwrap_or(0);
+        client.cursor = Some(
+            sessions
+                .get(next)
+                .map(|name| Node::Session((*name).clone()))
+                .unwrap_or(Node::Inbox),
+        );
+    }
     fn apply_session_snapshot(&mut self, sessions: Vec<SessionInfo>) {
         self.invalidate_animation_frames(None);
         self.row_cache.borrow_mut().clear();
         self.browser.replace_sessions(sessions);
     }
     fn activate(&mut self, id: ClientId) {
+        self.activate_with_refresh(id, |sidebar| {
+            #[cfg(not(test))]
+            if let Ok(snapshot) = get_session_list() {
+                sidebar.apply_session_snapshot(snapshot.live_sessions);
+            }
+            #[cfg(test)]
+            let _ = sidebar;
+        });
+    }
+    fn activate_with_refresh(&mut self, id: ClientId, refresh: impl FnOnce(&mut Self)) {
         let node = self
             .clients
             .get(&id)
@@ -1241,14 +1381,34 @@ impl Sidebar {
             Node::Pane(name, tab, pane) => (name, Some(tab), Some(pane)),
             Node::Inbox => unreachable!(),
         };
+        let selected_managed = self
+            .sessions_for(id)
+            .iter()
+            .find(|session| session.name == name)
+            .and_then(|session| {
+                self.worktrees.iter().find(|record| {
+                    Self::matches_worktree_identity(
+                        session,
+                        &record.session_id,
+                        record.registered_name.as_deref(),
+                    )
+                })
+            })
+            .map(|record| record.session_id.clone());
         // Refresh the host snapshot before selecting a destination: the session tree's
         // periodic snapshots can precede the client's latest focus movement.
-        #[cfg(not(test))]
-        if let Ok(snapshot) = get_session_list() {
-            self.apply_session_snapshot(snapshot.live_sessions);
-        }
+        refresh(self);
         let sessions = self.sessions_for(id);
-        let Some(session) = sessions.iter().find(|s| s.name == name) else {
+        let Some(session) = sessions
+            .iter()
+            .find(|session| match selected_managed.as_deref() {
+                Some(id) => session.session_id.as_deref() == Some(id),
+                None => session.name == name,
+            })
+        else {
+            if let Some(managed) = selected_managed {
+                self.dispatch(Intent::SwitchManaged(name, managed, 0, selected_pane));
+            }
             return;
         };
         let tab = tab_id
@@ -1297,7 +1457,16 @@ impl Sidebar {
                 self.dispatch(Intent::Focus(pane));
             }
         } else {
-            self.dispatch(Intent::Switch(name, target.tab_position, pane));
+            if let Some(managed) = selected_managed {
+                self.dispatch(Intent::SwitchManaged(
+                    session.name.clone(),
+                    managed,
+                    target.tab_position,
+                    pane,
+                ));
+            } else {
+                self.dispatch(Intent::Switch(name, target.tab_position, pane));
+            }
         }
     }
     pub fn update(&mut self, event: &Event, context: EventContext) -> RenderResponse {
@@ -1364,6 +1533,7 @@ impl Sidebar {
                             key.bare_key,
                             BareKey::Up
                                 | BareKey::Down
+                                | BareKey::Tab
                                 | BareKey::Char('j')
                                 | BareKey::Char('k')
                                 | BareKey::Home
@@ -1391,6 +1561,14 @@ impl Sidebar {
                 | Event::PaneUpdate(_)
         ) {
             self.row_cache.borrow_mut().clear();
+        }
+        if matches!(
+            event,
+            Event::SessionUpdate(..)
+                | Event::SessionSuggestions(_)
+                | Event::GlobalAttentionUpdate(_)
+        ) {
+            self.refresh_worktrees();
         }
         self.indicator.update(event);
         match event {
@@ -1571,15 +1749,21 @@ impl Sidebar {
                             _ => {},
                         }
                     }
-                    if context
-                        .slot_id
-                        .and_then(|slot| self.slots.get(&slot))
-                        .map(|c| &c.toggle == key)
-                        .unwrap_or(false)
+                    let navigation_mode = matches!(
+                        self.clients[&id].mode.mode,
+                        InputMode::Normal | InputMode::Locked
+                    );
+                    if navigation_mode
+                        && context
+                            .slot_id
+                            .and_then(|slot| self.slots.get(&slot))
+                            .map(|c| &c.toggle == key)
+                            .unwrap_or(false)
                     {
                         self.toggle();
                     } else if key.key_modifiers.is_empty() {
                         match key.bare_key {
+                            BareKey::Tab if navigation_mode => self.next_session(id, compact),
                             BareKey::Down | BareKey::Char('j') => self.navigate(id, compact, 1),
                             BareKey::Up | BareKey::Char('k') => self.navigate(id, compact, -1),
                             BareKey::Home => {
@@ -1876,9 +2060,9 @@ impl Sidebar {
         };
         if let Some(y) = geometry.inbox {
             let label = if compact {
-                "i:".into()
+                "s:".into()
             } else {
-                aligned(" Inbox:", " › ", geometry.width)
+                aligned(" Status:", " › ", geometry.width)
             };
             ansi_line(
                 &mut output,
@@ -3363,6 +3547,129 @@ mod tests {
         bar.slots.insert(1, SlotConfig::new(&BTreeMap::new()));
         bar
     }
+    fn session_jump_bar() -> Sidebar {
+        let mut bar = ready();
+        let mut beta = bar.browser.sessions[0].clone();
+        beta.name = "beta".into();
+        beta.is_current_session = false;
+        let mut gamma = beta.clone();
+        gamma.name = "gamma".into();
+        bar.apply_session_snapshot(vec![gamma, beta, bar.browser.sessions[0].clone()]);
+        bar
+    }
+    #[test]
+    fn tab_session_jumps_skip_children_and_wrap_without_activation_or_resize() {
+        for width in [22, 4] {
+            let mut bar = session_jump_bar();
+            bar.render_output(24, width, 1, 1);
+            bar.intents.clear();
+            for expected in ["alpha", "beta", "gamma", "alpha", "beta"] {
+                press(&mut bar, 1, "Tab");
+                assert_eq!(bar.clients[&1].cursor, Some(Node::Session(expected.into())));
+                assert!(bar.intents.is_empty(), "Tab only selects a session");
+            }
+            bar.clients.get_mut(&1).unwrap().cursor =
+                Some(Node::Pane("alpha".into(), 42, PaneId::Terminal(7)));
+            press(&mut bar, 1, "Tab");
+            assert_eq!(bar.clients[&1].cursor, Some(Node::Session("beta".into())));
+            press(&mut bar, 1, "Enter");
+            assert!(matches!(bar.intents.last(), Some(Intent::Switch(name, ..)) if name == "beta"));
+        }
+    }
+    #[test]
+    fn tab_session_jumps_reconcile_empty_single_and_changed_lists_per_client() {
+        let mut bar = session_jump_bar();
+        press(&mut bar, 1, "Tab");
+        press(&mut bar, 1, "Tab");
+        press(&mut bar, 2, "Tab");
+        assert_eq!(bar.clients[&2].cursor, Some(Node::Session("alpha".into())));
+        let alpha = bar
+            .browser
+            .sessions
+            .iter()
+            .find(|s| s.name == "alpha")
+            .unwrap()
+            .clone();
+        bar.update(
+            &Event::SessionUpdate(vec![alpha.clone()], vec![]),
+            EventContext::default(),
+        );
+        press(&mut bar, 1, "Tab");
+        assert_eq!(bar.clients[&1].cursor, Some(Node::Session("alpha".into())));
+        press(&mut bar, 1, "Tab");
+        assert_eq!(bar.clients[&1].cursor, Some(Node::Session("alpha".into())));
+        assert_eq!(bar.clients[&2].cursor, Some(Node::Session("alpha".into())));
+        let mut delta = alpha.clone();
+        delta.name = "delta".into();
+        delta.is_current_session = false;
+        bar.update(
+            &Event::SessionUpdate(vec![alpha, delta], vec![]),
+            EventContext::default(),
+        );
+        press(&mut bar, 1, "Tab");
+        assert_eq!(bar.clients[&1].cursor, Some(Node::Session("delta".into())));
+        assert_eq!(bar.clients[&2].cursor, Some(Node::Session("alpha".into())));
+        bar.update(
+            &Event::SessionUpdate(vec![], vec![]),
+            EventContext::default(),
+        );
+        press(&mut bar, 1, "Tab");
+        // A temporarily empty snapshot must retain the authoritative current
+        // session, as the existing inventory contract requires.
+        assert_eq!(bar.clients[&1].cursor, Some(Node::Session("alpha".into())));
+        let mut empty = Sidebar::default();
+        empty.slots.insert(1, SlotConfig::new(&BTreeMap::new()));
+        press(&mut empty, 1, "Tab");
+        assert_eq!(empty.clients[&1].cursor, Some(Node::Inbox));
+    }
+    #[test]
+    fn tab_session_jumps_only_in_normal_or_locked_modes() {
+        for mode in [
+            InputMode::Normal,
+            InputMode::Locked,
+            InputMode::Tmux,
+            InputMode::RenameSession,
+            InputMode::RenameTab,
+            InputMode::RenamePane,
+            InputMode::EnterSearch,
+            InputMode::Pane,
+        ] {
+            let mut bar = session_jump_bar();
+            bar.clients.get_mut(&1).unwrap().mode.mode = mode;
+            bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Inbox);
+            press(&mut bar, 1, "Tab");
+            let expected = if matches!(mode, InputMode::Normal | InputMode::Locked) {
+                Node::Session("alpha".into())
+            } else {
+                Node::Inbox
+            };
+            assert_eq!(bar.clients[&1].cursor, Some(expected), "mode={mode:?}");
+            assert!(bar.intents.is_empty(), "mode={mode:?}");
+            if !matches!(mode, InputMode::Normal | InputMode::Locked) {
+                press(&mut bar, 1, "Shift Tab");
+                assert!(bar.intents.is_empty(), "mode={mode:?}");
+            }
+        }
+    }
+    #[test]
+    fn tab_session_navigation_reserves_legacy_toggle_tab_and_retains_custom_toggle() {
+        for configured in [None, Some("Tab"), Some("Ctrl x")] {
+            let mut bar = ready();
+            let config = configured
+                .map(|k| BTreeMap::from([("toggle_key".into(), k.into())]))
+                .unwrap_or_default();
+            bar.slots.insert(1, SlotConfig::new(&config));
+            press(&mut bar, 1, "Tab");
+            assert_eq!(bar.clients[&1].cursor, Some(Node::Session("alpha".into())));
+            assert!(bar.intents.is_empty());
+            press(
+                &mut bar,
+                1,
+                configured.filter(|k| *k != "Tab").unwrap_or("Shift Tab"),
+            );
+            assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 4)));
+        }
+    }
     fn opening_width(bar: &mut Sidebar, client: ClientId, columns: usize) {
         let mut tab = bar.browser.sessions[0].tabs[0].clone();
         tab.display_area_columns = columns;
@@ -3430,7 +3737,7 @@ mod tests {
         bar.render(24, 22, 1, 1); // The host has not applied the requested width yet.
         assert!(bar.intents.is_empty());
         bar.render(24, 4, 1, 1);
-        press(&mut bar, 1, "Tab");
+        press(&mut bar, 1, "Shift Tab");
         assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 22)));
         bar.render(24, 22, 1, 1);
         bar.intents.clear();
@@ -3440,7 +3747,7 @@ mod tests {
             bar.intents.is_empty(),
             "later updates must preserve manual expansion"
         );
-        press(&mut bar, 1, "Tab");
+        press(&mut bar, 1, "Shift Tab");
         assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 4)));
     }
     #[test]
@@ -3455,7 +3762,7 @@ mod tests {
         bar.render(24, 22, 1, 2);
         assert!(bar.intents.contains(&Intent::Width(1, 4)));
         bar.render(24, 4, 1, 1);
-        press(&mut bar, 1, "Tab");
+        press(&mut bar, 1, "Shift Tab");
         bar.render(24, 22, 1, 1);
         bar.client_disconnected(2);
         bar.client_connected(2);
@@ -3473,7 +3780,7 @@ mod tests {
             let mut bar = automatic_sidebar(Some("80"), 0);
             bar.render(24, 4, 1, 1);
             match control {
-                0 => press(&mut bar, 1, "Tab"),
+                0 => press(&mut bar, 1, "Shift Tab"),
                 1 => {
                     bar.update(
                         &Event::Mouse(Mouse::LeftClick(0, 1)),
@@ -3511,7 +3818,7 @@ mod tests {
         bar.render(24, 22, 1, 1);
         assert!(bar.intents.contains(&Intent::Width(1, 4)));
         bar.render(24, 4, 1, 1);
-        press(&mut bar, 1, "Tab");
+        press(&mut bar, 1, "Shift Tab");
         bar.render(24, 22, 1, 1);
         bar.slot_removed(1);
         bar.slot_added(&Slot {
@@ -3545,12 +3852,12 @@ mod tests {
         bar.slots.insert(2, SlotConfig::new(&BTreeMap::new()));
         press(&mut bar, 1, "Down");
         let cursor = bar.clients[&1].cursor.clone();
-        press(&mut bar, 2, "Tab");
+        press(&mut bar, 2, "Shift Tab");
         assert_eq!(bar.clients[&1].cursor, cursor);
         assert_eq!(bar.clients[&2].cursor, Some(Node::Inbox));
         assert!(bar.intents.contains(&Intent::Width(1, 4)));
         assert!(bar.intents.contains(&Intent::Width(2, 4)));
-        press(&mut bar, 1, "Tab");
+        press(&mut bar, 1, "Shift Tab");
         assert!(bar.intents.contains(&Intent::Width(1, 22)));
     }
     #[test]
@@ -3612,10 +3919,10 @@ mod tests {
     fn sidebar_failed_expansion_can_retry_from_the_applied_compact_geometry() {
         let mut bar = ready();
         bar.render(12, 3, 1, 1);
-        press(&mut bar, 1, "Tab");
+        press(&mut bar, 1, "Shift Tab");
         assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 22)));
         bar.render(12, 3, 1, 1);
-        press(&mut bar, 1, "Tab");
+        press(&mut bar, 1, "Shift Tab");
         assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 22)));
     }
     #[test]
@@ -4089,5 +4396,185 @@ mod tests {
                 "preview={preview}, incomplete={incomplete}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod worktree_grouping_tests {
+    use super::*;
+    #[test]
+    fn tab_session_jumps_follow_displayed_worktree_grouping_in_both_widths() {
+        for width in [22, 4] {
+            let mut sidebar = fixture(true);
+            sidebar.slots.insert(1, SlotConfig::new(&BTreeMap::new()));
+            sidebar.render_output(24, width, 1, 1);
+            sidebar.intents.clear();
+            for name in ["renamed-parent", "child-wt-feature", "renamed-parent"] {
+                sidebar.update(
+                    &Event::Key("Tab".parse().unwrap()),
+                    EventContext {
+                        slot_id: Some(1),
+                        client_id: Some(1),
+                    },
+                );
+                assert_eq!(sidebar.clients[&1].cursor, Some(Node::Session(name.into())));
+                assert!(sidebar.intents.is_empty());
+            }
+        }
+    }
+    fn fixture(parent: bool) -> Sidebar {
+        let mut sidebar = Sidebar::default();
+        let child = SessionInfo {
+            name: "child-wt-feature".into(),
+            session_id: Some("child123".into()),
+            is_current_session: true,
+            ..Default::default()
+        };
+        let mut sessions = vec![child];
+        if parent {
+            sessions.push(SessionInfo {
+                name: "renamed-parent".into(),
+                session_id: Some("parent123".into()),
+                ..Default::default()
+            });
+        }
+        sidebar.browser.replace_sessions(sessions);
+        sidebar.worktrees = vec![WorktreeSession {
+            session_id: "child123".into(),
+            parent_id: "parent123".into(),
+            parent_name: "old-parent".into(),
+            branch: "feature".into(),
+            ..Default::default()
+        }];
+        sidebar
+    }
+    #[test]
+    fn current_worktree_is_grouped_under_renamed_parent_by_immutable_id() {
+        let rows = fixture(true).build_rows(1, false);
+        let parent = rows
+            .iter()
+            .position(|r| r.node == Some(Node::Session("renamed-parent".into())))
+            .unwrap();
+        let child = rows
+            .iter()
+            .position(|r| r.node == Some(Node::Session("child-wt-feature".into())))
+            .unwrap();
+        assert!(parent < child, "parent must precede even a current child");
+        let indent = |s: &str| s.chars().take_while(|c| c.is_whitespace()).count();
+        assert!(
+            indent(&rows[child].text) > indent(&rows[parent].text),
+            "child must be visually indented"
+        );
+        assert!(rows[child].text.contains("[wt]"));
+    }
+    #[test]
+    fn compact_worktree_keeps_its_session_initial() {
+        let rows = fixture(true).build_rows(1, true);
+        let child = rows
+            .iter()
+            .find(|r| r.node == Some(Node::Session("child-wt-feature".into())))
+            .unwrap();
+        assert!(child.text.starts_with('c'), "{}", child.text);
+    }
+    #[test]
+    fn worktree_with_unavailable_parent_remains_visible_with_relationship() {
+        let rows = fixture(false).build_rows(1, false);
+        let child = rows
+            .iter()
+            .find(|r| r.node == Some(Node::Session("child-wt-feature".into())))
+            .unwrap();
+        assert!(
+            child.text.contains("old-parent") && child.text.contains("unavailable"),
+            "{}",
+            child.text
+        );
+    }
+    #[test]
+    fn suggestion_only_sessions_use_authoritative_registry_names_when_manifest_ids_are_absent() {
+        let mut sidebar = fixture(true);
+        for session in &mut sidebar.browser.sessions {
+            session.session_id = None;
+        }
+        sidebar.worktrees[0].name = "child-wt-feature".into();
+        sidebar.worktrees[0].parent_name = "renamed-parent".into();
+        sidebar.worktrees[0].registered_name = Some("child-wt-feature".into());
+        sidebar.worktrees[0].registered_parent_name = Some("renamed-parent".into());
+        let rows = sidebar.build_rows(1, false);
+        let parent = rows
+            .iter()
+            .position(|r| r.node == Some(Node::Session("renamed-parent".into())))
+            .unwrap();
+        let child = rows
+            .iter()
+            .position(|r| r.node == Some(Node::Session("child-wt-feature".into())))
+            .unwrap();
+        assert!(
+            parent < child && rows[child].text.contains("[wt]"),
+            "suggestion-backed sidebar must retain worktree relationships"
+        );
+    }
+
+    #[test]
+    fn explicit_mismatched_identity_and_reused_unregistered_names_never_adopt_custody() {
+        for explicit in [true, false] {
+            let mut sidebar = fixture(true);
+            for session in &mut sidebar.browser.sessions {
+                session.session_id = explicit.then(|| "foreign123".into());
+            }
+            sidebar.worktrees[0].name = "child-wt-feature".into();
+            sidebar.worktrees[0].registered_name = explicit.then(|| "child-wt-feature".into());
+            let rows = sidebar.build_rows(1, false);
+            assert!(rows.iter().all(|row| !row.text.contains("[wt]")));
+        }
+    }
+    #[test]
+    fn known_worktree_sidebar_activation_preserves_exact_id_and_focus() {
+        let mut sidebar = fixture(true);
+        for session in &mut sidebar.browser.sessions {
+            session.is_current_session = session.name == "renamed-parent";
+            session.tabs = vec![TabInfo {
+                name: "tab".into(),
+                position: 0,
+                tab_id: 9,
+                active: true,
+                ..Default::default()
+            }];
+            session.panes.panes.insert(
+                0,
+                vec![PaneInfo {
+                    id: 7,
+                    is_focused: true,
+                    ..Default::default()
+                }],
+            );
+        }
+        sidebar.clients.insert(
+            1,
+            Client {
+                mode: ModeInfo {
+                    session_name: Some("renamed-parent".into()),
+                    ..Default::default()
+                },
+                cursor: Some(Node::Session("child-wt-feature".into())),
+                ..Default::default()
+            },
+        );
+        sidebar.activate_with_refresh(1, |sidebar| {
+            let child = sidebar
+                .browser
+                .sessions
+                .iter_mut()
+                .find(|s| s.name == "child-wt-feature")
+                .unwrap();
+            let mut foreign = child.clone();
+            child.name = "renamed-owned".into();
+            foreign.session_id = Some("foreign123".into());
+            sidebar.browser.sessions.push(foreign);
+        });
+        assert!(
+            format!("{:?}", sidebar.intents).contains("child123"),
+            "known worktree activation must preserve its immutable identity: {:?}",
+            sidebar.intents
+        );
     }
 }

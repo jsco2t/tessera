@@ -24,9 +24,6 @@ fn start_with_the_fixture_plugin() -> TestSession {
                 plugin location="{}"
             }}
             pane
-            pane size=2 borderless=true {{
-                plugin location="status-bar"
-            }}
         }}
         "#,
         fixture_plugin_url()
@@ -39,7 +36,7 @@ fn start_with_the_fixture_plugin() -> TestSession {
     zellij.wait_until("the fixture plugin is running", |grid_snapshot| {
         !grid_snapshot.contains(PERMISSION_PROMPT)
             && grid_snapshot.contains("Rows:")
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.workspace_interface_appears()
     });
     zellij
 }

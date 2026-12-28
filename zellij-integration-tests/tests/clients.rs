@@ -21,59 +21,19 @@ fn session_name_rendered(grid_snapshot: &GridSnapshot) -> bool {
 }
 
 fn pane_size_in_tab_sized(tab_size: Size) -> (u16, u16) {
-    (tab_size.cols as u16, tab_size.rows as u16 - 2)
+    (tab_size.cols as u16, tab_size.rows as u16 - 1)
 }
 
 fn split_pane_rows_in_tab_sized(tab_size: Size) -> u16 {
-    tab_size.rows as u16 - 3
+    tab_size.rows as u16 - 2
 }
 
-fn rendered_tab_height(grid_snapshot: &GridSnapshot) -> Option<usize> {
-    grid_snapshot
-        .row_of_line("Ctrl +")
-        .map(|status_bar_row| status_bar_row + 1)
-}
-
-fn settled_in_tab_sized(grid_snapshot: &GridSnapshot, tab_size: Size, marker: &str) -> bool {
-    grid_snapshot.contains(marker) && rendered_tab_height(grid_snapshot) == Some(tab_size.rows)
-}
-
-fn settled_in_normal_mode(grid_snapshot: &GridSnapshot, tab_size: Size, marker: &str) -> bool {
-    grid_snapshot.status_bar_appears() && settled_in_tab_sized(grid_snapshot, tab_size, marker)
-}
-
-fn tab_region(grid_snapshot: &GridSnapshot) -> GridSnapshot {
-    let tab_height =
-        rendered_tab_height(grid_snapshot).unwrap_or_else(|| grid_snapshot.row_count());
-    GridSnapshot {
-        text: grid_snapshot
-            .lines()
-            .into_iter()
-            .take(tab_height)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        cursor: grid_snapshot.cursor,
-        styles: grid_snapshot
-            .styles
-            .iter()
-            .take(tab_height)
-            .cloned()
-            .collect(),
-        styled_cells: grid_snapshot
-            .styled_cells
-            .iter()
-            .take(tab_height)
-            .cloned()
-            .collect(),
-    }
+fn settled_in_normal_mode(grid_snapshot: &GridSnapshot, marker: &str) -> bool {
+    grid_snapshot.row_of_line(" NORMAL ") == Some(0) && grid_snapshot.contains(marker)
 }
 
 fn rendered_content(grid_snapshot: &GridSnapshot) -> String {
     normalized(grid_snapshot).trim_end().to_string()
-}
-
-fn rendered_tab_content(grid_snapshot: &GridSnapshot) -> String {
-    rendered_content(&tab_region(grid_snapshot))
 }
 
 fn mark_pane(client: &TestClient, terminal: &FakePtyHandle, marker: &str) {
@@ -85,64 +45,58 @@ fn mark_pane(client: &TestClient, terminal: &FakePtyHandle, marker: &str) {
 }
 
 fn open_marked_tab(zellij: &TestSession, client: &TestClient, marker: &str) -> FakePtyHandle {
-    client.send_stdin(&keys::ctrl('t'));
-    client.send_stdin(&keys::key('n'));
+    client.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     terminal.output(marker.as_bytes());
     let expected_marker = marker.to_owned();
     client.wait_until("new marked tab opened", move |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains(&expected_marker)
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0) && grid_snapshot.contains(&expected_marker)
     });
     terminal
 }
 
 fn split_right_marked(zellij: &TestSession, client: &TestClient, marker: &str) -> FakePtyHandle {
-    client.send_stdin(&keys::ctrl('p'));
-    client.send_stdin(&keys::key('r'));
+    client.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     terminal.output(marker.as_bytes());
     let expected_marker = marker.to_owned();
     client.wait_until("split pane rendered its marker", move |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains(&expected_marker)
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0) && grid_snapshot.contains(&expected_marker)
     });
     terminal
 }
 
 fn close_focused_tab(client: &TestClient) {
-    client.send_stdin(&keys::ctrl('t'));
-    client.send_stdin(&keys::key('x'));
+    client.send_stdin(&[keys::TMUX_PREFIX, b'X']);
 }
 
 fn go_to_first_tab(client: &TestClient) {
-    client.send_stdin(&keys::ctrl('t'));
-    client.send_stdin(&keys::key('1'));
+    client.send_stdin(&[keys::TMUX_PREFIX, b'1']);
 }
 
 #[test]
 fn mirrored_sessions() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mirror_session true")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
     let second_client = zellij.attach_client(TERMINAL_SIZE);
     second_client.wait_until("second client loaded on the first tab", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears()
-            && grid_snapshot.status_bar_appears()
-            && grid_snapshot.cursor_is_at(col(2).row(1))
+        grid_snapshot.tab_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(1))
     });
 
-    second_client.send_stdin(&keys::ctrl('p'));
-    second_client.send_stdin(&keys::key('r'));
+    second_client.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let right_terminal = zellij.expect_pty_spawn();
     right_terminal.output(PROMPT);
 
     let mirror_focused_right_pane = |grid_snapshot: &GridSnapshot| {
         grid_snapshot.tab_bar_appears()
             && session_name_rendered(grid_snapshot)
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("Pane #2")
             && grid_snapshot.cursor_is_at(col(62).row(2))
     };
@@ -167,14 +121,13 @@ fn mirrored_sessions() {
 #[test]
 fn multiple_users_in_same_pane_and_tab() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("pane_frame_style \"full\"")
         .start();
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("first terminal prompt rendered", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears()
-            && grid_snapshot.status_bar_appears()
-            && grid_snapshot.contains("$ ")
+        grid_snapshot.tab_bar_appears() && grid_snapshot.contains("$ ")
     });
 
     let second_client = zellij.attach_client(TERMINAL_SIZE);
@@ -182,7 +135,7 @@ fn multiple_users_in_same_pane_and_tab() {
         second_client.wait_until("second client shares the focused pane", |grid_snapshot| {
             grid_snapshot.tab_bar_appears()
                 && session_name_rendered(grid_snapshot)
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("MY FOCUS")
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && grid_snapshot.cursor_is_at(col(3).row(2))
@@ -192,7 +145,7 @@ fn multiple_users_in_same_pane_and_tab() {
         |grid_snapshot| {
             grid_snapshot.tab_bar_appears()
                 && session_name_rendered(grid_snapshot)
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("MY FOCUS")
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && grid_snapshot.cursor_is_at(col(3).row(2))
@@ -211,11 +164,11 @@ fn multiple_users_in_different_panes_and_same_tab() {
 
     let second_client = zellij.attach_client(TERMINAL_SIZE);
     second_client.wait_until("second client loaded on the first tab", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(1))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(2).row(1))
     });
 
-    second_client.send_stdin(&keys::ctrl('p'));
-    second_client.send_stdin(&keys::key('r'));
+    second_client.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let right_terminal = zellij.expect_pty_spawn();
     right_terminal.output(PROMPT);
 
@@ -224,7 +177,7 @@ fn multiple_users_in_different_panes_and_same_tab() {
         |grid_snapshot| {
             grid_snapshot.tab_bar_appears()
                 && session_name_rendered(grid_snapshot)
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && grid_snapshot.cursor_is_at(col(62).row(2))
         },
@@ -235,7 +188,7 @@ fn multiple_users_in_different_panes_and_same_tab() {
             grid_snapshot.tab_bar_appears()
                 && session_name_rendered(grid_snapshot)
                 && grid_snapshot.contains("Pane #2")
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && grid_snapshot.cursor_is_at(col(2).row(2))
         },
@@ -253,11 +206,11 @@ fn multiple_users_in_different_tabs() {
 
     let second_client = zellij.attach_client(TERMINAL_SIZE);
     second_client.wait_until("second client loaded on the first tab", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(1))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(2).row(1))
     });
 
-    second_client.send_stdin(&keys::ctrl('t'));
-    second_client.send_stdin(&keys::key('n'));
+    second_client.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_tab_terminal = zellij.expect_pty_spawn();
     second_tab_terminal.output(PROMPT);
 
@@ -265,7 +218,7 @@ fn multiple_users_in_different_tabs() {
         second_client.wait_until("second client moved to the new tab", |grid_snapshot| {
             grid_snapshot.tab_bar_appears()
                 && session_name_rendered(grid_snapshot)
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && grid_snapshot.contains("Tab #2")
                 && grid_snapshot.cursor_is_at(col(2).row(1))
@@ -275,7 +228,7 @@ fn multiple_users_in_different_tabs() {
         |grid_snapshot| {
             grid_snapshot.tab_bar_appears()
                 && session_name_rendered(grid_snapshot)
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("Tab #2 [ ]")
                 && grid_snapshot.cursor_is_at(col(2).row(1))
         },
@@ -291,12 +244,12 @@ fn detach_and_attach_session() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let right_terminal = zellij.expect_pty_spawn();
     right_terminal.output(PROMPT);
     zellij.wait_until("right terminal prompt rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(2))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(62).row(2))
     });
 
     right_terminal.output(b"I am some text");
@@ -312,7 +265,7 @@ fn detach_and_attach_session() {
         |grid_snapshot| {
             grid_snapshot.tab_bar_appears()
                 && session_name_rendered(grid_snapshot)
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("Pane #2")
                 && grid_snapshot.contains("I am some text")
         },
@@ -331,8 +284,12 @@ fn two_clients_of_different_sizes_on_different_tabs_render_independently() {
     let second_client = zellij.attach_client(LARGER_CLIENT_SIZE);
     second_client.wait_until(
         "larger client is held to the size of the smaller client sharing its tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
+
+    first_terminal.wait_for_size("shared tab fits its smaller viewer", |cols, rows| {
+        (cols, rows) == pane_size_in_tab_sized(TERMINAL_SIZE)
+    });
 
     let second_tab_terminal = open_marked_tab(&zellij, &second_client, "twotwo");
 
@@ -348,7 +305,7 @@ fn two_clients_of_different_sizes_on_different_tabs_render_independently() {
     let second_grid = second_client.wait_until(
         "second client renders its own tab at its own dimensions",
         |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, LARGER_CLIENT_SIZE, "twotwo")
+            settled_in_normal_mode(grid_snapshot, "twotwo")
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && !grid_snapshot.contains("oneone")
         },
@@ -356,14 +313,14 @@ fn two_clients_of_different_sizes_on_different_tabs_render_independently() {
     let main_grid = zellij.wait_until(
         "main client keeps rendering its tab at its own dimensions",
         |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "oneone")
+            settled_in_normal_mode(grid_snapshot, "oneone")
                 && grid_snapshot.contains("Tab #2 [ ]")
                 && !grid_snapshot.contains("twotwo")
         },
     );
 
-    assert_snapshot!(normalized(&tab_region(&main_grid)));
-    assert_snapshot!(normalized(&tab_region(&second_grid)));
+    assert_snapshot!(rendered_content(&main_grid));
+    assert_snapshot!(rendered_content(&second_grid));
     second_client.quit();
     zellij.quit();
 }
@@ -377,7 +334,7 @@ fn resizing_one_client_does_not_disturb_the_other_clients_tab() {
     let second_client = zellij.attach_client(LARGER_CLIENT_SIZE);
     second_client.wait_until(
         "second client attached to the shared tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
     let second_tab_terminal = open_marked_tab(&zellij, &second_client, "twotwo");
     second_tab_terminal.wait_for_size("second tab laid out for its creator", |cols, rows| {
@@ -385,14 +342,13 @@ fn resizing_one_client_does_not_disturb_the_other_clients_tab() {
     });
     second_client.wait_until(
         "second client settled on its own tab in normal mode before resizing",
-        |grid_snapshot| settled_in_normal_mode(grid_snapshot, LARGER_CLIENT_SIZE, "twotwo"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "twotwo"),
     );
 
     let main_grid_before_resize = zellij.wait_until(
         "main client settled on its own tab before the peer resizes",
         |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "oneone")
-                && grid_snapshot.contains("Tab #2 [ ]")
+            settled_in_normal_mode(grid_snapshot, "oneone") && grid_snapshot.contains("Tab #2 [ ]")
         },
     );
     let main_pane_resizes_before = first_terminal.size_history().len();
@@ -407,8 +363,7 @@ fn resizing_one_client_does_not_disturb_the_other_clients_tab() {
     let second_grid = second_client.wait_until(
         "resized client re-rendered its tab at its new dimensions",
         move |grid_snapshot| {
-            settled_in_tab_sized(grid_snapshot, resized_client_size, "twotwo")
-                && grid_snapshot.contains("Tab #1 [ ]")
+            settled_in_normal_mode(grid_snapshot, "twotwo") && grid_snapshot.contains("Tab #1 [ ]")
         },
     );
 
@@ -430,8 +385,8 @@ fn resizing_one_client_does_not_disturb_the_other_clients_tab() {
         "the other client's view must be untouched by a resize happening on another tab",
     );
 
-    assert_snapshot!(normalized(&tab_region(&main_grid_before_resize)));
-    assert_snapshot!(normalized(&tab_region(&second_grid)));
+    assert_snapshot!(rendered_content(&main_grid_before_resize));
+    assert_snapshot!(rendered_content(&second_grid));
     second_client.quit();
     zellij.quit();
 }
@@ -445,7 +400,7 @@ fn clients_converge_when_focusing_the_same_tab() {
     let second_client = zellij.attach_client(LARGER_CLIENT_SIZE);
     second_client.wait_until(
         "second client attached to the shared tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
     let second_tab_terminal = open_marked_tab(&zellij, &second_client, "twotwo");
     second_tab_terminal.wait_for_size("second tab laid out for its lone viewer", |cols, rows| {
@@ -457,8 +412,7 @@ fn clients_converge_when_focusing_the_same_tab() {
     second_client.wait_until(
         "larger client shrinks back into the tab it now shares",
         |grid_snapshot| {
-            settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone")
-                && !grid_snapshot.contains("twotwo")
+            settled_in_normal_mode(grid_snapshot, "oneone") && !grid_snapshot.contains("twotwo")
         },
     );
     first_terminal.wait_for_size(
@@ -468,29 +422,23 @@ fn clients_converge_when_focusing_the_same_tab() {
     let main_grid = zellij.wait_until(
         "main client is unaffected by the peer joining its tab",
         |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "oneone")
-                && grid_snapshot.contains("Tab #1 [ ]")
+            settled_in_normal_mode(grid_snapshot, "oneone") && grid_snapshot.contains("Tab #1 [ ]")
         },
     );
 
-    let expected_content = rendered_tab_content(&main_grid);
+    let expected_content = rendered_content(&main_grid);
     let second_grid = second_client.wait_until(
         "clients sharing a tab converge on the same rendering",
-        move |grid_snapshot| rendered_tab_content(grid_snapshot) == expected_content,
+        move |grid_snapshot| rendered_content(grid_snapshot) == expected_content,
     );
     assert_eq!(
-        rendered_tab_height(&main_grid),
-        rendered_tab_height(&second_grid),
-        "clients sharing a tab must render it at the same height"
-    );
-    assert_eq!(
-        rendered_tab_content(&main_grid),
-        rendered_tab_content(&second_grid),
+        rendered_content(&main_grid),
+        rendered_content(&second_grid),
         "clients sharing a tab must agree on what that tab looks like"
     );
 
-    assert_snapshot!(normalized(&tab_region(&main_grid)));
-    assert_snapshot!(normalized(&tab_region(&second_grid)));
+    assert_snapshot!(rendered_content(&main_grid));
+    assert_snapshot!(rendered_content(&second_grid));
     second_client.quit();
     zellij.quit();
 }
@@ -504,7 +452,7 @@ fn focusing_a_smaller_tab_leaves_nothing_behind_outside_it() {
     let second_client = zellij.attach_client(LARGER_CLIENT_SIZE);
     second_client.wait_until(
         "second client attached to the shared tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
     let second_tab_terminal = open_marked_tab(&zellij, &second_client, "twotwo");
     second_tab_terminal.wait_for_size("second tab laid out for its lone viewer", |cols, rows| {
@@ -514,12 +462,11 @@ fn focusing_a_smaller_tab_leaves_nothing_behind_outside_it() {
     go_to_first_tab(&second_client);
 
     let main_grid = zellij.wait_until("main client settled on the shared tab", |grid_snapshot| {
-        settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "oneone")
-            && grid_snapshot.contains("Tab #1 [ ]")
+        settled_in_normal_mode(grid_snapshot, "oneone") && grid_snapshot.contains("Tab #1 [ ]")
     });
     let second_grid =
         second_client.wait_until("larger client settled on the shared tab", |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "oneone")
+            settled_in_normal_mode(grid_snapshot, "oneone")
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && !grid_snapshot.contains("twotwo")
         });
@@ -542,7 +489,7 @@ fn closing_a_larger_tab_leaves_nothing_behind_outside_the_one_returned_to() {
     let second_client = zellij.attach_client(LARGER_CLIENT_SIZE);
     second_client.wait_until(
         "second client attached to the shared tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
     let second_tab_terminal = open_marked_tab(&zellij, &second_client, "twotwo");
     second_tab_terminal.wait_for_size("second tab laid out for its lone viewer", |cols, rows| {
@@ -552,13 +499,13 @@ fn closing_a_larger_tab_leaves_nothing_behind_outside_the_one_returned_to() {
     close_focused_tab(&second_client);
 
     let main_grid = zellij.wait_until("main client settled on the shared tab", |grid_snapshot| {
-        settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "oneone")
+        settled_in_normal_mode(grid_snapshot, "oneone")
             && grid_snapshot.contains("Tab #1 [ ]")
             && !grid_snapshot.contains("Tab #2")
     });
     let second_grid =
         second_client.wait_until("larger client settled on the shared tab", |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "oneone")
+            settled_in_normal_mode(grid_snapshot, "oneone")
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && !grid_snapshot.contains("Tab #2")
                 && !grid_snapshot.contains("twotwo")
@@ -582,7 +529,7 @@ fn opening_a_new_tab_regrows_the_tab_its_creator_left() {
     let second_client = zellij.attach_client(LARGER_CLIENT_SIZE);
     second_client.wait_until(
         "larger client attached to the shared tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
     first_terminal.wait_for_size("shared tab sized to its smallest viewer", |cols, rows| {
         (cols, rows) == pane_size_in_tab_sized(TERMINAL_SIZE)
@@ -596,7 +543,7 @@ fn opening_a_new_tab_regrows_the_tab_its_creator_left() {
     );
     second_client.wait_until(
         "the larger client regains its full dimensions on the tab it was left alone on",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, LARGER_CLIENT_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
     second_client.quit();
     zellij.quit();
@@ -611,7 +558,7 @@ fn closing_a_tab_resizes_survivors_per_client() {
     let second_client = zellij.attach_client(LARGER_CLIENT_SIZE);
     second_client.wait_until(
         "second client attached to the shared tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
     let second_tab_terminal = open_marked_tab(&zellij, &second_client, "twotwo");
     second_tab_terminal.wait_for_size("second tab laid out for its creator", |cols, rows| {
@@ -620,8 +567,7 @@ fn closing_a_tab_resizes_survivors_per_client() {
 
     go_to_first_tab(&second_client);
     second_client.wait_until("both clients share the first tab again", |grid_snapshot| {
-        settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone")
-            && !grid_snapshot.contains("twotwo")
+        settled_in_normal_mode(grid_snapshot, "oneone") && !grid_snapshot.contains("twotwo")
     });
     second_tab_terminal.wait_for_size(
         "the tab left with no viewer keeps the size of its last one",
@@ -637,15 +583,13 @@ fn closing_a_tab_resizes_survivors_per_client() {
     second_client.wait_until(
         "larger client renders the surviving tab at the shared size",
         |grid_snapshot| {
-            settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "twotwo")
-                && !grid_snapshot.contains("oneone")
+            settled_in_normal_mode(grid_snapshot, "twotwo") && !grid_snapshot.contains("oneone")
         },
     );
     zellij.wait_until(
         "main client renders the surviving tab at its own size",
         |grid_snapshot| {
-            settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "twotwo")
-                && !grid_snapshot.contains("oneone")
+            settled_in_normal_mode(grid_snapshot, "twotwo") && !grid_snapshot.contains("oneone")
         },
     );
 
@@ -654,14 +598,13 @@ fn closing_a_tab_resizes_survivors_per_client() {
         (cols, rows) == pane_size_in_tab_sized(LARGER_CLIENT_SIZE)
     });
 
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('2'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'2']);
     third_tab_terminal.wait_for_size(
         "the third tab shrinks once the smaller client joins it",
         |cols, rows| (cols, rows) == pane_size_in_tab_sized(TERMINAL_SIZE),
     );
     zellij.wait_until("main client followed to the third tab", |grid_snapshot| {
-        settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "threethree")
+        settled_in_normal_mode(grid_snapshot, "threethree")
     });
 
     go_to_first_tab(&second_client);
@@ -671,7 +614,7 @@ fn closing_a_tab_resizes_survivors_per_client() {
     );
     second_client.wait_until(
         "larger client regains its full dimensions on the tab it now has to itself",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, LARGER_CLIENT_SIZE, "twotwo"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "twotwo"),
     );
 
     close_focused_tab(zellij.main_client());
@@ -683,7 +626,7 @@ fn closing_a_tab_resizes_survivors_per_client() {
     let second_grid = second_client.wait_until(
         "larger client is constrained again by the client returning from the closed tab",
         |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "twotwo")
+            settled_in_normal_mode(grid_snapshot, "twotwo")
                 && grid_snapshot.contains("Tab #2 [ ]")
                 && !grid_snapshot.contains("threethree")
         },
@@ -691,14 +634,14 @@ fn closing_a_tab_resizes_survivors_per_client() {
     let main_grid = zellij.wait_until(
         "main client returns to the surviving tab at its own size",
         |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "twotwo")
+            settled_in_normal_mode(grid_snapshot, "twotwo")
                 && grid_snapshot.contains("Tab #2 [ ]")
                 && !grid_snapshot.contains("threethree")
         },
     );
 
-    assert_snapshot!(normalized(&tab_region(&main_grid)));
-    assert_snapshot!(normalized(&tab_region(&second_grid)));
+    assert_snapshot!(rendered_content(&main_grid));
+    assert_snapshot!(rendered_content(&second_grid));
     second_client.quit();
     zellij.quit();
 }
@@ -712,7 +655,7 @@ fn detaching_one_client_reflows_the_remaining_client() {
     let second_client = zellij.attach_client(SMALLER_CLIENT_SIZE);
     second_client.wait_until(
         "smaller client attached to the shared tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, SMALLER_CLIENT_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
     first_terminal.wait_for_size(
         "the shared tab shrinks to the smaller of its two viewers",
@@ -720,7 +663,7 @@ fn detaching_one_client_reflows_the_remaining_client() {
     );
     zellij.wait_until(
         "main client renders inside the shrunken shared tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, SMALLER_CLIENT_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
 
     second_client.detach();
@@ -732,12 +675,12 @@ fn detaching_one_client_reflows_the_remaining_client() {
     let main_grid = zellij.wait_until(
         "remaining client reflows to its own dimensions with the detached peer gone from the tab bar",
         |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "oneone")
+            settled_in_normal_mode(grid_snapshot, "oneone")
                 && !grid_snapshot.contains("[ ]")
         },
     );
 
-    assert_snapshot!(normalized(&tab_region(&main_grid)));
+    assert_snapshot!(rendered_content(&main_grid));
     zellij.quit();
 }
 
@@ -750,7 +693,7 @@ fn moving_a_pane_to_another_tab_recomputes_both_tabs_sizes() {
     let second_client = zellij.attach_client(LARGER_CLIENT_SIZE);
     second_client.wait_until(
         "second client attached to the shared tab",
-        |grid_snapshot| settled_in_tab_sized(grid_snapshot, TERMINAL_SIZE, "oneone"),
+        |grid_snapshot| settled_in_normal_mode(grid_snapshot, "oneone"),
     );
     let second_tab_terminal = open_marked_tab(&zellij, &second_client, "twotwo");
     second_tab_terminal.wait_for_size("second tab laid out for its creator", |cols, rows| {
@@ -763,13 +706,12 @@ fn moving_a_pane_to_another_tab_recomputes_both_tabs_sizes() {
         |_, rows| rows == split_pane_rows_in_tab_sized(LARGER_CLIENT_SIZE),
     );
 
-    second_client.send_stdin(&keys::ctrl('t'));
-    second_client.send_stdin(&keys::key('['));
+    second_client.send_stdin(&[keys::TMUX_PREFIX, b'{']);
 
     let second_grid = second_client.wait_until(
         "second client follows the moved pane into the first tab",
         |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "threethree")
+            settled_in_normal_mode(grid_snapshot, "threethree")
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && grid_snapshot.contains("oneone")
                 && !grid_snapshot.contains("twotwo")
@@ -778,7 +720,7 @@ fn moving_a_pane_to_another_tab_recomputes_both_tabs_sizes() {
     let main_grid = zellij.wait_until(
         "main client sees the arriving pane inside its own tab",
         |grid_snapshot| {
-            settled_in_normal_mode(grid_snapshot, TERMINAL_SIZE, "oneone")
+            settled_in_normal_mode(grid_snapshot, "oneone")
                 && grid_snapshot.contains("Tab #1 [ ]")
                 && grid_snapshot.contains("threethree")
         },
@@ -807,8 +749,8 @@ fn moving_a_pane_to_another_tab_recomputes_both_tabs_sizes() {
         |cols, rows| (cols, rows) == pane_size_in_tab_sized(LARGER_CLIENT_SIZE),
     );
 
-    assert_snapshot!(normalized(&tab_region(&main_grid)));
-    assert_snapshot!(normalized(&tab_region(&second_grid)));
+    assert_snapshot!(rendered_content(&main_grid));
+    assert_snapshot!(rendered_content(&second_grid));
     second_client.quit();
     zellij.quit();
 }

@@ -1,12 +1,9 @@
 pub mod commands;
-mod double_click;
-#[cfg(target_os = "macos")]
-mod macos_app;
 #[cfg(test)]
 mod tests;
 
 use zellij_utils::{
-    cli::{CliAction, CliArgs, Command, Sessions, TerminalArgs},
+    cli::{CliAction, CliArgs, Command, Sessions},
     consts::create_config_and_cache_folders,
     data::UnblockCondition,
     distribution::set_distribution,
@@ -43,40 +40,24 @@ pub fn run_zellij() {
     run_tessera()
 }
 
-pub(crate) fn socket_dir_override(opts: &CliArgs) -> Option<&std::path::Path> {
-    match opts.command.as_ref() {
-        Some(Command::Terminal(TerminalArgs {
-            socket_dir: Some(socket_dir),
-            ..
-        })) => Some(socket_dir.as_path()),
-        _ => None,
-    }
-}
-
 fn main() {
-    #[cfg(target_os = "macos")]
-    let login_environment_problem = macos_app::adopt_login_environment();
     configure_logger();
     create_config_and_cache_folders();
-    #[cfg(target_os = "macos")]
-    if let Some(problem) = login_environment_problem {
-        log::warn!("{}", problem);
-    }
-    let opts = double_click::reroute(CliArgs::parse_for_distribution());
-    if let Some(socket_dir) = socket_dir_override(&opts) {
-        std::env::set_var(zellij_utils::envs::SOCKET_DIR_ENV_KEY, socket_dir);
-    }
+    let opts = CliArgs::parse_for_distribution();
 
     if let Some(Command::Setup(ref setup)) = opts.command {
-        if setup.runs_setup_actions() {
-            commands::run_setup_actions(setup, &opts);
-            std::process::exit(0);
+        if let Some(preset) = &setup.keybinding_preset {
+            match commands::set_keybinding_preset(&opts, preset) {
+                Ok(message) => {
+                    println!("✓ {}", message);
+                    std::process::exit(0);
+                },
+                Err(error) => {
+                    eprintln!("✗ {}", error);
+                    std::process::exit(1);
+                },
+            }
         }
-    }
-
-    if let Some(Command::Terminal(terminal_args)) = opts.command.clone() {
-        commands::start_terminal(terminal_args, opts);
-        std::process::exit(0);
     }
 
     {

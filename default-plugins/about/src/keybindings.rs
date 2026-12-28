@@ -6,6 +6,7 @@ use zellij_tile::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Feature {
+    TmuxPrefix,
     NestedSessions,
     PaneFocus,
     ScrollByCommand,
@@ -21,10 +22,11 @@ pub enum Feature {
 impl Feature {
     pub fn label(&self) -> &'static str {
         match self {
+            Feature::TmuxPrefix => "entering TMUX command mode",
             Feature::NestedSessions => "nested sessions",
             Feature::PaneFocus => "pane focus",
             Feature::ScrollByCommand => "scrolling by command",
-            Feature::Inbox => "the inbox and pane status",
+            Feature::Inbox => "Status and pane status",
             Feature::SessionHistory => "moving between sessions",
             Feature::FloatingPanes => "floating panes",
             Feature::StackOrientation => "stack orientation",
@@ -167,22 +169,48 @@ impl KeybindingState {
     pub fn update_from_keybinds(&mut self, keybinds: &KeybindsVec) -> bool {
         let base_mode = self.base_mode;
         let mut missing = vec![];
-        let mut conflicts = vec![];
+        let mut tmux_prefix_index = None;
         for (index, expected_bind) in self.expected.iter().enumerate() {
+            if expected_bind.feature == Feature::TmuxPrefix {
+                tmux_prefix_index = Some(index);
+                continue;
+            }
             if expected_bind.is_bound(keybinds, base_mode) {
                 continue;
             }
             missing.push(index);
-            if let Some(currently_bound_actions) = actions_bound_to_key(
-                keybinds,
-                expected_bind.mode_in(base_mode),
-                &expected_bind.key,
-            ) {
-                if currently_bound_actions != expected_bind.actions(base_mode) {
-                    conflicts.push((index, currently_bound_actions));
-                }
+        }
+        if let Some(index) = tmux_prefix_index {
+            self.expected[index].mode = base_mode;
+            let uses_tmux = missing
+                .iter()
+                .any(|index| self.expected[*index].mode == InputMode::Tmux)
+                || keybinds
+                    .iter()
+                    .any(|(mode, bindings)| *mode == InputMode::Tmux && !bindings.is_empty());
+            if uses_tmux
+                && base_mode != InputMode::Tmux
+                && find_shortcut(keybinds, base_mode, |action| {
+                    matches!(
+                        action,
+                        Action::SwitchToMode {
+                            input_mode: InputMode::Tmux
+                        }
+                    )
+                })
+                .is_none()
+            {
+                missing.insert(0, index);
             }
         }
+        let conflicts = missing
+            .iter()
+            .filter_map(|&index| {
+                let bind = &self.expected[index];
+                let actions = actions_bound_to_key(keybinds, bind.mode_in(base_mode), &bind.key)?;
+                (actions != bind.actions(base_mode)).then_some((index, actions))
+            })
+            .collect::<Vec<_>>();
         let inbox = find_shortcut(keybinds, base_mode, |action| {
             matches!(action, Action::ToggleSessionCard)
         });
@@ -326,36 +354,46 @@ pub fn apply_missing_binds(keybinding_state: &Rc<RefCell<KeybindingState>>) {
 pub fn expected_binds() -> Vec<ExpectedBind> {
     vec![
         ExpectedBind::new(
+            Feature::TmuxPrefix,
+            InputMode::Normal,
+            KeyWithModifier::new(BareKey::Char(' ')).with_ctrl_modifier(),
+            Action::SwitchToMode {
+                input_mode: InputMode::Tmux,
+            },
+            "enter TMUX command mode",
+            false,
+        ),
+        ExpectedBind::new(
             Feature::NestedSessions,
-            InputMode::Session,
-            KeyWithModifier::new(BareKey::Char(']')),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char(']')).with_alt_modifier(),
             Action::FocusHostSession,
             "host session",
             true,
         ),
         ExpectedBind::new(
             Feature::NestedSessions,
-            InputMode::Session,
-            KeyWithModifier::new(BareKey::Char('[')),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char('[')).with_alt_modifier(),
             Action::FocusGuestSession,
             "guest session",
             true,
         ),
         ExpectedBind::new(
             Feature::NestedSessions,
-            InputMode::Session,
-            KeyWithModifier::new(BareKey::Char('f')),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char('f')).with_alt_modifier(),
             Action::ToggleHostFullscreen,
             "host fullscreen",
             true,
         ),
         ExpectedBind::new(
             Feature::PaneFocus,
-            InputMode::Pane,
+            InputMode::Tmux,
             KeyWithModifier::new(BareKey::Char(';')),
             Action::FocusLastPane,
             "last focused pane",
-            false,
+            true,
         ),
         ExpectedBind::new(
             Feature::ScrollByCommand,
@@ -391,31 +429,31 @@ pub fn expected_binds() -> Vec<ExpectedBind> {
         ),
         ExpectedBind::new(
             Feature::Inbox,
-            InputMode::Session,
+            InputMode::Tmux,
             KeyWithModifier::new(BareKey::Char('i')),
             Action::ToggleSessionCard,
-            "inbox",
+            "open Status",
             true,
         ),
         ExpectedBind::new(
             Feature::Inbox,
-            InputMode::Session,
-            KeyWithModifier::new(BareKey::Char('u')),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char('u')).with_alt_modifier(),
             Action::MuteSession,
             "mute session",
             true,
         ),
         ExpectedBind::new(
             Feature::Inbox,
-            InputMode::Session,
-            KeyWithModifier::new(BareKey::Char('n')),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char('a')).with_alt_modifier(),
             Action::GoToNextAttention,
             "next item that needs you",
             true,
         ),
         ExpectedBind::new(
             Feature::Inbox,
-            InputMode::Pane,
+            InputMode::Tmux,
             KeyWithModifier::new(BareKey::Char('u')),
             Action::MutePane,
             "mute",
@@ -423,7 +461,7 @@ pub fn expected_binds() -> Vec<ExpectedBind> {
         ),
         ExpectedBind::new(
             Feature::Inbox,
-            InputMode::Pane,
+            InputMode::Tmux,
             KeyWithModifier::new(BareKey::Char('g')),
             Action::IgnorePaneOutput,
             "ignore output",
@@ -431,47 +469,47 @@ pub fn expected_binds() -> Vec<ExpectedBind> {
         ),
         ExpectedBind::new(
             Feature::Inbox,
-            InputMode::Pane,
-            KeyWithModifier::new(BareKey::Char('v')),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char('v')).with_shift_modifier(),
             Action::WatchPane,
             "watch",
             true,
         ),
         ExpectedBind::new(
             Feature::Inbox,
-            InputMode::Tab,
-            KeyWithModifier::new(BareKey::Char('u')),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char('u')).with_shift_modifier(),
             Action::MuteTab,
             "mute tab",
             true,
         ),
         ExpectedBind::new(
             Feature::SessionHistory,
-            InputMode::Session,
-            KeyWithModifier::new(BareKey::Tab),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Tab).with_shift_modifier(),
             Action::ToggleSession,
             "previous session",
             true,
         ),
         ExpectedBind::new(
             Feature::SessionHistory,
-            InputMode::Session,
-            KeyWithModifier::new(BareKey::Left),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Left).with_ctrl_modifier(),
             Action::GoToPreviousSession,
             "back",
             true,
         ),
         ExpectedBind::new(
             Feature::SessionHistory,
-            InputMode::Session,
-            KeyWithModifier::new(BareKey::Right),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Right).with_ctrl_modifier(),
             Action::GoToNextSession,
             "forward",
             true,
         ),
         ExpectedBind::new(
             Feature::FloatingPanes,
-            InputMode::Pane,
+            InputMode::Tmux,
             KeyWithModifier::new(BareKey::Char('a')),
             Action::NewFloatingPane {
                 command: None,
@@ -486,42 +524,42 @@ pub fn expected_binds() -> Vec<ExpectedBind> {
         ),
         ExpectedBind::new(
             Feature::StackOrientation,
-            InputMode::Pane,
-            KeyWithModifier::new(BareKey::Char('s')).with_shift_modifier(),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char('g')).with_shift_modifier(),
             Action::ToggleStackListOrientation,
             "toggle stack orientation",
             true,
         ),
         ExpectedBind::new(
             Feature::Bars,
-            InputMode::Pane,
-            KeyWithModifier::new(BareKey::Char('z')).with_shift_modifier(),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char('b')).with_alt_modifier(),
             Action::ToggleBars { bars: vec![] },
             "hide or show the bars",
             true,
         ),
         ExpectedBind::new(
             Feature::SwapLayouts,
-            InputMode::Tab,
+            InputMode::Tmux,
             KeyWithModifier::new(BareKey::Char(' ')),
             Action::NextSwapLayout,
             "next",
-            false,
+            true,
         )
         .detected_by_key(),
         ExpectedBind::new(
             Feature::SwapLayouts,
-            InputMode::Tab,
+            InputMode::Tmux,
             KeyWithModifier::new(BareKey::Char(' ')).with_shift_modifier(),
             Action::PreviousSwapLayout,
             "previous",
-            false,
+            true,
         )
         .detected_by_key(),
         ExpectedBind::new(
             Feature::SessionRename,
-            InputMode::Session,
-            KeyWithModifier::new(BareKey::Char('r')),
+            InputMode::Tmux,
+            KeyWithModifier::new(BareKey::Char('r')).with_shift_modifier(),
             Action::SwitchToMode {
                 input_mode: InputMode::RenameSession,
             },
@@ -540,18 +578,12 @@ pub fn expected_binds() -> Vec<ExpectedBind> {
             KeyWithModifier::new(BareKey::Esc),
             Action::UndoRenameSession,
             "undo",
-            false,
-        )
-        .with_bound_actions(vec![
-            Action::UndoRenameSession,
-            Action::SwitchToMode {
-                input_mode: InputMode::Session,
-            },
-        ]),
+            true,
+        ),
         ExpectedBind::new(
             Feature::SessionRename,
             InputMode::RenameSession,
-            KeyWithModifier::new(BareKey::Char('c')).with_ctrl_modifier(),
+            KeyWithModifier::new(BareKey::Enter),
             Action::SwitchToMode {
                 input_mode: InputMode::Normal,
             },
@@ -652,4 +684,106 @@ fn describe_actions(actions: &[Action]) -> String {
         .map(|action| action.to_string())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod stock_tmux_tests {
+    use super::*;
+
+    #[test]
+    fn keybinding_help_uses_the_current_prefix_for_status() {
+        let keybinds = vec![
+            (
+                InputMode::Normal,
+                vec![(
+                    "Ctrl Space".parse().unwrap(),
+                    vec![Action::SwitchToMode {
+                        input_mode: InputMode::Tmux,
+                    }],
+                )],
+            ),
+            (
+                InputMode::Tmux,
+                vec![("i".parse().unwrap(), vec![Action::ToggleSessionCard])],
+            ),
+        ];
+        let mut help = KeybindingState::default();
+        help.update_from_keybinds(&keybinds);
+        assert!(help
+            .inbox_keys()
+            .is_some_and(|shortcut| shortcut.starts_with("Ctrl SPACE")));
+    }
+
+    #[test]
+    fn keybinding_help_only_suggests_tmux_and_task_specific_modes() {
+        assert!(expected_binds().iter().all(|bind| {
+            matches!(
+                bind.mode,
+                InputMode::Normal | InputMode::Tmux | InputMode::Scroll | InputMode::RenameSession
+            )
+        }));
+    }
+
+    #[test]
+    fn repair_makes_tmux_shortcuts_reachable_from_a_legacy_keymap() {
+        let session_key: KeyWithModifier = "Ctrl o".parse().unwrap();
+        let session_action = Action::SwitchToMode {
+            input_mode: InputMode::Session,
+        };
+        let original = vec![(
+            InputMode::Normal,
+            vec![(session_key.clone(), vec![session_action.clone()])],
+        )];
+        let mut help = KeybindingState::default();
+        help.update_from_keybinds(&original);
+        let mut repaired = original;
+        for (mode, key, actions) in help.binds_for_config() {
+            if let Some((_, bindings)) = repaired.iter_mut().find(|(bound, _)| *bound == mode) {
+                bindings.retain(|(bound, _)| *bound != key);
+                bindings.push((key, actions));
+            } else {
+                repaired.push((mode, vec![(key, actions)]));
+            }
+        }
+        assert_eq!(
+            actions_bound_to_key(&repaired, InputMode::Normal, &session_key),
+            Some(vec![session_action])
+        );
+        assert!(find_shortcut(&repaired, InputMode::Normal, |action| {
+            matches!(action, Action::ToggleSessionCard)
+        })
+        .is_some());
+        assert!(help
+            .binds_to_add()
+            .iter()
+            .any(|bind| bind.description == "open Status"));
+    }
+
+    #[test]
+    fn repair_keeps_custom_tmux_leaders_and_flags_an_occupied_stock_leader() {
+        let custom: KeyWithModifier = "Ctrl b".parse().unwrap();
+        let stock: KeyWithModifier = "Ctrl Space".parse().unwrap();
+        let mut normal = vec![
+            (stock.clone(), vec![Action::Copy]),
+            (
+                custom,
+                vec![Action::SwitchToMode {
+                    input_mode: InputMode::Tmux,
+                }],
+            ),
+        ];
+        let mut help = KeybindingState::default();
+        help.update_from_keybinds(&vec![(InputMode::Normal, normal.clone())]);
+        assert!(!help
+            .binds_for_config()
+            .iter()
+            .any(|(mode, key, _)| *mode == InputMode::Normal && key == &stock));
+
+        normal.pop();
+        help.update_from_keybinds(&vec![(InputMode::Normal, normal)]);
+        assert!(help
+            .conflicting_binds()
+            .iter()
+            .any(|(bind, _)| bind.key == stock));
+    }
 }

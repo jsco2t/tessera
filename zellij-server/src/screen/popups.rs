@@ -123,8 +123,6 @@ pub fn entries_available_to_plugins(entries: Vec<ContextMenuEntry>) -> Vec<Conte
 
 pub fn entries_available_here(
     entries: Vec<ContextMenuEntry>,
-    can_paste: bool,
-    can_open_window: bool,
     on_stack_titles: bool,
 ) -> Vec<ContextMenuEntry> {
     entries
@@ -135,12 +133,6 @@ pub fn entries_available_here(
                 actions
                     .iter()
                     .all(|action| match (action, action.as_action()) {
-                        (
-                            ContextMenuAction::ClickedPane(ClickedPaneAction::PasteFromClipboard),
-                            _,
-                        )
-                        | (_, Some(Action::PasteFromClipboardByPaneId { .. })) => can_paste,
-                        (_, Some(Action::OpenSessionInTerminal)) => can_open_window,
                         (
                             ContextMenuAction::ClickedPane(
                                 ClickedPaneAction::ToggleStackListOrientation,
@@ -168,6 +160,75 @@ pub fn is_contextual_help(run: &RunPluginOrAlias) -> bool {
 }
 
 impl Screen {
+    pub(crate) fn page_contextual_help(
+        &self,
+        client_id: ClientId,
+        key: zellij_utils::data::KeyWithModifier,
+        claim: impl FnOnce() -> bool,
+    ) -> bool {
+        if ![
+            zellij_utils::data::BareKey::PageDown,
+            zellij_utils::data::BareKey::PageUp,
+        ]
+        .iter()
+        .any(|bare| key == zellij_utils::data::KeyWithModifier::new(*bare).with_alt_modifier())
+            || self.client_has_focused_popup(client_id)
+            || self.live_views.borrow().captured_by(client_id).is_some()
+        {
+            return false;
+        }
+        let mode = self.current_mode_for_client(client_id).0;
+        if self
+            .client_keybinds
+            .get(&client_id)
+            .unwrap_or(&self.default_keybinds)
+            .iter()
+            .find(|(candidate, _)| *candidate == mode)
+            .is_some_and(|(_, bindings)| bindings.iter().any(|(bound, _)| *bound == key))
+        {
+            return false;
+        }
+        let Ok(tab) = self.get_active_tab(client_id) else {
+            return false;
+        };
+        if tab
+            .get_active_pane_id(client_id)
+            .is_some_and(|pane| self.should_route_keys_to_pane(client_id, pane))
+        {
+            return false;
+        }
+        let popup = tab
+            .unfocused_popup_plugin_ids(client_id)
+            .into_iter()
+            .rev()
+            .find(|id| {
+                tab.popup_layer_of(client_id, *id).is_some()
+                    && tab
+                        .popup_pane(*id)
+                        .and_then(|pane| pane.invoked_with().as_ref())
+                        .and_then(|run| run.get_run_plugin())
+                        .is_some_and(|run| {
+                            let run = RunPluginOrAlias::RunPlugin(run);
+                            self.contextual_help_origin_matches(&run, client_id, tab.id)
+                                && is_contextual_help(&run)
+                        })
+            });
+        let Some(id) = popup else {
+            return false;
+        };
+        if !claim() {
+            return false;
+        }
+        self.bus
+            .senders
+            .send_to_plugin(PluginInstruction::Update(vec![(
+                Some(id),
+                Some(client_id),
+                Event::Key(key),
+            )]))
+            .is_ok()
+    }
+
     pub(crate) fn contextual_help_actions(
         &self,
         popup_id: u32,
@@ -604,7 +665,6 @@ impl Screen {
             line: request.position.line.0.max(0) as usize,
             column: request.position.column.0,
             client_id,
-            paste_shortcut: None,
         };
         self.open_context_menu(context, request.on_stack_titles);
     }
@@ -667,7 +727,6 @@ impl Screen {
             line,
             column,
             client_id,
-            paste_shortcut: None,
         };
         self.open_context_menu(context, false);
     }
@@ -693,9 +752,8 @@ impl Screen {
             None => (line, column),
         }
     }
-    fn open_context_menu(&mut self, mut context: ContextMenuContext, on_stack_titles: bool) {
+    fn open_context_menu(&mut self, context: ContextMenuContext, on_stack_titles: bool) {
         let client_id = context.client_id;
-        context.paste_shortcut = self.client_paste_shortcut(client_id);
         let entries = entries_available_to_plugins(
             self.context_menu_config_for_client(client_id)
                 .entries_for(context.kind),
@@ -708,12 +766,7 @@ impl Screen {
         } else {
             zellij_utils::input::context_menu::entries_without_attention(entries)
         };
-        let entries = entries_available_here(
-            entries,
-            self.client_can_paste_from_clipboard(client_id),
-            crate::desktop_app::can_open_window(),
-            on_stack_titles,
-        );
+        let entries = entries_available_here(entries, on_stack_titles);
         let entries = zellij_utils::input::context_menu::normalize_separators(entries);
         if entries.is_empty() {
             return;
@@ -1720,41 +1773,6 @@ mod tests {
     }
 
     #[test]
-    fn paste_and_open_in_a_window_are_only_offered_where_they_work() {
-        let entries = vec![
-            ContextMenuEntry::item(
-                "Paste",
-                vec![ContextMenuAction::ClickedPane(
-                    ClickedPaneAction::PasteFromClipboard,
-                )],
-            ),
-            ContextMenuEntry::item(
-                "Open in a Tessera terminal",
-                vec![Action::OpenSessionInTerminal.into()],
-            ),
-            ContextMenuEntry::item("Detach", vec![Action::Detach.into()]),
-        ];
-        let labels = |entries: Vec<ContextMenuEntry>| -> Vec<String> {
-            entries
-                .iter()
-                .filter_map(|entry| entry.label().map(|label| label.to_owned()))
-                .collect()
-        };
-        assert_eq!(
-            labels(entries_available_here(entries.clone(), false, false, false)),
-            vec!["Detach".to_owned()]
-        );
-        assert_eq!(
-            labels(entries_available_here(entries, true, true, false)),
-            vec![
-                "Paste".to_owned(),
-                "Open in a Tessera terminal".to_owned(),
-                "Detach".to_owned()
-            ]
-        );
-    }
-
-    #[test]
     fn the_stack_title_item_is_only_offered_on_stack_titles() {
         let entries = vec![
             ContextMenuEntry::item(
@@ -1772,11 +1790,11 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            labels(entries_available_here(entries.clone(), true, true, false)),
+            labels(entries_available_here(entries.clone(), false)),
             vec!["Detach".to_owned()]
         );
         assert_eq!(
-            labels(entries_available_here(entries, true, true, true)),
+            labels(entries_available_here(entries, true)),
             vec!["Show titles in a row".to_owned(), "Detach".to_owned()]
         );
     }

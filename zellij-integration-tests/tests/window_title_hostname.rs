@@ -35,6 +35,7 @@ fn prefixed_title(zellij: &TestSession, pane_title: &str) -> String {
 #[test]
 fn hostname_prefix_survives_title_updates_and_tiled_floating_focus() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("window_title_hostname true")
         .start();
     let first = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -187,8 +188,7 @@ fn hostname_prefix_can_be_enabled_and_saved_from_the_configuration_screen() {
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.output(b"\x1b]0;Configured title\x07");
     expect_title(&zellij, &normal_title(&zellij, "Configured title"));
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    zellij.send_stdin(b"\x00\x1bc");
     zellij.wait_until("configuration screen opens", |grid| {
         grid.contains("unsaved change")
     });

@@ -380,14 +380,14 @@ mod tests {
     #[test]
     fn a_name_that_is_neither_live_nor_resurrectable_is_refused_without_creation() {
         let target = AttachTarget {
-            session_name: Some("tessera-terminal-no-such-session".to_owned()),
+            session_name: Some("no-such-session".to_owned()),
             ..AttachTarget::default()
         };
         let failure = resolve_attach(target, Options::default(), None)
             .err()
             .expect("a session that does not exist must not resolve");
         assert!(
-            failure.message.contains("tessera-terminal-no-such-session"),
+            failure.message.contains("no-such-session"),
             "{}",
             failure.message
         );
@@ -396,23 +396,19 @@ mod tests {
     #[test]
     fn a_name_that_does_not_exist_yet_is_created_when_creation_is_asked_for() {
         let target = AttachTarget {
-            session_name: Some("tessera-terminal-no-such-session".to_owned()),
+            session_name: Some("no-such-session".to_owned()),
             create: true,
             ..AttachTarget::default()
         };
         let resolved = resolve_attach(target, Options::default(), None).unwrap();
         assert!(matches!(
             resolved.client,
-            ClientInfo::New(ref name, ..) if name == "tessera-terminal-no-such-session"
+            ClientInfo::New(ref name, ..) if name == "no-such-session"
         ));
     }
 
     #[test]
     fn a_watcher_refuses_a_name_that_is_not_live() {
-        assert!(resolve_watch(
-            Some("tessera-terminal-no-such-session".to_owned()),
-            Options::default()
-        )
-        .is_err());
+        assert!(resolve_watch(Some("no-such-session".to_owned()), Options::default()).is_err());
     }
 }

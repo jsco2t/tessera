@@ -12,7 +12,7 @@ fn render_fixture(zellij: &TestSession, terminal: &FakePtyHandle, fixture: &str)
     terminal.output(fixture.as_bytes());
     terminal.output(format!("\r\n{}", SENTINEL).as_bytes());
     let grid_snapshot = zellij.wait_until("fixture rendered", |grid_snapshot| {
-        grid_snapshot.contains(SENTINEL) && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains(SENTINEL) && grid_snapshot.workspace_interface_appears()
     });
     normalized(&grid_snapshot)
 }
@@ -35,6 +35,7 @@ const EMOJI_SEQUENCES: &str = "\u{1f600}|\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f
 #[test]
 fn emoji_zwj_and_skin_tone_sequences_render() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("grapheme_clusters false")
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -46,6 +47,7 @@ fn emoji_zwj_and_skin_tone_sequences_render() {
 #[test]
 fn emoji_sequences_render_as_one_unit_each_by_default_on_a_cluster_aware_host() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_host_terminal(HostTerminal::GraphemeClusterAware(2))
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -101,7 +103,7 @@ fn wide_character_straddling_the_right_edge_wraps_whole() {
     terminal.output(format!("\u{1b}[1;{}HAB\u{4e16}\u{754c}", cols - 2).as_bytes());
     terminal.output(format!("\u{1b}[3;1H{}", SENTINEL).as_bytes());
     let grid_snapshot = zellij.wait_until("edge fixture rendered", |grid_snapshot| {
-        grid_snapshot.contains(SENTINEL) && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains(SENTINEL) && grid_snapshot.workspace_interface_appears()
     });
     let lines = grid_snapshot.lines();
     assert!(
@@ -129,7 +131,7 @@ fn ech_over_a_wide_character_keeps_the_rest_of_the_line_aligned() {
     terminal.output("\u{1b}[2;1H\u{1b}[1X".as_bytes());
     terminal.output(format!("\u{1b}[4;1H{}", SENTINEL).as_bytes());
     let grid_snapshot = zellij.wait_until("erased wide character rendered", |grid_snapshot| {
-        grid_snapshot.contains(SENTINEL) && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains(SENTINEL) && grid_snapshot.workspace_interface_appears()
     });
     let lines = grid_snapshot.lines();
     assert!(
@@ -148,7 +150,7 @@ fn cursor_forward_past_content_pads_the_row_before_wide_characters() {
     terminal.output("\u{1b}[4;1H\u{1b}[6C\u{4e16}\u{754c}X".as_bytes());
     terminal.output(format!("\u{1b}[6;1H{}", SENTINEL).as_bytes());
     let grid_snapshot = zellij.wait_until("padded row rendered", |grid_snapshot| {
-        grid_snapshot.contains(SENTINEL) && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains(SENTINEL) && grid_snapshot.workspace_interface_appears()
     });
     let lines = grid_snapshot.lines();
     assert!(

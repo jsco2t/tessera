@@ -30,7 +30,7 @@ fn wait_for_prompt_showing(zellij: &TestSession, text: &str) -> GridSnapshot {
 
 fn wait_for_prompts_to_close(zellij: &TestSession) {
     zellij.wait_until("prompt popups closed", |grid_snapshot| {
-        !grid_snapshot.contains(PROMPT_MARKER) && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains(PROMPT_MARKER) && grid_snapshot.workspace_interface_appears()
     });
 }
 
@@ -318,12 +318,11 @@ fn two_prompts_from_the_same_pane_hand_keys_back_in_order() {
 #[test]
 fn closing_the_popup_without_answering_exits_one() {
     let (mut zellij, _first_terminal) = start_with_terminal();
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(PROMPT);
     zellij.wait_until("second tab opened", |grid_snapshot| {
-        grid_snapshot.contains("Tab #2") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("Tab #2") && grid_snapshot.workspace_interface_appears()
     });
     let prompt = confirm(&zellij, &second_terminal, "Leave?");
     wait_for_prompt_showing(&zellij, "Leave?");
@@ -338,7 +337,7 @@ fn a_second_attached_user_does_not_see_the_popup() {
     let (mut zellij, terminal) = start_with_terminal();
     let second_client = zellij.attach_client(TERMINAL_SIZE);
     second_client.wait_until("second client loaded", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
+        grid_snapshot.tab_bar_appears()
     });
     let prompt = confirm(&zellij, &terminal, "Only for you?");
     wait_for_prompt_showing(&zellij, "Only for you?");
@@ -431,6 +430,7 @@ const CLICK_OUTSIDE_THE_POPUP: &[u8] = b"\x1b[<0;3;3M\x1b[<0;3;3m";
 
 fn start_with_mouse_and_terminal() -> (TestSession, FakePtyHandle) {
     let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -512,6 +512,7 @@ fn column_of(grid_snapshot: &GridSnapshot, needle: &str) -> Option<(usize, usize
 #[test]
 fn at_mouse_opens_the_popup_where_the_pointer_last_was() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -823,31 +824,20 @@ fn keybindings_work_while_a_prompt_popup_is_open() {
     let prompt = zellij.run_prompt(&["toggle", "Enable CI"], from(&terminal));
     wait_for_prompt_showing(&zellij, "Enable CI");
 
-    zellij.send_stdin(&keys::ctrl('g'));
-    zellij.wait_until("interface locked with the prompt open", |grid_snapshot| {
-        grid_snapshot.contains("LOCK")
-            && !grid_snapshot.contains("PANE")
-            && grid_snapshot.contains(PROMPT_MARKER)
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'r']);
+    zellij.wait_until("resize mode with the prompt open", |grid_snapshot| {
+        grid_snapshot.lines()[0].contains(" RESIZE ") && grid_snapshot.contains(PROMPT_MARKER)
     });
-    zellij.send_stdin(&keys::SPACE);
-    zellij.send_stdin(&keys::ctrl('g'));
-    zellij.wait_until("interface unlocked with the prompt open", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains(PROMPT_MARKER)
-    });
-
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("pane mode with the prompt open", |grid_snapshot| {
-        grid_snapshot.contains("PANE")
-            && !grid_snapshot.contains("LOCK")
-            && grid_snapshot.contains(PROMPT_MARKER)
-    });
-    zellij.send_stdin(&keys::ctrl('p'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX]);
     zellij.wait_until(
         "back to normal mode with the prompt open",
-        |grid_snapshot| grid_snapshot.status_bar_appears() && grid_snapshot.contains(PROMPT_MARKER),
+        |grid_snapshot| {
+            grid_snapshot.lines()[0].contains(" NORMAL ") && grid_snapshot.contains(PROMPT_MARKER)
+        },
     );
     assert!(!prompt.has_exited());
 
+    zellij.send_stdin(&keys::SPACE);
     zellij.send_stdin(&keys::ENTER);
     answered(&prompt.wait_for_exit(), 0, "true\n");
     wait_for_prompts_to_close(&zellij);
@@ -855,22 +845,18 @@ fn keybindings_work_while_a_prompt_popup_is_open() {
 }
 
 #[test]
-fn esc_reaches_the_prompt_popup_in_pane_mode() {
+fn esc_reaches_the_prompt_popup_in_tmux_mode() {
     let (mut zellij, terminal) = start_with_terminal();
     let prompt = confirm(&zellij, &terminal, "Force push?");
     wait_for_prompt_showing(&zellij, "Force push?");
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("pane mode with the prompt open", |grid_snapshot| {
-        grid_snapshot.contains("PANE")
-            && !grid_snapshot.contains("LOCK")
-            && grid_snapshot.contains(PROMPT_MARKER)
+    zellij.send_stdin(&[keys::TMUX_PREFIX]);
+    zellij.wait_until("TMUX mode with the prompt open", |grid_snapshot| {
+        grid_snapshot.lines()[0].contains(" TMUX ") && grid_snapshot.contains(PROMPT_MARKER)
     });
     zellij.send_stdin(&keys::ESC);
     answered(&prompt.wait_for_exit(), 1, "");
-    zellij.wait_until("prompt closed and still in pane mode", |grid_snapshot| {
-        !grid_snapshot.contains(PROMPT_MARKER)
-            && grid_snapshot.contains("PANE")
-            && !grid_snapshot.contains("LOCK")
+    zellij.wait_until("prompt closed and still in TMUX mode", |grid_snapshot| {
+        !grid_snapshot.contains(PROMPT_MARKER) && grid_snapshot.lines()[0].contains(" TMUX ")
     });
     zellij.quit();
 }
@@ -878,17 +864,15 @@ fn esc_reaches_the_prompt_popup_in_pane_mode() {
 #[test]
 fn switching_tabs_with_keys_closes_the_prompt_popup() {
     let (mut zellij, _first_terminal) = start_with_terminal();
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(PROMPT);
     zellij.wait_until("second tab opened", |grid_snapshot| {
-        grid_snapshot.contains("Tab #2") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("Tab #2") && grid_snapshot.workspace_interface_appears()
     });
     let prompt = confirm(&zellij, &second_terminal, "Leave?");
     wait_for_prompt_showing(&zellij, "Leave?");
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('1'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'1']);
     answered(&prompt.wait_for_exit(), 1, "");
     wait_for_prompts_to_close(&zellij);
     zellij.quit();
@@ -903,7 +887,7 @@ fn detaching_with_keys_closes_the_prompt_popup() {
     answered(&prompt.wait_for_exit(), 1, "");
     let reattached_client = zellij.attach_client(TERMINAL_SIZE);
     reattached_client.wait_until("reattached without the prompt", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && !grid_snapshot.contains("Detach?")
+        grid_snapshot.workspace_interface_appears() && !grid_snapshot.contains("Detach?")
     });
     reattached_client.quit();
     zellij.quit();
@@ -911,6 +895,7 @@ fn detaching_with_keys_closes_the_prompt_popup() {
 
 fn start_with_mouse() -> (TestSession, FakePtyHandle) {
     let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -945,7 +930,7 @@ fn notify_returns_at_once_and_keys_still_reach_the_pane() {
     zellij.send_stdin(format!("\u{1b}[<0;{};{}M", close_column + 1, close_row + 1).as_bytes());
     zellij.send_stdin(format!("\u{1b}[<0;{};{}m", close_column + 1, close_row + 1).as_bytes());
     zellij.wait_until("notice closed by its close mark", |grid_snapshot| {
-        !grid_snapshot.contains("Build finished") && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains("Build finished") && grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }
@@ -987,7 +972,7 @@ fn a_click_outside_a_notice_does_not_close_it_and_a_prompt_takes_keys_above_it()
         zellij.wait_until("prompt closed and notice still shown", |grid_snapshot| {
             !grid_snapshot.contains(PROMPT_MARKER) && grid_snapshot.contains("Deploy started")
         });
-    assert!(grid_snapshot.status_bar_appears());
+    assert!(grid_snapshot.workspace_interface_appears());
     zellij.quit();
 }
 
@@ -1009,7 +994,7 @@ fn clicking_a_notice_focuses_the_pane_that_sent_it_and_closes_the_notice() {
     zellij.send_stdin(format!("\u{1b}[<0;{};{}M", column + 2, row + 1).as_bytes());
     zellij.send_stdin(format!("\u{1b}[<0;{};{}m", column + 2, row + 1).as_bytes());
     zellij.wait_until("clicking closed the notice", |grid_snapshot| {
-        !grid_snapshot.contains("Left pane is done") && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains("Left pane is done") && grid_snapshot.workspace_interface_appears()
     });
     zellij.send_stdin(&keys::key('b'));
     left_terminal.wait_for_stdin("keys go to the pane that sent the notice", |bytes| {
@@ -1033,12 +1018,11 @@ fn rename_first_tab(zellij: &TestSession, name: &str) {
 }
 
 fn open_second_tab(zellij: &TestSession) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(PROMPT);
     zellij.wait_until("second tab opened", |grid_snapshot| {
-        grid_snapshot.contains("Tab #2") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("Tab #2") && grid_snapshot.workspace_interface_appears()
     });
     zellij.send_stdin(&keys::key('x'));
     second_terminal.wait_for_stdin("user is active in the second tab", |bytes| {
@@ -1178,12 +1162,11 @@ fn a_notice_stays_with_the_user_across_tab_switches_until_dismissed() {
     zellij.wait_until("notice shown", |grid_snapshot| {
         grid_snapshot.contains("Follows you")
     });
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('1'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'1']);
     zellij.wait_until("back in the first tab with the notice", |grid_snapshot| {
         grid_snapshot.contains("FIRST-TAB-CONTENT")
             && grid_snapshot.contains("Follows you")
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.workspace_interface_appears()
     });
     zellij.send_stdin(&keys::key('y'));
     first_terminal.wait_for_stdin("keys reach the first tab's pane", |bytes| {

@@ -103,15 +103,15 @@ fn the_guest_reports_its_mode_as_the_user_switches_modes_inside_it() {
     nested.wait_for_host_to_descend_into_guest();
 
     let since = nested.mark_guest_to_host();
-    nested.host.send_stdin(&keys::ctrl('p'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.guest_to_host().wait_for_after(
         since,
-        "the guest to report that it entered pane mode",
+        "the guest to report that it entered TMUX mode",
         |message| {
             matches!(
                 message,
                 NestedSessionMessage::GuestModeUpdate {
-                    mode: InputMode::Pane,
+                    mode: InputMode::Tmux,
                     ..
                 }
             )
@@ -122,7 +122,7 @@ fn the_guest_reports_its_mode_as_the_user_switches_modes_inside_it() {
     nested.host.send_stdin(&keys::ESC);
     nested.guest_to_host().wait_for_after(
         since,
-        "the guest to report that it left pane mode again",
+        "the guest to report that it left TMUX mode again",
         |message| {
             matches!(
                 message,
@@ -152,15 +152,15 @@ fn a_middle_session_reports_and_answers_for_the_session_its_keys_go_to() {
     );
 
     let since = nested.mark_middle_to_outer();
-    nested.outer.send_stdin(&keys::ctrl('p'));
+    nested.outer.send_stdin(&[keys::TMUX_PREFIX]);
     nested.middle_to_outer_frames().wait_for_after(
         since,
-        "the middle session to pass the inner session's switch to pane mode up to the outer session",
+        "the middle session to pass the inner session's switch to TMUX mode up to the outer session",
         |message| {
             matches!(
                 message,
                 NestedSessionMessage::GuestModeUpdate {
-                    mode: InputMode::Pane,
+                    mode: InputMode::Tmux,
                     session_path,
                     ..
                 } if session_path.len() == 2
@@ -182,7 +182,7 @@ fn a_middle_session_reports_and_answers_for_the_session_its_keys_go_to() {
                     request_id: 77,
                     result: Ok(nested_session_keybinds),
                 } if nested_session_keybinds.session_path.len() == 2
-                    && nested_session_keybinds.mode == InputMode::Pane
+                    && nested_session_keybinds.mode == InputMode::Tmux
                     && nested_session_keybinds
                         .keybinds
                         .iter()

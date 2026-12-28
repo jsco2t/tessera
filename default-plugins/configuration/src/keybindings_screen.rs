@@ -157,8 +157,6 @@ pub fn category_of(actions: &[String]) -> &'static str {
         | "GoToPreviousSession"
         | "GoToNextSession"
         | "GoToNextAttention"
-        | "ToggleTrayIcon"
-        | "OpenSessionInTerminal"
         | "SessionNameInput"
         | "UndoRenameSession"
         | "MarkPaneSeen"

@@ -10,6 +10,7 @@ import "diagnostics.proto";
 package api.event;
 
 enum EventType {
+    reserved 69;
   reserved 31, 34, 47;
     reserved 43, 70;
     /// The input mode or relevant metadata changed
@@ -91,7 +92,6 @@ enum EventType {
     CommandFinished = 66;
     GlobalAttentionUpdate = 67;
     SessionHistoryUpdate = 68;
-    DesktopIntegration = 69;
     LiveViewStateChanged = 71;
     PluginSettingsEntries = 72;
     RemoteConnectionsUpdate = 73;
@@ -106,6 +106,7 @@ message EventNameList {
 }
 
 message Event {
+  reserved 61;
   reserved 27, 28, 41;
   reserved 37, 62;
   EventType name = 1;
@@ -165,7 +166,6 @@ message Event {
     CommandFinishedPayload command_finished_payload = 58;
     GlobalAttentionUpdatePayload global_attention_update_payload = 59;
     SessionHistoryUpdatePayload session_history_update_payload = 60;
-    string desktop_integration_payload = 61;
     LiveViewStateChangedPayload live_view_state_changed_payload = 63;
     PluginSettingsEntriesPayload plugin_settings_entries_payload = 64;
     string remote_connections_update_payload = 65;
@@ -425,6 +425,7 @@ enum ContextMenuKind {
 }
 
 enum ClickedPaneAction {
+  reserved 10;
   ClickedPaneActionCloseFocus = 0;
   ClickedPaneActionToggleFocusFullscreen = 1;
   ClickedPaneActionToggleEmbedOrFloating = 2;
@@ -435,7 +436,6 @@ enum ClickedPaneAction {
   ClickedPaneActionToggleIgnoreOutput = 7;
   ClickedPaneActionToggleWatch = 8;
   ClickedPaneActionHideBar = 9;
-  ClickedPaneActionPasteFromClipboard = 10;
   ClickedPaneActionToggleStackListOrientation = 11;
 }
 
@@ -474,7 +474,7 @@ message ContextMenuPayload {
   uint32 column = 8;
   uint32 client_id = 9;
   repeated ContextMenuEntry entries = 10;
-  optional string paste_shortcut = 11;
+  reserved 11;
 }
 
 message NestedSessionEndedPayload {
@@ -990,8 +990,7 @@ message SessionSuggestionsPayload {
   repeated SessionSuggestionItem suggestions = 4;
   bool command_submitted = 5;
   bool from_script = 6;
-  bool desktop_app_running = 7;
-  repeated string desktop_window_sessions = 8;
+  reserved 7, 8;
 }
 
 message SessionCountsUpdatePayload {

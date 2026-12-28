@@ -332,7 +332,7 @@ fn a_keybinding_change_is_written_as_a_keybinds_block() {
 
 #[test]
 fn keybindings_name_where_they_come_from() {
-    let file = "keybinds {\n    shared_except \"locked\" {\n        bind \"Alt y\" { NewTab; }\n    }\n    normal {\n        bind \"Alt u\" { NewTab; }\n        unbind \"Alt n\"\n    }\n}\n";
+    let file = "keybinds {\n    shared_except \"locked\" {\n        bind \"Alt y\" { NewTab; }\n    }\n    normal {\n        bind \"Alt u\" { NewTab; }\n    }\n    tmux {\n        unbind \"Alt n\"\n    }\n}\n";
     let saved = load(file);
     let mut current = saved.clone();
     current
@@ -362,12 +362,12 @@ fn keybindings_name_where_they_come_from() {
         find(InputMode::Normal, "Alt u").source,
         KeybindingSource::User
     );
-    let unbound = find(InputMode::Normal, "Alt n");
+    let unbound = find(InputMode::Tmux, "Alt n");
     assert!(unbound.unbound);
     assert!(unbound.preset_actions.is_some());
     assert!(!unbound.unsaved);
     assert_eq!(
-        find(InputMode::Normal, "Alt h").source,
+        find(InputMode::Tmux, "Alt h").source,
         KeybindingSource::Preset
     );
     assert_eq!(

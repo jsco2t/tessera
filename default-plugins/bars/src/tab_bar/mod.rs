@@ -100,6 +100,7 @@ pub(crate) fn line_regions(
 struct SlotConfig {
     prefix: BarPrefix,
     double_click: DoubleClickConfig,
+    arrow_fonts: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -164,6 +165,11 @@ impl TabBar {
             SlotConfig {
                 prefix: BarPrefix::from_configuration(&slot.configuration),
                 double_click: DoubleClickConfig::from_configuration(&slot.configuration),
+                arrow_fonts: match slot.configuration.get("tab_style").map(String::as_str) {
+                    Some("simple") => Some(true),
+                    Some("powerline") => Some(false),
+                    _ => None,
+                },
             },
         );
         subscribe(&[
@@ -585,22 +591,21 @@ impl TabBar {
         let mut all_tabs: Vec<LinePart> = vec![];
         let mut active_tab_index = 0;
         let mut is_alternate_tab = false;
-        let prefix = self
-            .slots
-            .get(&slot_id)
-            .map(|s| s.prefix)
-            .unwrap_or_default();
+        let slot = self.slots.get(&slot_id);
+        let prefix = slot.map(|s| s.prefix).unwrap_or_default();
+        let arrow_fonts = slot.and_then(|s| s.arrow_fonts);
+        let powerline = arrow_fonts.map(|arrow_fonts| !arrow_fonts);
+        let capabilities = PluginCapabilities {
+            arrow_fonts: arrow_fonts.unwrap_or(client.mode_info.capabilities.arrow_fonts),
+        };
         let bar_cols = if prefix.is_customized() {
             cols
         } else {
             cols.saturating_sub(1)
         };
         let indicator = self.session_indicator.for_client(client.home.clone());
-        let attention_width = prefix.attention_width(
-            &indicator,
-            client.mode_info.capabilities.arrow_fonts,
-            bar_cols,
-        );
+        let attention_width =
+            prefix.attention_width(&indicator, capabilities.arrow_fonts, bar_cols);
         let max_tab_width = bar_cols
             .saturating_sub(prefix.minimum_width())
             .saturating_sub(attention_width)
@@ -630,8 +635,9 @@ impl TabBar {
                     is_dragged,
                     dimmed,
                     max_width: max_tab_width,
+                    powerline,
                 },
-                client.mode_info.capabilities,
+                capabilities,
             );
             is_alternate_tab = !is_alternate_tab;
             all_tabs.push(tab);
@@ -657,7 +663,8 @@ impl TabBar {
             bar_cols,
             crate::tab_bar::TabLineConfig {
                 session_name: session_name.as_deref(),
-                capabilities: client.mode_info.capabilities,
+                capabilities,
+                powerline,
                 hide_session_name: crate::session_name_hidden(&client.mode_info),
                 session_indicator: &self.session_indicator.for_client(client.home.clone()),
                 active_pane_scroll: client.active_pane_scroll,
@@ -945,6 +952,7 @@ mod tests {
                 is_dragged: false,
                 dimmed: false,
                 max_width,
+                powerline: None,
             },
             PluginCapabilities::default(),
         )

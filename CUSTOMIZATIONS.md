@@ -1,15 +1,17 @@
-# Bar branding and responsive mode indicator
+# Top tab-bar customization
 
-This fork adds two configuration options to the built-in `zellij:bars` plugin,
-for both the `tab-bar` and `compact-bar` roles. No dependencies or server changes
-are required.
+The bundled `tab-bar` and `tab-bar-simple` layouts use the same top tab-bar
+component. Its settings apply to the pane that loads the alias.
 
 | Plugin option | Behavior |
 | --- | --- |
 | `hide_zellij true` | Remove the ` Tessera ` prefix and reclaim its columns. Defaults to `false`. |
 | `mode_indicator true` | Put a responsive, colored mode indicator at the start of the bar, after branding if branding is enabled. |
-| `mode_indicator false` | Hide the mode indicator, including the compact bar's original mode label. |
-| `mode_indicator` omitted | Preserve upstream behavior: no mode in tab-bar, original mode label in compact-bar. |
+| `mode_indicator false` | Hide the mode indicator. |
+| `tab_style "powerline"` | Draw powerline separators between tabs. |
+| `tab_style "simple"` | Draw tabs with plain separators. |
+| `tab_style` omitted | Respect the client's existing display preference. |
+| `contextual_help true` | Show [contextual keybinding help](docs/contextual-keybinding-help.md) from the tab's content panes. |
 
 The indicator uses at most a quarter of the available bar width and shrinks
 further when the active tab and session attention indicator need space. For
@@ -32,17 +34,17 @@ appearance. No powerline font is needed for the indicator.
 
 For a customized bar, the shortest session attention indicator is reserved
 before allocating space to labels and tabs, provided it fits alongside the
-minimum prefix. Tab attention markers retain their existing rendering. In the
-compact bar, attention takes precedence over the tooltip shortcut and nesting
-hint; in tab-bar, it takes precedence over transient hints. Existing mouse
-regions follow the resized prefix, including the compact bar's mode click
-action, which returns to the base mode.
+minimum prefix. Tab attention markers retain their existing rendering. Attention
+takes precedence over transient hints, and mouse targets follow the resized
+prefix.
 
 ## Configuration
 
-These are plugin options inside an alias or layout plugin block, rather than
-top-level Tessera options. For a layout that loads `plugin location="tab-bar"`,
-add this alias to the existing `plugins` block in `~/.config/tessera/config.kdl`:
+The bundled layouts set `tab_style`, `mode_indicator`, and `contextual_help`
+in the pane. Pane settings take precedence over alias settings. To configure
+these options through the alias, use a custom layout that loads
+`plugin location="tab-bar"` and omits those options in the pane. Add this alias
+to the existing `plugins` block in `~/.config/tessera/config.kdl`.
 
 ```kdl
 plugins {
@@ -50,21 +52,15 @@ plugins {
         role "tab-bar"
         hide_zellij true
         mode_indicator true
-    }
-    compact-bar location="zellij:bars" {
-        role "compact-bar"
-        hide_zellij true
-        mode_indicator true
-        tooltip "Ctrl ]"
+        tab_style "simple"
+        contextual_help true
     }
 }
 ```
 
-The local `compact-top.kdl` layout loads the `tab-bar` alias, so changing only
-the `compact-bar` alias will not affect that layout. Keep existing aliases and
-other configuration settings. Set `mode_indicator false` to hide both branding
-and the mode label while keeping `hide_zellij true`. Options are per plugin
-slot; all attached clients render their own current input mode and width.
+The alias can also set `hide_zellij true` for either bundled top layout. In a
+custom layout, combine it with `mode_indicator false` to hide both labels.
+Each attached client renders its own current input mode and width.
 
 ## Build and install
 

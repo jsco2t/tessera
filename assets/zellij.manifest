@@ -1,15 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- Embedded in every Windows binary of the tessera package through assets/zellij.rc -->
+<!-- Embedded in the Windows CLI through assets/zellij.rc -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="tessera" version="1.0.0.0" processorArchitecture="*" />
-
-  <!-- Current common controls, so dialogs such as message boxes use today's look -->
-  <dependency>
-    <dependentAssembly>
-      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
-                        processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
-    </dependentAssembly>
-  </dependency>
 
   <!-- Windows 10 and 11, so no compatibility shims for older systems are applied -->
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
@@ -25,13 +17,4 @@
       </requestedPrivileges>
     </security>
   </trustInfo>
-
-  <!-- Per-monitor DPI awareness from the start, so anything drawn before the window's event
-       loop exists (such as an error message box) is sharp rather than bitmap-stretched -->
-  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
-      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
-    </windowsSettings>
-  </application>
 </assembly>

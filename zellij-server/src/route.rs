@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::oneshot;
 
@@ -337,6 +338,34 @@ fn focused_pane_id(senders: &ThreadSenders, client_id: ClientId) -> Option<PaneI
                 e
             );
             None
+        },
+    }
+}
+
+fn page_contextual_help(
+    senders: &ThreadSenders,
+    client_id: ClientId,
+    key: zellij_utils::data::KeyWithModifier,
+) -> bool {
+    let (response, receiver) = crossbeam::channel::bounded(1);
+    let claimed_or_cancelled = Arc::new(AtomicBool::new(false));
+    if senders
+        .send_to_screen(ScreenInstruction::PageContextualHelp {
+            client_id,
+            key,
+            response,
+            claimed_or_cancelled: claimed_or_cancelled.clone(),
+        })
+        .is_err()
+    {
+        return false;
+    }
+    match receiver.recv_timeout(Duration::from_secs(1)) {
+        Ok(consumed) => consumed,
+        Err(error) => {
+            log::error!("Contextual help paging reply for client {client_id}: {error}");
+            // Cancel queued delivery if the screen has yet to claim the key.
+            claimed_or_cancelled.swap(true, Ordering::Relaxed)
         },
     }
 }
@@ -1646,27 +1675,6 @@ pub(crate) fn route_action(
                 ))
                 .with_context(err_context)?;
         },
-        Action::PasteFromClipboardByPaneId { pane_id } => {
-            drop(NotificationEnd::new(completion_tx));
-            senders
-                .send_to_screen(ScreenInstruction::PasteFromClipboard { client_id, pane_id })
-                .with_context(err_context)?;
-        },
-        Action::OpenSessionInTerminal => {
-            drop(NotificationEnd::new(completion_tx));
-            let session_name = zellij_utils::envs::get_session_name().ok();
-            let _ = std::thread::Builder::new()
-                .name("open_session_in_terminal".to_owned())
-                .spawn(move || {
-                    let request = zellij_utils::app_control::OpenWindowRequest {
-                        session: session_name,
-                        ..Default::default()
-                    };
-                    if let Err(e) = crate::desktop_app::open_window(request) {
-                        log::info!("The session could not be opened in a window: {}", e);
-                    }
-                });
-        },
         Action::WaitForPaneExit { pane_id } => {
             let mut notification =
                 NotificationEnd::new_with_condition(completion_tx, UnblockCondition::OnAnyExit);
@@ -1678,18 +1686,6 @@ pub(crate) fn route_action(
                     notification,
                 ))
                 .with_context(err_context)?;
-        },
-        Action::ToggleTrayIcon => {
-            drop(NotificationEnd::new(completion_tx));
-            let _ = std::thread::Builder::new()
-                .name("toggle_tray_icon".to_owned())
-                .spawn(|| {
-                    if let Err(e) = zellij_utils::app_control::send_app_request(
-                        &zellij_utils::app_control::AppRequest::ToggleTrayIcon,
-                    ) {
-                        log::info!("The desktop app did not take the tray icon toggle: {}", e);
-                    }
-                });
         },
         Action::GoToNextAttention => {
             senders
@@ -1759,6 +1755,7 @@ pub(crate) fn route_action(
             let current_session_name = envs::get_session_name().unwrap_or_else(|_| String::new());
             if name != current_session_name {
                 let connect_to_session = ConnectToSession {
+                    managed_worktree_id: None,
                     name: Some(name.clone()),
                     tab_position,
                     pane_id,
@@ -2949,21 +2946,6 @@ macro_rules! send_to_screen_or_retry_queue {
     }};
 }
 
-macro_rules! send_to_screen_priority_or_retry_queue {
-    ($senders:expr, $message:expr, $instruction: expr, $retry_queue:expr) => {{
-        match $senders.as_ref() {
-            Some(senders) => senders.send_to_screen_priority($message),
-            None => {
-                log::warn!("Server not ready, trying to place instruction in retry queue...");
-                if let Some(retry_queue) = $retry_queue.as_mut() {
-                    retry_queue.push_back($instruction);
-                }
-                Ok(())
-            },
-        }
-    }};
-}
-
 pub(crate) fn route_thread_main(
     session_data: Arc<RwLock<Option<SessionMetaData>>>,
     session_state: Arc<RwLock<SessionState>>,
@@ -3036,34 +3018,6 @@ pub(crate) fn route_thread_main(
                                 )
                                 .with_context(err_context)?;
                             },
-                            ClientToServerMsg::StructuredRenderSupport {
-                                supported,
-                                row_shifts,
-                            } => {
-                                send_to_screen_or_retry_queue!(
-                                    senders,
-                                    ScreenInstruction::SetStructuredRenderSupport {
-                                        client_id,
-                                        supported: *supported,
-                                        row_shifts: *row_shifts,
-                                    },
-                                    instruction.clone(),
-                                    retry_queue
-                                )
-                                .with_context(err_context)?;
-                            },
-                            ClientToServerMsg::RenderFrameAck { seq } => {
-                                send_to_screen_priority_or_retry_queue!(
-                                    senders,
-                                    ScreenInstruction::RenderFrameAck {
-                                        client_id,
-                                        seq: *seq,
-                                    },
-                                    instruction.clone(),
-                                    retry_queue
-                                )
-                                .with_context(err_context)?;
-                            },
                             _ => {
                                 // Ignore all input from watcher clients
                             },
@@ -3116,6 +3070,10 @@ pub(crate) fn route_thread_main(
                                         && s.modal_popup_clients.contains(&client_id);
                                     let (kb, im, dim) =
                                         s.get_client_keybinds_and_mode(&client_id)?;
+                                    let page_help = popup_keys::contextual_help_paging_key(
+                                        kb, im, &key, in_key_passthrough, has_focused_popup,
+                                        live_view_capture,
+                                    );
                                     let key_actions = popup_keys::key_dispatch(
                                         kb, im, dim, &key, raw_bytes, is_kitty_keyboard_protocol, crate::route::popup_keys::PopupKeyState { in_key_passthrough, has_focused_popup, popup_takes_all_keys },
                                     );
@@ -3125,11 +3083,15 @@ pub(crate) fn route_thread_main(
                                         s.session_configuration
                                             .get_client_default_input_mode(&client_id),
                                         key_actions,
+                                        page_help,
                                     ))
                                 });
-                            if let Some((senders, default_shell, client_input_mode, key_actions)) =
+                            if let Some((senders, default_shell, client_input_mode, key_actions, page_help)) =
                                 dispatch_inputs
                             {
+                                if page_help && page_contextual_help(&senders, client_id, key.clone()) {
+                                    return Ok(should_break);
+                                }
                                 for key_action in key_actions {
                                     let action = match key_action {
                                         PopupKeyAction::Route(action) => *action,
@@ -3349,16 +3311,12 @@ pub(crate) fn route_thread_main(
                             )
                             .with_context(err_context)?;
                         },
-                        ClientToServerMsg::KittyGraphicsSupport {
-                            supported,
-                            local_media,
-                        } => {
+                        ClientToServerMsg::KittyGraphicsSupport { supported } => {
                             send_to_screen_or_retry_queue!(
                                 senders,
                                 ScreenInstruction::SetKittyGraphicsSupport {
                                     client_id,
-                                    supported,
-                                    local_media
+                                    supported
                                 },
                                 instruction,
                                 retry_queue
@@ -3388,51 +3346,6 @@ pub(crate) fn route_thread_main(
                                 retry_queue
                             )
                             .with_context(err_context)?;
-                        },
-                        ClientToServerMsg::StructuredRenderSupport {
-                                supported,
-                                row_shifts,
-                            } => {
-                            send_to_screen_or_retry_queue!(
-                                senders,
-                                ScreenInstruction::SetStructuredRenderSupport {
-                                    client_id,
-                                    supported,
-                                    row_shifts,
-                                },
-                                instruction,
-                                retry_queue
-                            )
-                            .with_context(err_context)?;
-                        },
-                        ClientToServerMsg::ClipboardPasteSupport {
-                            supported,
-                            ref shortcut,
-                        } => {
-                            send_to_screen_or_retry_queue!(
-                                senders,
-                                ScreenInstruction::SetClipboardPasteSupport {
-                                    client_id,
-                                    supported,
-                                    shortcut: shortcut.clone()
-                                },
-                                instruction,
-                                retry_queue
-                            )
-                            .with_context(err_context)?;
-                        },
-                        ClientToServerMsg::RenderFrameAck { seq } => {
-                            send_to_screen_priority_or_retry_queue!(
-                                senders,
-                                ScreenInstruction::RenderFrameAck { client_id, seq },
-                                instruction,
-                                retry_queue
-                            )
-                            .with_context(err_context)?;
-                        },
-                        ClientToServerMsg::FontFamilies { families } => {
-                            let _ = to_server
-                                .send(ServerInstruction::FontFamilies(client_id, families));
                         },
                         ClientToServerMsg::AdoptSessionHistory { history } => {
                             let _ = to_server
@@ -4318,6 +4231,102 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use zellij_utils::input::command::RunCommand;
+
+    #[test]
+    fn help_paging_only_falls_through_on_definite_non_admission_or_decline() {
+        use zellij_utils::data::KeyWithModifier;
+        let key = KeyWithModifier::new(BareKey::PageDown).with_alt_modifier();
+        assert!(!page_contextual_help(
+            &ThreadSenders::default(),
+            1,
+            key.clone()
+        ));
+        for consumed in [false, true] {
+            let (sender, receiver) = zellij_utils::channels::unbounded();
+            let senders = ThreadSenders {
+                to_screen: Some(SenderWithContext::new(sender)),
+                ..Default::default()
+            };
+            let screen = std::thread::spawn(move || {
+                let (ScreenInstruction::PageContextualHelp { response, .. }, _) =
+                    receiver.recv().unwrap()
+                else {
+                    panic!("expected paging request");
+                };
+                response.send(consumed).unwrap();
+            });
+            assert_eq!(page_contextual_help(&senders, 1, key.clone()), consumed);
+            screen.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn help_paging_forwards_when_the_screen_does_not_claim_the_key_before_timeout() {
+        use zellij_utils::data::KeyWithModifier;
+        let (sender, receiver) = zellij_utils::channels::unbounded();
+        let senders = ThreadSenders {
+            to_screen: Some(SenderWithContext::new(sender)),
+            ..Default::default()
+        };
+        let routing = std::thread::spawn(move || {
+            page_contextual_help(
+                &senders,
+                1,
+                KeyWithModifier::new(BareKey::PageDown).with_alt_modifier(),
+            )
+        });
+        let (
+            ScreenInstruction::PageContextualHelp {
+                response,
+                claimed_or_cancelled,
+                ..
+            },
+            _,
+        ) = receiver.recv().unwrap()
+        else {
+            panic!("expected paging request");
+        };
+        assert!(
+            !routing.join().unwrap(),
+            "queue admission alone must not swallow the application's key"
+        );
+        assert!(claimed_or_cancelled.load(Ordering::Relaxed));
+        assert!(
+            response.send(true).is_err(),
+            "the reply is retained until after the routing timeout"
+        );
+    }
+
+    #[test]
+    fn help_paging_consumes_a_claimed_key_even_when_its_reply_is_delayed() {
+        use zellij_utils::data::KeyWithModifier;
+        let (sender, receiver) = zellij_utils::channels::unbounded();
+        let senders = ThreadSenders {
+            to_screen: Some(SenderWithContext::new(sender)),
+            ..Default::default()
+        };
+        let routing = std::thread::spawn(move || {
+            page_contextual_help(
+                &senders,
+                1,
+                KeyWithModifier::new(BareKey::PageDown).with_alt_modifier(),
+            )
+        });
+        let (
+            ScreenInstruction::PageContextualHelp {
+                response,
+                claimed_or_cancelled,
+                ..
+            },
+            _,
+        ) = receiver.recv().unwrap()
+        else {
+            panic!("expected paging request");
+        };
+        assert!(!claimed_or_cancelled.swap(true, Ordering::Relaxed));
+        assert!(routing.join().unwrap());
+        assert!(response.send(true).is_err());
+    }
 
     fn configured_shell() -> Option<TerminalAction> {
         Some(TerminalAction::RunCommand(RunCommand {

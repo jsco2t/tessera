@@ -15,14 +15,6 @@ fn ipc_large_payloads_preserve_their_field_tags_and_bytes() {
         },
         &[210, 2, 0],
     );
-    assert_wire(
-        ipc::AppControlRequest {
-            request: Some(ipc::app_control_request::Request::OpenWindow(
-                Default::default(),
-            )),
-        },
-        &[10, 0],
-    );
 }
 
 #[test]

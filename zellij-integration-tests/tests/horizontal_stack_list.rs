@@ -30,9 +30,6 @@ layout {{
             plugin location="tab-bar"
         }}
         children
-        pane size=1 borderless=true {{
-            plugin location="status-bar"
-        }}
     }}
     tab {{
         pane stacked=true {} {{
@@ -97,7 +94,7 @@ fn title_is_selected_in_row(grid_snapshot: &GridSnapshot, title: &str) -> bool {
 fn wait_for_row_with_selected(zellij: &TestSession, title: &str) -> GridSnapshot {
     let member_content = format!("member-{}-content", &title["Pane #".len()..]);
     zellij.wait_until("titles shown in a row", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && title_is_selected_in_row(grid_snapshot, title)
             && grid_snapshot.contains(&member_content)
             && !grid_snapshot.contains(COLUMN_ENTRY_MARKER)
@@ -162,26 +159,24 @@ fn a_row_of_titles_that_fits_is_centered() {
 fn moving_focus_left_and_right_moves_the_selection_through_the_row() {
     let mut zellij = start_with_three_member_row("");
 
-    zellij.send_stdin(&keys::alt('l'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'l']);
     wait_for_row_with_selected(&zellij, "Pane #2");
-    zellij.send_stdin(&keys::alt('l'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'l']);
     wait_for_row_with_selected(&zellij, "Pane #3");
-    zellij.send_stdin(&keys::alt('h'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'h']);
     wait_for_row_with_selected(&zellij, "Pane #2");
     zellij.quit();
 }
 
 #[test]
-fn shift_s_in_pane_mode_switches_a_stack_between_a_column_and_a_row() {
+fn tmux_shift_g_switches_a_stack_between_a_column_and_a_row() {
     let mut zellij = start_with_stack(TERMINAL_SIZE, "", "", 3, 1);
     wait_for_column_with_selected(&zellij, "Pane #1");
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('S'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'G']);
     wait_for_row_with_selected(&zellij, "Pane #1");
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('S'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'G']);
     wait_for_column_with_selected(&zellij, "Pane #1");
     zellij.quit();
 }
@@ -189,16 +184,16 @@ fn shift_s_in_pane_mode_switches_a_stack_between_a_column_and_a_row() {
 #[test]
 fn the_config_option_makes_new_stacks_show_their_titles_in_a_row() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(r#"stacked_pane_list_orientation "horizontal""#)
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'S']);
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(PROMPT);
 
     zellij.wait_until("new stack shows its titles in a row", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot.contains("Pane #1 │ Pane #2")
             && title_is_underlined(grid_snapshot, "Pane #2")
             && !grid_snapshot.contains(COLUMN_ENTRY_MARKER)
@@ -259,7 +254,7 @@ fn right_clicking_the_pane_content_does_not_offer_the_title_toggle() {
     assert!(!menu.contains(MENU_ITEM_TO_COLUMN));
     zellij.send_stdin(&keys::ESC);
     zellij.wait_until("pane menu closed", |grid_snapshot| {
-        !grid_snapshot.contains(PANE_MENU_MARKER) && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains(PANE_MENU_MARKER) && grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }

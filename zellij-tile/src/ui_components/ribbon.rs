@@ -28,6 +28,17 @@ pub fn serialize_ribbon(text: &Text) -> String {
     format!("\u{1b}Pzribbon;{}\u{1b}\\", text.serialize())
 }
 
+/// Use explicit Powerline or simple separators, or inherit the pane's style.
+pub fn serialize_ribbon_with_style(text: &Text, powerline: Option<bool>) -> String {
+    match powerline {
+        Some(powerline) => {
+            let style = if powerline { 'P' } else { 'S' };
+            format!("\u{1b}Pzribbon;{style}{}\u{1b}\\", text.serialize())
+        },
+        None => serialize_ribbon(text),
+    }
+}
+
 pub fn serialize_ribbon_with_coordinates(
     text: &Text,
     x: usize,

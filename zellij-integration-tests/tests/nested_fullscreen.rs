@@ -2,52 +2,31 @@
 
 use insta::assert_snapshot;
 use zellij_integration_tests::{
-    claim_first_terminal_and_wait_for_prompt, col, host_descended_bar_with_ascend_keys_settled,
-    keys, normalized, split_right_and_wait_for_prompt, start_zellij, GridSnapshot,
-    NestedDepthThreeHarness, NestedHarness, TERMINAL_SIZE,
+    claim_first_terminal_and_wait_for_prompt, col, host_descended_bar_settled, keys, normalized,
+    split_right_and_wait_for_prompt, start_zellij, GridSnapshot, NestedDepthThreeHarness,
+    NestedHarness, TERMINAL_SIZE,
 };
 use zellij_utils::cli::CliAction;
 use zellij_utils::nested_session::NestedSessionMessage;
 
-const ASCEND_KEY: &[u8] = b"]";
-const DESCEND_KEY: &[u8] = b"[";
+const ASCEND_KEY: &[u8] = b"\x1b[93;3u";
+const DESCEND_KEY: &[u8] = b"\x1b[91;3u";
 const ARROW_LEFT: &[u8] = b"\x1b[D";
 
 fn sgr_mouse_report(column: usize, line: usize, button: u8) -> Vec<u8> {
     format!("\u{1b}[<{};{};{}M", button, column, line).into_bytes()
 }
 
-fn last_line_contains(grid_snapshot: &GridSnapshot, needle: &str) -> bool {
-    grid_snapshot
-        .lines()
-        .last()
-        .is_some_and(|last_line| last_line.contains(needle))
-}
-
-fn session_mode_bar_settled(grid_snapshot: &GridSnapshot) -> bool {
-    last_line_contains(grid_snapshot, "SESSION")
-        && (last_line_contains(grid_snapshot, "Next")
-            || last_line_contains(grid_snapshot, "next item"))
+fn tmux_mode_bar_settled(grid_snapshot: &GridSnapshot) -> bool {
+    grid_snapshot.lines()[0].contains(" TMUX ")
 }
 
 fn pane_mode_bar_settled(grid_snapshot: &GridSnapshot) -> bool {
-    last_line_contains(grid_snapshot, "Fullscreen")
+    grid_snapshot.lines()[0].contains(" TMUX ")
 }
 
 fn guest_normal_mode_bar_settled(guest_grid: &GridSnapshot) -> bool {
-    guest_grid.lines().last().is_some_and(|last_line| {
-        if last_line.contains("LOCK") {
-            return true;
-        }
-        let tokens: Vec<String> = last_line
-            .replace('\u{e0b0}', " ")
-            .split_whitespace()
-            .map(|token| token.to_owned())
-            .collect();
-        ["g", "p", "t", "n", "h", "s", "o", "q"]
-            .iter()
-            .all(|mode_letter| tokens.iter().any(|token| token == mode_letter))
-    })
+    guest_grid.lines()[0].contains(" NORMAL ")
 }
 
 fn guest_ui_settled(guest_grid: &GridSnapshot) -> bool {
@@ -55,7 +34,6 @@ fn guest_ui_settled(guest_grid: &GridSnapshot) -> bool {
     lines
         .first()
         .is_some_and(|first_line| first_line.contains("Tab #1"))
-        && last_line_contains(guest_grid, "Ctrl +")
         && guest_normal_mode_bar_settled(guest_grid)
 }
 
@@ -95,12 +73,12 @@ fn boot_and_descend_on_first_load(nested: &NestedHarness) {
 }
 
 fn enter_fullscreen_from_descended_guest(nested: &NestedHarness) {
-    nested.host.send_stdin(&keys::ctrl('o'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.guest.wait_until(
-        "guest entered session mode before the fullscreen bind",
-        session_mode_bar_settled,
+        "guest entered TMUX mode before the fullscreen bind",
+        tmux_mode_bar_settled,
     );
-    nested.host.send_stdin(&keys::key('f'));
+    nested.host.send_stdin(&keys::alt('f'));
 }
 
 fn host_own_name_present(host_grid: &GridSnapshot, host_session_name: &str) -> bool {
@@ -117,12 +95,12 @@ fn depth_three_descend(nested: &NestedDepthThreeHarness) {
 }
 
 fn enter_fullscreen_from_descended_inner(nested: &NestedDepthThreeHarness) {
-    nested.outer.send_stdin(&keys::ctrl('o'));
+    nested.outer.send_stdin(&[keys::TMUX_PREFIX]);
     nested.inner.wait_until(
-        "inner entered session mode before the fullscreen bind",
-        session_mode_bar_settled,
+        "inner entered TMUX mode before the fullscreen bind",
+        tmux_mode_bar_settled,
     );
-    nested.outer.send_stdin(&keys::key('f'));
+    nested.outer.send_stdin(&keys::alt('f'));
 }
 
 #[test]
@@ -182,9 +160,9 @@ fn toggle_off_restores_the_host_layout_exactly() {
         nested
             .host
             .wait_until("host chrome present before fullscreen", |host_grid| {
-                host_grid.status_bar_appears()
-                    && host_grid.tab_bar_appears()
-                    && host_descended_bar_with_ascend_keys_settled(host_grid)
+                host_grid.workspace_interface_appears()
+                    && host_grid.lines()[0].contains(&guest_session_name)
+                    && host_descended_bar_settled(host_grid)
                     && host_own_name_present(host_grid, &host_session_name)
                     && !guest_fullscreen_breadcrumb_line(host_grid)
             });
@@ -207,12 +185,12 @@ fn toggle_off_restores_the_host_layout_exactly() {
         });
 
     let exited = nested.mark_guest_to_host();
-    nested.host.send_stdin(&keys::ctrl('o'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.guest.wait_until(
-        "guest entered session mode before the toggle-off bind",
-        session_mode_bar_settled,
+        "guest entered TMUX mode before the toggle-off bind",
+        tmux_mode_bar_settled,
     );
-    nested.host.send_stdin(&keys::key('f'));
+    nested.host.send_stdin(&keys::alt('f'));
     nested.guest_to_host().wait_for_after(
         exited,
         "guest asks host to exit fullscreen",
@@ -227,17 +205,18 @@ fn toggle_off_restores_the_host_layout_exactly() {
     let after_fullscreen = nested.host.wait_until(
         "host chrome and layout restored after toggle-off",
         |host_grid| {
-            host_grid.status_bar_appears()
+            host_grid.workspace_interface_appears()
                 && host_grid.tab_bar_appears()
-                && host_descended_bar_with_ascend_keys_settled(host_grid)
+                && host_descended_bar_settled(host_grid)
                 && host_own_name_present(host_grid, &host_session_name)
                 && !guest_fullscreen_breadcrumb_line(host_grid)
+                && !host_grid.lines()[0].contains("(FULLSCREEN)")
         },
     );
     assert_eq!(
-        after_fullscreen.lines().last(),
-        before_fullscreen.lines().last(),
-        "host status bar restored exactly after fullscreen exit"
+        after_fullscreen.lines().first(),
+        before_fullscreen.lines().first(),
+        "host tab bar restored after fullscreen exit"
     );
     assert!(
         after_fullscreen
@@ -273,12 +252,12 @@ fn fullscreen_state_reaches_the_guest_on_enter_and_exit() {
         });
 
     let exited = nested.mark_host_to_guest();
-    nested.host.send_stdin(&keys::ctrl('o'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.guest.wait_until(
-        "guest entered session mode before the toggle-off bind",
-        session_mode_bar_settled,
+        "guest entered TMUX mode before the toggle-off bind",
+        tmux_mode_bar_settled,
     );
-    nested.host.send_stdin(&keys::key('f'));
+    nested.host.send_stdin(&keys::alt('f'));
     nested.host_to_guest().wait_for_after(
         exited,
         "the guest is told it left host fullscreen",
@@ -359,12 +338,12 @@ fn breadcrumb_is_present_only_while_fullscreened() {
     );
 
     let exited = nested.mark_host_to_guest();
-    nested.host.send_stdin(&keys::ctrl('o'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.guest.wait_until(
-        "guest entered session mode before the toggle-off bind",
-        session_mode_bar_settled,
+        "guest entered TMUX mode before the toggle-off bind",
+        tmux_mode_bar_settled,
     );
-    nested.host.send_stdin(&keys::key('f'));
+    nested.host.send_stdin(&keys::alt('f'));
     nested.host_to_guest().wait_for_after(
         exited,
         "guest told it left host fullscreen",
@@ -410,16 +389,11 @@ fn standalone_no_ui_fullscreen_shows_no_breadcrumb() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('F'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'Z']);
 
     let fullscreened = zellij.wait_until(
         "standalone pane covers the display without chrome",
-        |grid| {
-            !grid.tab_bar_appears()
-                && !grid.status_bar_appears()
-                && grid.cursor_is_at(col(2).row(0))
-        },
+        |grid| !grid.workspace_interface_appears() && grid.cursor_is_at(col(2).row(0)),
     );
     assert!(
         !fullscreened.contains("▸"),
@@ -506,10 +480,10 @@ fn zoom_modal_while_outer_is_ascended_still_fullscreens_the_outer() {
     nested.middle.wait_for_app_load();
 
     let ascended = nested.mark_outer_to_middle();
-    nested.outer.send_stdin(&keys::ctrl('o'));
+    nested.outer.send_stdin(&[keys::TMUX_PREFIX]);
     nested.middle.wait_until(
-        "middle entered session mode before the ascend key",
-        session_mode_bar_settled,
+        "middle entered TMUX mode before the ascend key",
+        tmux_mode_bar_settled,
     );
     nested.outer.send_stdin(ASCEND_KEY);
     nested.wait_for_outer_to_ascend_from_middle_after(ascended);
@@ -548,10 +522,10 @@ fn zoom_modal_while_outer_is_ascended_still_fullscreens_the_outer() {
 fn ascend_inner_to_middle(nested: &NestedDepthThreeHarness) {
     let requested = nested.mark_inner_to_middle();
     let ascended = nested.mark_middle_to_inner();
-    nested.outer.send_stdin(&keys::ctrl('o'));
+    nested.outer.send_stdin(&[keys::TMUX_PREFIX]);
     nested.inner.wait_until(
-        "inner entered session mode before ascending to the middle",
-        session_mode_bar_settled,
+        "inner entered TMUX mode before ascending to the middle",
+        tmux_mode_bar_settled,
     );
     nested.outer.send_stdin(ASCEND_KEY);
     nested.wait_for_inner_to_request_host_focus_after(requested);
@@ -560,18 +534,16 @@ fn ascend_inner_to_middle(nested: &NestedDepthThreeHarness) {
 
 fn redescend_middle_into_inner(nested: &NestedDepthThreeHarness) {
     let descended = nested.mark_middle_to_inner();
-    nested.outer.send_stdin(&keys::ctrl('p'));
+    nested.outer.send_stdin(&[keys::TMUX_PREFIX]);
     nested.middle.wait_until(
         "middle entered pane mode before re-descending into the inner",
-        |middle_grid| {
-            last_line_contains(middle_grid, "PANE") && last_line_contains(middle_grid, "Move")
-        },
+        |middle_grid| middle_grid.lines()[0].contains(" TMUX "),
     );
     nested.outer.send_stdin(ARROW_LEFT);
-    nested.outer.send_stdin(&keys::ctrl('o'));
+    nested.outer.send_stdin(&[keys::TMUX_PREFIX]);
     nested.middle.wait_until(
-        "middle entered session mode before the descend key",
-        session_mode_bar_settled,
+        "middle entered TMUX mode before the descend key",
+        tmux_mode_bar_settled,
     );
     nested.outer.send_stdin(DESCEND_KEY);
     nested.wait_for_middle_to_descend_into_inner_after(descended);
@@ -588,14 +560,12 @@ fn fullscreen_from_inner_while_middle_already_fullscreen_does_not_cancel() {
 
     ascend_inner_to_middle(&nested);
 
-    nested.outer.send_stdin(&keys::ctrl('p'));
+    nested.outer.send_stdin(&[keys::TMUX_PREFIX]);
     nested.middle.wait_until(
         "middle entered pane mode before splitting a sibling",
-        |middle_grid| {
-            last_line_contains(middle_grid, "PANE") && last_line_contains(middle_grid, "Move")
-        },
+        |middle_grid| middle_grid.lines()[0].contains(" TMUX "),
     );
-    nested.outer.send_stdin(&keys::key('r'));
+    nested.outer.send_stdin(&keys::key('v'));
     let middle_sibling = nested.middle.expect_pty_spawn();
     middle_sibling.output(b"MIDDLE-SIBLING ");
     nested.middle.wait_until(
@@ -604,12 +574,12 @@ fn fullscreen_from_inner_while_middle_already_fullscreen_does_not_cancel() {
     );
 
     let outer_told_true = nested.mark_outer_to_middle();
-    nested.outer.send_stdin(&keys::ctrl('o'));
+    nested.outer.send_stdin(&[keys::TMUX_PREFIX]);
     nested.middle.wait_until(
-        "middle entered session mode before fullscreening itself",
-        session_mode_bar_settled,
+        "middle entered TMUX mode before fullscreening itself",
+        tmux_mode_bar_settled,
     );
-    nested.outer.send_stdin(&keys::key('f'));
+    nested.outer.send_stdin(&keys::alt('f'));
     nested.outer_to_middle_frames().wait_for_after(
         outer_told_true,
         "outer fullscreens the middle pane and tells the middle it is fullscreen",
@@ -698,10 +668,10 @@ fn ascend_via_focus_host_binding(nested: &NestedHarness) {
         "guest settled in normal mode before the mode key is passed through",
         guest_ui_settled,
     );
-    nested.host.send_stdin(&keys::ctrl('o'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.guest.wait_until(
-        "guest entered session mode after the passed-through mode key",
-        session_mode_bar_settled,
+        "guest entered TMUX mode after the passed-through mode key",
+        tmux_mode_bar_settled,
     );
     nested.host.send_stdin(ASCEND_KEY);
     nested.wait_for_guest_to_request_host_focus_after(requested);
@@ -709,12 +679,12 @@ fn ascend_via_focus_host_binding(nested: &NestedHarness) {
 }
 
 fn split_host_sibling(nested: &NestedHarness) {
-    nested.host.send_stdin(&keys::ctrl('p'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.host.wait_until(
         "host entered pane mode before the split key",
         pane_mode_bar_settled,
     );
-    nested.host.send_stdin(&keys::key('r'));
+    nested.host.send_stdin(&keys::key('v'));
     let sibling = nested.host.expect_pty_spawn();
     sibling.output(b"HOST-SIBLING ");
     nested.host.wait_until(
@@ -725,16 +695,16 @@ fn split_host_sibling(nested: &NestedHarness) {
 
 fn descend_into_guest_on_the_left(nested: &NestedHarness) {
     let descended = nested.mark_host_to_guest();
-    nested.host.send_stdin(&keys::ctrl('p'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.host.wait_until(
         "host entered pane mode before the focus-left key",
         pane_mode_bar_settled,
     );
     nested.host.send_stdin(ARROW_LEFT);
-    nested.host.send_stdin(&keys::ctrl('o'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.host.wait_until(
-        "host entered session mode before the descend key",
-        session_mode_bar_settled,
+        "host entered TMUX mode before the descend key",
+        tmux_mode_bar_settled,
     );
     nested.host.send_stdin(DESCEND_KEY);
     nested.wait_for_host_to_descend_into_guest_after(descended);
@@ -751,15 +721,17 @@ fn host_floating_layer_is_hidden_during_nested_fullscreen_and_reappears_on_exit(
     let observer = nested.host.attach_client(TERMINAL_SIZE);
     observer.wait_until(
         "observer host client attached focused on the sibling host pane",
-        |host_grid| host_grid.contains("HOST-SIBLING") && last_line_contains(host_grid, "LOCK"),
+        |host_grid| {
+            host_grid.contains("HOST-SIBLING") && host_grid.row_of_line(" NORMAL ") == Some(0)
+        },
     );
 
-    observer.send_stdin(&keys::ctrl('p'));
+    observer.send_stdin(&[keys::TMUX_PREFIX]);
     observer.wait_until(
         "observer entered pane mode before the floating pane",
-        |host_grid| host_grid.contains("PANE") && host_grid.contains("Move"),
+        |host_grid| host_grid.lines()[0].contains(" TMUX "),
     );
-    observer.send_stdin(&keys::key('w'));
+    observer.send_stdin(&keys::key('f'));
     let floating = nested.host.expect_pty_spawn();
     floating.output(FLOATING_MARKER.as_bytes());
     observer.wait_until(
@@ -767,7 +739,7 @@ fn host_floating_layer_is_hidden_during_nested_fullscreen_and_reappears_on_exit(
         |host_grid| host_grid.contains(FLOATING_MARKER),
     );
 
-    observer.send_stdin(&keys::alt('f'));
+    observer.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     observer.wait_until("observer hid the host floating pane", |host_grid| {
         !host_grid.contains(FLOATING_MARKER)
     });
@@ -797,19 +769,19 @@ fn host_floating_layer_is_hidden_during_nested_fullscreen_and_reappears_on_exit(
                 && !host_own_name_present(host_grid, &host_session_name)
         });
 
-    observer.send_stdin(&keys::alt('f'));
+    observer.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     observer.wait_until(
         "the host floating layer stays hidden while the guest covers the display, even though show_panes was set",
         |host_grid| !host_grid.contains(FLOATING_MARKER) && !host_grid.contains("HOST-SIBLING"),
     );
 
     let exited = nested.mark_guest_to_host();
-    nested.host.send_stdin(&keys::ctrl('o'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.guest.wait_until(
-        "guest entered session mode before the toggle-off bind",
-        session_mode_bar_settled,
+        "guest entered TMUX mode before the toggle-off bind",
+        tmux_mode_bar_settled,
     );
-    nested.host.send_stdin(&keys::key('f'));
+    nested.host.send_stdin(&keys::alt('f'));
     nested.guest_to_host().wait_for_after(
         exited,
         "guest asks host to exit fullscreen",
@@ -823,7 +795,7 @@ fn host_floating_layer_is_hidden_during_nested_fullscreen_and_reappears_on_exit(
 
     observer.wait_until(
         "the host floating pane renders again on the observer after fullscreen exit",
-        |host_grid| host_grid.contains(FLOATING_MARKER) && host_grid.status_bar_appears(),
+        |host_grid| host_grid.contains(FLOATING_MARKER) && host_grid.workspace_interface_appears(),
     );
 }
 
@@ -852,12 +824,12 @@ fn restoring_the_innermost_fullscreen_unzooms_the_whole_chain() {
     let bubbled = nested.mark_inner_to_middle();
     let outer_told = nested.mark_outer_to_middle();
     let middle_told = nested.mark_middle_to_inner();
-    nested.outer.send_stdin(&keys::ctrl('o'));
+    nested.outer.send_stdin(&[keys::TMUX_PREFIX]);
     nested.inner.wait_until(
-        "inner entered session mode before the toggle-off bind",
-        session_mode_bar_settled,
+        "inner entered TMUX mode before the toggle-off bind",
+        tmux_mode_bar_settled,
     );
-    nested.outer.send_stdin(&keys::key('f'));
+    nested.outer.send_stdin(&keys::alt('f'));
 
     nested.inner_to_middle_frames().wait_for_after(
         bubbled,
@@ -893,7 +865,7 @@ fn restoring_the_innermost_fullscreen_unzooms_the_whole_chain() {
     nested.outer.wait_until(
         "outer chrome restored and breadcrumb gone across the whole chain",
         |outer_grid| {
-            outer_grid.status_bar_appears()
+            outer_grid.workspace_interface_appears()
                 && host_own_name_present(outer_grid, &outer_session_name)
                 && outer_grid
                     .lines()
@@ -904,7 +876,7 @@ fn restoring_the_innermost_fullscreen_unzooms_the_whole_chain() {
     nested.middle.wait_until(
         "middle chrome restored after chain un-zoom",
         |middle_grid| {
-            middle_grid.status_bar_appears()
+            middle_grid.workspace_interface_appears()
                 && middle_grid
                     .lines()
                     .first()
@@ -979,11 +951,12 @@ fn clicking_the_ancestor_breadcrumb_segment_ascends_out_of_the_guest() {
     nested.host.wait_until(
         "host regained control and restored its chrome after the breadcrumb click",
         |host_grid| {
-            host_grid.status_bar_appears() && host_own_name_present(host_grid, &host_session_name)
+            host_grid.workspace_interface_appears()
+                && host_own_name_present(host_grid, &host_session_name)
         },
     );
 
-    nested.host.send_stdin(&keys::alt('n'));
+    nested.host.send_stdin(b"\x00\x1bn");
     let host_new_pane = nested.host.expect_pty_spawn();
     host_new_pane.output(b"$ ");
     nested.host.wait_until(
@@ -1051,7 +1024,8 @@ fn host_manually_breaking_fullscreen_drifts_the_guest_to_not_fullscreen() {
     nested.host.wait_until(
         "host chrome restored after manually breaking the fullscreen",
         |host_grid| {
-            host_grid.status_bar_appears() && host_own_name_present(host_grid, &host_session_name)
+            host_grid.workspace_interface_appears()
+                && host_own_name_present(host_grid, &host_session_name)
         },
     );
 }
@@ -1091,7 +1065,7 @@ fn guest_killed_while_fullscreened_unzooms_the_host_after_liveness_timeout() {
     nested.host.wait_until(
         "host un-zooms and restores its chrome after the frozen guest times out",
         |host_grid| {
-            host_grid.status_bar_appears()
+            host_grid.workspace_interface_appears()
                 && host_own_name_present(host_grid, &host_session_name)
                 && host_grid
                     .lines()

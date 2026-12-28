@@ -8,7 +8,6 @@ pub use zellij_utils::attention::{
 };
 pub use zellij_utils::consts::VERSION;
 pub use zellij_utils::data::*;
-pub use zellij_utils::desktop_integration;
 pub use zellij_utils::diagnostics::{
     redacted_plugin_location, ApiCommandOutcome, ApiTraceBatch, ApiTraceRecord, ClientDiagnostics,
     ClientKind, DiagnosticsReport, DiagnosticsRequest, DiagnosticsSection, EventCount,
@@ -28,3 +27,5 @@ pub use zellij_utils::prompt::{
 pub use zellij_utils::remote;
 pub use zellij_utils::session_history::SwitchContext;
 pub use zellij_utils::session_history::{SessionArrival, SessionHistoryInfo};
+
+pub use zellij_utils::worktrees::WorktreeSession;

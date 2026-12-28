@@ -161,7 +161,7 @@ pub fn get_sessions() -> Result<Vec<(String, Duration)>, io::ErrorKind> {
                         .and_then(|d| d.elapsed().ok())
                         .unwrap_or_default();
                     let duration = Duration::from_secs(ctime.as_secs());
-                    if !crate::consts::is_app_socket_name(&file_name)
+                    if !crate::consts::is_internal_session_name(&file_name)
                         && is_ipc_socket(&file.file_type().unwrap())
                         && assert_socket(&file_name)
                     {
@@ -201,7 +201,7 @@ pub fn get_resurrectable_sessions() -> Vec<(String, Duration)> {
                     let session_id = folder_name
                         .file_name()
                         .map(|f| std::path::PathBuf::from(f).display().to_string())?;
-                    if crate::consts::is_app_socket_name(&session_id) {
+                    if crate::consts::is_internal_session_name(&session_id) {
                         return None;
                     }
                     if std::path::Path::new(&layout_file_name).exists() {
@@ -236,7 +236,7 @@ pub fn get_resurrectable_session_names() -> Vec<String> {
                     let resurrection_layout_file = session_layout_cache_file_name(&folder);
                     let hidden = folder_name
                         .file_name()
-                        .map(|f| crate::consts::is_app_socket_name(&f.to_string_lossy()))
+                        .map(|f| crate::consts::is_internal_session_name(&f.to_string_lossy()))
                         .unwrap_or(false);
                     if !hidden && std::path::Path::new(&resurrection_layout_file).exists() {
                         folder_name
@@ -268,7 +268,7 @@ pub fn get_sessions_sorted_by_mtime() -> anyhow::Result<Vec<String>> {
                 let file = file?;
                 let file_name = file.file_name().into_string().unwrap();
                 let file_modified_at = file.metadata()?.modified()?;
-                if !crate::consts::is_app_socket_name(&file_name)
+                if !crate::consts::is_internal_session_name(&file_name)
                     && is_ipc_socket(&file.file_type()?)
                     && assert_socket(&file_name)
                 {
@@ -585,7 +585,11 @@ pub fn session_exists(name: &str) -> Result<bool, io::ErrorKind> {
 pub fn resurrection_layout(session_name_to_resurrect: &str) -> Result<Option<Layout>, String> {
     let session_id = resolve_session_id(session_name_to_resurrect)
         .unwrap_or_else(|| session_name_to_resurrect.to_owned());
-    let layout_file_name = session_layout_cache_file_name(&session_id);
+    resurrection_layout_by_id(&session_id)
+}
+
+pub fn resurrection_layout_by_id(session_id: &str) -> Result<Option<Layout>, String> {
+    let layout_file_name = session_layout_cache_file_name(session_id);
     let raw_layout = match std::fs::read_to_string(&layout_file_name) {
         Ok(raw_layout) => raw_layout,
         Err(_e) => {
@@ -778,7 +782,7 @@ pub fn read_live_session_states(
         files.for_each(|file| {
             if let Ok(file) = file {
                 if let Ok(file_name) = file.file_name().into_string() {
-                    if !crate::consts::is_app_socket_name(&file_name)
+                    if !crate::consts::is_internal_session_name(&file_name)
                         && file
                             .file_type()
                             .map(|file_type| is_ipc_socket(&file_type))

@@ -25,11 +25,13 @@ use crate::{
     setup::{self},
 };
 
-use std::cmp::Ordering;
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
 
-use super::plugins::{canonical_run_plugin, PluginAliases, PluginTag, PluginsConfigError};
+use super::plugins::{
+    canonical_plugin_location, canonical_run_plugin, is_retired_bar_plugin, legacy_bars_role,
+    retired_bars_role, PluginAliases, PluginTag, PluginsConfigError, BARS_PLUGIN_NAME,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::vec::Vec;
@@ -118,6 +120,43 @@ impl Default for RunPluginOrAlias {
 }
 
 impl RunPluginOrAlias {
+    fn plugin_with_aliases<'a>(&'a self, aliases: &'a PluginAliases) -> Option<&'a RunPlugin> {
+        match self {
+            Self::RunPlugin(plugin) => Some(plugin),
+            Self::Alias(alias) => aliases
+                .aliases
+                .get(&alias.name)
+                .or(alias.run_plugin.as_ref()),
+        }
+    }
+
+    pub fn is_retired_bar(&self, aliases: &PluginAliases) -> bool {
+        let role_override = match self {
+            Self::Alias(alias) => alias
+                .configuration
+                .as_ref()
+                .and_then(|configuration| configuration.inner().get("role")),
+            Self::RunPlugin(_) => None,
+        };
+        if let Some(plugin) = self.plugin_with_aliases(aliases) {
+            let role = role_override
+                .or_else(|| plugin.configuration.inner().get("role"))
+                .map(String::as_str);
+            is_retired_bar_plugin(&plugin.location, role)
+        } else {
+            matches!(self, Self::Alias(alias) if retired_bars_role(&alias.name))
+        }
+    }
+
+    fn is_native_bar(&self, aliases: &PluginAliases) -> bool {
+        if let Some(plugin) = self.plugin_with_aliases(aliases) {
+            return matches!(canonical_plugin_location(&plugin.location),
+                RunPluginLocation::Zellij(tag) if tag == PluginTag::new(BARS_PLUGIN_NAME));
+        }
+        matches!(self, Self::Alias(alias)
+            if alias.name == crate::data::SIDEBAR || legacy_bars_role(&alias.name).is_some())
+    }
+
     pub fn location_string(&self) -> String {
         match self {
             RunPluginOrAlias::RunPlugin(run_plugin) => run_plugin.location.display(),
@@ -488,6 +527,10 @@ pub struct PluginAlias {
     pub run_plugin: Option<RunPlugin>,
 }
 
+fn retired_bar_run(run: Option<&Run>, aliases: &PluginAliases) -> bool {
+    matches!(run, Some(Run::Plugin(plugin)) if plugin.is_retired_bar(aliases))
+}
+
 impl PartialEq for PluginAlias {
     fn eq(&self, other: &Self) -> bool {
         // NOTE: Keep this in sync with what the `Hash` trait impl does.
@@ -680,6 +723,17 @@ pub enum LayoutConstraint {
     MinPanes(usize),
     ExactPanes(usize),
     NoConstraint,
+}
+
+impl LayoutConstraint {
+    fn after_removing_panes(self, removed: usize) -> Self {
+        match self {
+            Self::MaxPanes(count) => Self::MaxPanes(count.saturating_sub(removed)),
+            Self::MinPanes(count) => Self::MinPanes(count.saturating_sub(removed)),
+            Self::ExactPanes(count) => Self::ExactPanes(count.saturating_sub(removed)),
+            Self::NoConstraint => Self::NoConstraint,
+        }
+    }
 }
 
 impl Display for LayoutConstraint {
@@ -909,6 +963,61 @@ pub struct TiledPaneLayout {
 }
 
 impl TiledPaneLayout {
+    fn prune_retired_bars(&mut self, aliases: &PluginAliases, removed: &mut usize) -> bool {
+        if retired_bar_run(self.run.as_ref(), aliases) {
+            *removed += self.pane_count();
+            return true;
+        }
+        let had_children = !self.children.is_empty();
+        let previous_insertion = self.external_children_index;
+        let mut index = 0;
+        let mut retained_before_insertion = 0;
+        let mut retained_count = 0;
+        let mut first_removed_fixed_position = None;
+        let mut removed_fixed_size = 0usize;
+        self.children.retain_mut(|child| {
+            let keep = !child.prune_retired_bars(aliases, removed);
+            if keep {
+                retained_count += 1;
+                if previous_insertion.is_some_and(|insertion| index < insertion) {
+                    retained_before_insertion += 1;
+                }
+            } else if let Some(SplitSize::Fixed(size)) = child.split_size {
+                first_removed_fixed_position.get_or_insert(retained_count);
+                removed_fixed_size = removed_fixed_size.saturating_add(size);
+            }
+            index += 1;
+            keep
+        });
+        if let Some(position) = first_removed_fixed_position {
+            self.reclaim_fixed_bar_space(position, removed_fixed_size, aliases);
+        }
+        self.external_children_index = previous_insertion.map(|_| retained_before_insertion);
+        had_children && self.children.is_empty() && self.external_children_index.is_none()
+    }
+
+    fn reclaim_fixed_bar_space(&mut self, position: usize, cells: usize, aliases: &PluginAliases) {
+        if self.children_are_stacked
+            || self.external_children_index.is_some()
+            || self
+                .children
+                .iter()
+                .any(|child| !matches!(child.split_size, Some(SplitSize::Fixed(_))))
+        {
+            return;
+        }
+        // A fixed group has no flexible pane to absorb the retired chrome. Keep its
+        // original extent, without changing the size of any surviving native bar.
+        if let Some((_, child)) = self.children.iter_mut().enumerate()
+            .filter(|(_, child)| !matches!(&child.run, Some(Run::Plugin(plugin)) if plugin.is_native_bar(aliases)))
+            .min_by_key(|(index, _)| index.abs_diff(position))
+        {
+            if let Some(SplitSize::Fixed(size)) = child.split_size.as_mut() {
+                *size = size.saturating_add(cells);
+            }
+        }
+    }
+
     pub fn insert_children_layout(
         &mut self,
         children_layout: &mut TiledPaneLayout,
@@ -1291,6 +1400,78 @@ impl Default for LayoutParts {
 }
 
 impl Layout {
+    fn without_retired_bars(mut self, aliases: &PluginAliases) -> Self {
+        for (_, tiled, floating) in &mut self.tabs {
+            Self::remove_retired_tab_bars(tiled, floating, aliases);
+        }
+        for (tiled, floating) in self.template.iter_mut().chain(&mut self.swap_layouts) {
+            Self::remove_retired_tab_bars(tiled, floating, aliases);
+        }
+        Self::remove_retired_swap_bars(
+            &mut self.swap_tiled_layouts,
+            &mut self.swap_floating_layouts,
+            aliases,
+        );
+        self
+    }
+
+    pub fn remove_retired_tab_bars(
+        tiled: &mut TiledPaneLayout,
+        floating: &mut Vec<FloatingPaneLayout>,
+        aliases: &PluginAliases,
+    ) {
+        Self::remove_retired_tiled_bars(tiled, aliases);
+        Self::remove_retired_floating_bars(floating, aliases);
+    }
+
+    pub fn remove_retired_swap_bars(
+        tiled: &mut [SwapTiledLayout],
+        floating: &mut [SwapFloatingLayout],
+        aliases: &PluginAliases,
+    ) {
+        for (swaps, _) in tiled {
+            Self::update_swap_constraints(swaps, |layout| {
+                Self::remove_retired_tiled_bars(layout, aliases)
+            });
+        }
+        for (swaps, _) in floating {
+            Self::update_swap_constraints(swaps, |layout| {
+                Self::remove_retired_floating_bars(layout, aliases)
+            });
+        }
+    }
+
+    fn remove_retired_tiled_bars(pane: &mut TiledPaneLayout, aliases: &PluginAliases) -> usize {
+        let mut removed = 0;
+        if pane.prune_retired_bars(aliases, &mut removed) {
+            *pane = TiledPaneLayout::default();
+        }
+        removed
+    }
+
+    fn remove_retired_floating_bars(
+        panes: &mut Vec<FloatingPaneLayout>,
+        aliases: &PluginAliases,
+    ) -> usize {
+        let original_count = panes.len();
+        panes.retain(|pane| !retired_bar_run(pane.run.as_ref(), aliases));
+        original_count - panes.len()
+    }
+
+    fn update_swap_constraints<T>(
+        swaps: &mut BTreeMap<LayoutConstraint, T>,
+        remove_retired_panes: impl Fn(&mut T) -> usize,
+    ) {
+        for (constraint, mut panes) in std::mem::take(swaps) {
+            let removed = remove_retired_panes(&mut panes);
+            // Constraints previously counted the chrome. Preserve candidate order when
+            // two old constraints now describe the same number of content panes.
+            swaps
+                .entry(constraint.after_removing_panes(removed))
+                .or_insert(panes);
+        }
+    }
+
     pub fn list_available_layouts(
         layout_dir: Option<PathBuf>,
         default_layout_name: &Option<String>,
@@ -1354,27 +1535,23 @@ impl Layout {
                 (available_layouts, layouts_with_errors)
             })
             .unwrap_or_else(|| (Default::default(), Default::default()));
-        let default_layout_name = default_layout_name
-            .as_ref()
-            .map(|d| d.as_str())
-            .unwrap_or("default");
-        available_layouts.push(LayoutInfo::BuiltIn("default".to_owned()));
-        available_layouts.push(LayoutInfo::BuiltIn("strider".to_owned()));
-        available_layouts.push(LayoutInfo::BuiltIn("disable-status-bar".to_owned()));
-        available_layouts.push(LayoutInfo::BuiltIn("compact".to_owned()));
-        available_layouts.push(LayoutInfo::BuiltIn("classic".to_owned()));
-        available_layouts.push(LayoutInfo::BuiltIn("sidebar".to_owned()));
-        available_layouts.push(LayoutInfo::BuiltIn("sidebar-with-bars".to_owned()));
+        let default_layout_name = default_layout_name.as_deref().unwrap_or("default");
+        let default_layout_name = if available_layouts
+            .iter()
+            .any(|layout| layout.name() == default_layout_name)
+        {
+            default_layout_name
+        } else {
+            setup::stock_layout_name(default_layout_name)
+        };
+        available_layouts.extend(
+            setup::STOCK_INTERFACE_LAYOUTS
+                .iter()
+                .map(|layout| LayoutInfo::BuiltIn(layout.name.to_owned())),
+        );
         available_layouts.sort_by(|a, b| {
-            let a_name = a.name();
-            let b_name = b.name();
-            if a_name == default_layout_name {
-                Ordering::Less
-            } else if b_name == default_layout_name {
-                Ordering::Greater
-            } else {
-                a_name.cmp(b_name)
-            }
+            (a.name() != default_layout_name, a.name())
+                .cmp(&(b.name() != default_layout_name, b.name()))
         });
         (available_layouts, layouts_with_errors)
     }
@@ -1427,12 +1604,14 @@ impl Layout {
         let mut should_start_layout_commands_suspended = false;
         let (path_to_raw_layout, raw_layout, raw_swap_layouts) = match layout_info {
             LayoutInfo::File(layout_name_without_extension, _layout_metadata) => {
-                let layout_dir = layout_dir.clone().or_else(default_layout_dir);
+                let layout_path = PathBuf::from(layout_name_without_extension);
                 let (path_to_layout, stringified_layout, swap_layouts) =
-                    Self::stringified_from_dir(
-                        &PathBuf::from(layout_name_without_extension),
-                        layout_dir.as_ref(),
-                    )?;
+                    if layout_path.is_absolute() {
+                        Self::stringified_from_path(&layout_path)?
+                    } else {
+                        let layout_dir = layout_dir.clone().or_else(default_layout_dir);
+                        Self::stringified_from_dir(&layout_path, layout_dir.as_ref())?
+                    };
                 (Some(path_to_layout), stringified_layout, swap_layouts)
             },
             LayoutInfo::BuiltIn(layout_name) => {
@@ -1460,7 +1639,7 @@ impl Layout {
             }
         }
         let config = Config::from_layout_kdl(&raw_layout, config)?; // this merges the two config, with
-        layout.map(|l| (l, config))
+        layout.map(|layout| (layout.without_retired_bars(&config.plugins), config))
     }
     pub fn stringified_from_path_or_default(
         layout_path: Option<&PathBuf>,
@@ -1520,7 +1699,7 @@ impl Layout {
             None,
         )?;
         let config = Config::from_layout_kdl(&raw_layout, Some(config))?; // this merges the two config, with
-        Ok((layout, config))
+        Ok((layout.without_retired_bars(&config.plugins), config))
     }
 
     pub fn from_url(url: &str, config: Config) -> Result<(Layout, Config), ConfigError> {
@@ -1529,7 +1708,7 @@ impl Layout {
         let mut layout = Layout::from_kdl(&raw_layout, Some(url.into()), None, None)?;
         layout.recursively_add_start_suspended_including_template(Some(true));
         let config = Config::from_layout_kdl(&raw_layout, Some(config))?; // this merges the two config, with
-        Ok((layout, config))
+        Ok((layout.without_retired_bars(&config.plugins), config))
     }
     pub fn from_stringified_layout(
         stringified_layout: &str,
@@ -1537,7 +1716,7 @@ impl Layout {
     ) -> Result<(Layout, Config), ConfigError> {
         let layout = Layout::from_kdl(stringified_layout, None, None, None)?;
         let config = Config::from_layout_kdl(stringified_layout, Some(config))?; // this merges the two config, with
-        Ok((layout, config))
+        Ok((layout.without_retired_bars(&config.plugins), config))
     }
     pub fn from_path_or_default_without_config(
         layout_path: Option<&PathBuf>,
@@ -1571,18 +1750,14 @@ impl Layout {
             None,
         )?;
         let config = Config::from_layout_kdl(&raw_layout, Some(config))?; // this merges the two config, with
-        Ok((layout, config))
+        Ok((layout.without_retired_bars(&config.plugins), config))
     }
     pub fn default_layout_asset() -> Layout {
+        let sidebar = setup::stock_layout("default").unwrap();
         Layout::from_kdl(
-            &Self::stringified_default_from_assets().unwrap(),
-            None,
-            Some((
-                "",
-                Self::stringified_default_swap_from_assets()
-                    .unwrap()
-                    .as_str(),
-            )),
+            sidebar.layout,
+            Some(sidebar.name.to_owned()),
+            sidebar.swap_layout.map(|layout| (sidebar.name, layout)),
             None,
         )
         .unwrap()
@@ -1640,10 +1815,7 @@ impl Layout {
     }
     pub fn stringified_from_default_assets(path: &Path) -> Result<LoadedLayout, ConfigError> {
         // (path_to_layout as String, stringified_layout, Option<path_to_swap_layout as String, stringified_swap_layout>)
-        // TODO: ideally these should not be hard-coded
-        // we should load layouts by name from the config
-        // and load them from a hashmap or some such
-        if let Some(layout) = path.to_str().and_then(crate::distribution::builtin_layout) {
+        if let Some(layout) = path.to_str().and_then(setup::bundled_layout) {
             return Ok((
                 format!("{} layout", layout.name),
                 layout.layout.to_owned(),
@@ -1655,100 +1827,11 @@ impl Layout {
                 }),
             ));
         }
-        match path.to_str() {
-            Some("sidebar") => Ok((
-                "Sidebar layout".into(),
-                String::from_utf8(setup::SIDEBAR_LAYOUT.to_vec())?,
-                None,
-            )),
-            Some("sidebar-with-bars") => Ok((
-                "Sidebar with bars layout".into(),
-                String::from_utf8(setup::SIDEBAR_WITH_BARS_LAYOUT.to_vec())?,
-                None,
-            )),
-            Some("default") => Ok((
-                "Default layout".into(),
-                Self::stringified_default_from_assets()?,
-                Some((
-                    "Default swap layout".into(),
-                    Self::stringified_default_swap_from_assets()?,
-                )),
-            )),
-            Some("strider") => Ok((
-                "Strider layout".into(),
-                Self::stringified_strider_from_assets()?,
-                Some((
-                    "Strider swap layout".into(),
-                    Self::stringified_strider_swap_from_assets()?,
-                )),
-            )),
-            Some("disable-status-bar") => Ok((
-                "Disable Status Bar layout".into(),
-                Self::stringified_disable_status_from_assets()?,
-                None,
-            )),
-            Some("compact") => Ok((
-                "Compact layout".into(),
-                Self::stringified_compact_from_assets()?,
-                Some((
-                    "Compact layout swap".into(),
-                    Self::stringified_compact_swap_from_assets()?,
-                )),
-            )),
-            Some("classic") => Ok((
-                "Classic layout".into(),
-                Self::stringified_classic_from_assets()?,
-                Some((
-                    "Classiclayout swap".into(),
-                    Self::stringified_classic_swap_from_assets()?,
-                )),
-            )),
-            Some("welcome") => Ok((
-                "Welcome screen layout".into(),
-                Self::stringified_welcome_from_assets()?,
-                None,
-            )),
-            None | Some(_) => Err(ConfigError::IoPath(
-                std::io::Error::other("The layout was not found"),
-                path.into(),
-            )),
-        }
-    }
-    pub fn stringified_default_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::DEFAULT_LAYOUT.to_vec())?)
-    }
-    pub fn stringified_default_swap_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::DEFAULT_SWAP_LAYOUT.to_vec())?)
-    }
-    pub fn stringified_strider_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::STRIDER_LAYOUT.to_vec())?)
-    }
-    pub fn stringified_strider_swap_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::STRIDER_SWAP_LAYOUT.to_vec())?)
-    }
-
-    pub fn stringified_disable_status_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::NO_STATUS_LAYOUT.to_vec())?)
-    }
-
-    pub fn stringified_compact_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::COMPACT_BAR_LAYOUT.to_vec())?)
-    }
-
-    pub fn stringified_compact_swap_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::COMPACT_BAR_SWAP_LAYOUT.to_vec())?)
-    }
-
-    pub fn stringified_classic_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::CLASSIC_LAYOUT.to_vec())?)
-    }
-
-    pub fn stringified_classic_swap_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::CLASSIC_SWAP_LAYOUT.to_vec())?)
-    }
-
-    pub fn stringified_welcome_from_assets() -> Result<String, ConfigError> {
-        Ok(String::from_utf8(setup::WELCOME_LAYOUT.to_vec())?)
+        let error = path
+            .to_str()
+            .and_then(setup::retired_layout_error)
+            .unwrap_or_else(|| std::io::Error::other("The layout was not found"));
+        Err(ConfigError::IoPath(error, path.into()))
     }
 
     pub fn new_tab(&self) -> (TiledPaneLayout, Vec<FloatingPaneLayout>) {
@@ -1880,13 +1963,21 @@ impl Layout {
         }
         pane_count
     }
-    /// Like `pane_count`, for the panes `counts` keeps, judging each by what
-    /// it runs.
-    pub fn pane_count_where(&self, counts: &dyn Fn(Option<&Run>) -> bool) -> usize {
+    /// Count the panes opened at startup whose commands or plugins match `counts`.
+    pub fn initial_pane_count_where(&self, counts: &dyn Fn(Option<&Run>) -> bool) -> usize {
+        if self.tabs.is_empty() && self.template.is_none() {
+            return usize::from(counts(None));
+        }
+        let template_floating_panes = self
+            .template
+            .as_ref()
+            .map(|(_, floating)| floating.as_slice())
+            .unwrap_or_default();
         let mut pane_count = 0;
         let tabs = self
             .template
             .iter()
+            .filter(|_| self.tabs.is_empty())
             .map(|(tiled, floating)| (tiled, floating))
             .chain(
                 self.tabs
@@ -1895,6 +1986,12 @@ impl Layout {
             );
         for (tiled_pane_layout, floating_panes) in tabs {
             pane_count += tiled_pane_layout.pane_count_where(counts);
+            // New tabs without their own floating panes inherit the template's.
+            let floating_panes = if floating_panes.is_empty() {
+                template_floating_panes
+            } else {
+                floating_panes.as_slice()
+            };
             pane_count += floating_panes
                 .iter()
                 .filter(|floating| counts(floating.run.as_ref()))

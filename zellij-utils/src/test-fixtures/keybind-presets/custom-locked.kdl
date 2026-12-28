@@ -1,0 +1,19 @@
+preset {
+    name "Custom locked"
+    default_mode "locked"
+    defaults {
+        primary "Ctrl"
+        secondary "Alt"
+        unlock "Ctrl g"
+    }
+}
+keybinds {
+    locked {
+        bind "{unlock}" { SwitchToMode "Normal"; }
+        bind "{secondary} n" { NewPane; }
+    }
+    normal {
+        bind "{unlock}" { SwitchToMode "Locked"; }
+        bind "{primary} p" { SwitchToMode "Pane"; }
+    }
+}

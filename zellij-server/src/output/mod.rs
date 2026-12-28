@@ -1,6 +1,3 @@
-use base64::engine::general_purpose::STANDARD as BASE64_ENCODER;
-use base64::engine::Engine as _;
-
 use crate::panes::Row;
 
 use crate::panes::Selection;
@@ -21,13 +18,9 @@ use crate::{
 };
 use std::cell::RefCell;
 use std::fmt::Write;
-use std::fs;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     str,
 };
 use zellij_utils::data::{HighlightLayer, PaneContents, PaneRenderReport};
@@ -35,20 +28,13 @@ use zellij_utils::errors::prelude::*;
 use zellij_utils::pane_size::SizeInPixels;
 use zellij_utils::pane_size::{PaneGeom, Size};
 use zellij_utils::structured_render::{
-    CursorState, FrameBuilder, GeometryRecord, GraphicsMedium, GraphicsRecord, LinkEntry,
-    LinkRecord, PaneRect, PendingOverlay, ScrollRecord, ShiftEntry, ShiftRecord, WireCell,
-    WireColor, ATTR_BOLD, ATTR_DIM, ATTR_FAST_BLINK, ATTR_GROUP_CONTINUE, ATTR_HIDDEN, ATTR_ITALIC,
-    ATTR_REVERSE, ATTR_SLOW_BLINK, ATTR_STRIKE, CURSOR_BLINKING, CURSOR_SHAPE_BEAM,
-    CURSOR_SHAPE_BLOCK, CURSOR_SHAPE_DEFAULT, CURSOR_SHAPE_UNDERLINE, GRAPHICS_FORMAT_RGBA8,
-    LINK_NONE, MAX_LINK_ID, MAX_LINK_URI_LEN, PANE_FLOATING, PANE_POPUP, UNDERLINE_CURLY,
+    CursorState, FrameBuilder, LinkEntry, LinkRecord, WireCell, WireColor, ATTR_BOLD, ATTR_DIM,
+    ATTR_FAST_BLINK, ATTR_GROUP_CONTINUE, ATTR_HIDDEN, ATTR_ITALIC, ATTR_REVERSE, ATTR_SLOW_BLINK,
+    ATTR_STRIKE, CURSOR_BLINKING, CURSOR_SHAPE_BEAM, CURSOR_SHAPE_BLOCK, CURSOR_SHAPE_DEFAULT,
+    CURSOR_SHAPE_UNDERLINE, LINK_NONE, MAX_LINK_ID, MAX_LINK_URI_LEN, UNDERLINE_CURLY,
     UNDERLINE_DASHED, UNDERLINE_DOTTED, UNDERLINE_DOUBLE, UNDERLINE_NONE, UNDERLINE_SHIFT,
     UNDERLINE_STRAIGHT,
 };
-
-const KITTY_MEDIA_PREFIX: &str = "zellij-tty-graphics-protocol";
-const SHM_DIR: &str = "/dev/shm";
-const MAX_TRACKED_MEDIA_FILES: usize = 512;
-static NEXT_MEDIA_FILE: AtomicU64 = AtomicU64::new(0);
 
 fn vte_goto_instruction(x_coords: usize, y_coords: usize, vte_output: &mut String) -> Result<()> {
     write!(
@@ -230,272 +216,6 @@ fn serialize_chunks_with_newlines(
     }
     Ok(vte_output)
 }
-fn write_private_media(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    if let Err(e) = std::io::Write::write_all(&mut file, bytes) {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(e);
-    }
-    Ok(())
-}
-
-/// The shared-memory folder, on systems that have one. On Windows "/dev/shm" would name a folder
-/// on the current drive.
-fn shm_dir() -> Option<&'static Path> {
-    let shm = Path::new(SHM_DIR);
-    (cfg!(unix) && shm.is_dir()).then_some(shm)
-}
-
-fn write_shared_media(rgba: &[u8], host_state: &mut HostKittyState) -> Option<PathBuf> {
-    let serial = NEXT_MEDIA_FILE.fetch_add(1, Ordering::Relaxed);
-    let file_name = format!("{}-{}-{}", KITTY_MEDIA_PREFIX, std::process::id(), serial);
-    let directory = match shm_dir() {
-        Some(shm) => shm.to_path_buf(),
-        None => std::env::temp_dir(),
-    };
-    let path = directory.join(file_name);
-    if let Err(e) = write_private_media(&path, rgba) {
-        log::warn!(
-            "failed to write structured graphics media to {:?}, carrying it inline: {}",
-            path,
-            e
-        );
-        return None;
-    }
-    host_state.track_media(path.clone());
-    Some(path)
-}
-
-fn residency_record(
-    host_image_id: u32,
-    width: usize,
-    height: usize,
-    rgba: &[u8],
-    image_key: (InternalImageId, Option<ScaledImageKey>),
-    local_media: bool,
-    host_state: &mut HostKittyState,
-) -> GraphicsRecord {
-    let shared = local_media
-        .then(|| write_shared_media(rgba, host_state))
-        .flatten();
-    match shared {
-        Some(path) => {
-            host_state.track_media_for_image(image_key, path.clone());
-            GraphicsRecord::Residency {
-                id: host_image_id as u64,
-                width: width as u32,
-                height: height as u32,
-                format: GRAPHICS_FORMAT_RGBA8,
-                medium: GraphicsMedium::SharedFile,
-                byte_len: rgba.len() as u32,
-                data: path.to_string_lossy().into_owned().into_bytes(),
-            }
-        },
-        None => GraphicsRecord::Residency {
-            id: host_image_id as u64,
-            width: width as u32,
-            height: height as u32,
-            format: GRAPHICS_FORMAT_RGBA8,
-            medium: GraphicsMedium::Inline,
-            byte_len: rgba.len() as u32,
-            data: rgba.to_vec(),
-        },
-    }
-}
-
-fn flatten_kitty_frame(kitty_input: KittyFrameInput, out: &mut Vec<GraphicsRecord>) {
-    let KittyFrameInput {
-        mut chunks_by_pane,
-        rendered_panes,
-        visible_panes,
-        kitty_image_store,
-        host_state,
-        host_display_cleared,
-        compressed: _,
-        local_media,
-    } = kitty_input;
-
-    if host_display_cleared {
-        host_state.live_placements.clear();
-        for image_key in host_state.transmitted.keys().copied().collect::<Vec<_>>() {
-            host_state.release_media_for_image(&image_key);
-        }
-        host_state.transmitted.clear();
-        out.push(GraphicsRecord::Clear);
-    }
-
-    let mut freed: Vec<((InternalImageId, Option<ScaledImageKey>), u32)> = host_state
-        .transmitted
-        .iter()
-        .filter(|(image_key, _)| match image_key.1 {
-            Some(key) => kitty_image_store.scaled_variant(image_key.0, key).is_none(),
-            None => kitty_image_store.get(image_key.0).is_none(),
-        })
-        .map(|(image_key, host_id)| (*image_key, *host_id))
-        .collect();
-    freed.sort_by_key(|(_, host_id)| *host_id);
-    for (image_key, host_id) in freed {
-        out.push(GraphicsRecord::DeleteImage { id: host_id as u64 });
-        host_state.transmitted.remove(&image_key);
-        host_state.release_media_for_image(&image_key);
-        host_state
-            .live_placements
-            .retain(|_, record| record.image_key != image_key);
-    }
-
-    if let Some(visible_panes) = visible_panes {
-        let mut to_delete: Vec<(KittyChunkKey, u32, u32)> = host_state
-            .live_placements
-            .iter()
-            .filter(|(key, _)| !visible_panes.contains(&key.pane_id))
-            .map(|(key, record)| (key.clone(), record.host_image_id, record.host_placement_id))
-            .collect();
-        to_delete.sort_by_key(|(key, _, _)| {
-            (pane_sort_key(key.pane_id), key.placement_uid, key.sub_index)
-        });
-        for (key, host_image_id, host_placement_id) in to_delete {
-            out.push(GraphicsRecord::DeletePlacement {
-                image_id: host_image_id as u64,
-                placement_id: host_placement_id as u64,
-            });
-            host_state.live_placements.remove(&key);
-        }
-    }
-
-    let mut rendered: Vec<PaneId> = rendered_panes.into_iter().collect();
-    rendered.sort_by_key(|pane_id| pane_sort_key(*pane_id));
-    for pane_id in rendered {
-        let chunks = chunks_by_pane.remove(&pane_id).unwrap_or_default();
-        let mut by_uid: BTreeMap<u64, Vec<KittyImageChunk>> = BTreeMap::new();
-        for chunk in chunks {
-            by_uid.entry(chunk.placement_uid).or_default().push(chunk);
-        }
-        let mut current: BTreeMap<KittyChunkKey, KittyImageChunk> = BTreeMap::new();
-        for (placement_uid, mut group) in by_uid {
-            group.sort_by_key(|chunk| (chunk.cell_y, chunk.cell_x));
-            for (sub_index, chunk) in group.into_iter().enumerate() {
-                current.insert(
-                    KittyChunkKey {
-                        pane_id,
-                        placement_uid,
-                        sub_index: sub_index as u32,
-                    },
-                    chunk,
-                );
-            }
-        }
-        let mut stale: Vec<(KittyChunkKey, u32, u32)> = host_state
-            .live_placements
-            .iter()
-            .filter(|(key, _)| key.pane_id == pane_id && !current.contains_key(key))
-            .map(|(key, record)| (key.clone(), record.host_image_id, record.host_placement_id))
-            .collect();
-        stale.sort_by_key(|(key, _, _)| (key.placement_uid, key.sub_index));
-        for (key, host_image_id, host_placement_id) in stale {
-            out.push(GraphicsRecord::DeletePlacement {
-                image_id: host_image_id as u64,
-                placement_id: host_placement_id as u64,
-            });
-            host_state.live_placements.remove(&key);
-        }
-
-        for (key, chunk) in current {
-            let variant = chunk.scaled_image;
-            let image_key = (chunk.internal_image_id, variant);
-            let host_image_id = match host_state.transmitted.get(&image_key) {
-                Some(host_image_id) => *host_image_id,
-                None => {
-                    let raster_dims = match variant {
-                        Some(key) => kitty_image_store
-                            .scaled_variant(chunk.internal_image_id, key)
-                            .map(|_| key.size),
-                        None => kitty_image_store
-                            .get(chunk.internal_image_id)
-                            .map(|image| (image.width as usize, image.height as usize)),
-                    };
-                    let Some((width, height)) = raster_dims else {
-                        continue;
-                    };
-                    let rgba = match variant {
-                        Some(cells) => {
-                            kitty_image_store.scaled_variant(chunk.internal_image_id, cells)
-                        },
-                        None => kitty_image_store
-                            .get(chunk.internal_image_id)
-                            .map(|image| image.rgba.as_slice()),
-                    };
-                    let Some(rgba) = rgba else {
-                        continue;
-                    };
-                    let host_image_id = host_state.next_host_image_id;
-                    out.push(residency_record(
-                        host_image_id,
-                        width,
-                        height,
-                        rgba,
-                        image_key,
-                        local_media,
-                        host_state,
-                    ));
-                    host_state.next_host_image_id += 1;
-                    host_state.transmitted.insert(image_key, host_image_id);
-                    host_image_id
-                },
-            };
-            let existing = host_state.live_placements.get(&key).map(|record| {
-                (
-                    record.host_placement_id,
-                    record.geometry,
-                    record.host_image_id,
-                )
-            });
-            let host_placement_id = match existing {
-                Some((_, geometry, existing_host_image_id))
-                    if geometry == chunk && existing_host_image_id == host_image_id =>
-                {
-                    continue;
-                },
-                Some((host_placement_id, _, _)) => host_placement_id,
-                None => {
-                    let host_placement_id = host_state.next_host_placement_id;
-                    host_state.next_host_placement_id += 1;
-                    host_placement_id
-                },
-            };
-            out.push(GraphicsRecord::Placement {
-                image_id: host_image_id as u64,
-                placement_id: host_placement_id as u64,
-                cell_x: chunk.cell_x as u32,
-                cell_y: chunk.cell_y as u32,
-                offset_x: chunk.cell_offset_x,
-                offset_y: chunk.cell_offset_y,
-                source_x: chunk.source_px_x as u32,
-                source_y: chunk.source_px_y as u32,
-                source_width: chunk.source_px_width as u32,
-                source_height: chunk.source_px_height as u32,
-                z: chunk.z_index,
-            });
-            host_state.live_placements.insert(
-                key,
-                HostPlacementRecord {
-                    host_image_id,
-                    host_placement_id,
-                    image_key,
-                    geometry: chunk,
-                },
-            );
-        }
-    }
-}
-
 fn wire_color(code: Option<AnsiCode>) -> u32 {
     match code {
         Some(AnsiCode::NamedColor(named)) => WireColor::Named(named_color_index(named)).pack(),
@@ -597,75 +317,19 @@ fn wire_cell(
     }
 }
 
-pub struct LinkFlatten<'a> {
-    pub handler: &'a LinkHandler,
-    pub table: &'a mut LinkTable,
-}
-
-fn row_shifts_for(
-    character_chunks: &[CharacterChunk],
-    panes: &[(PaneRect, PaneScroll)],
-    cols: usize,
-    rows: usize,
-) -> ShiftRecord {
-    let mut shifts = ShiftRecord::default();
-    for shift in character_chunks.iter().filter_map(|chunk| chunk.row_shift) {
-        let entry = shift.entry();
-        if shift.x + shift.width > cols
-            || shift.top + shift.height > rows
-            || shifts.entries.contains(&entry)
-        {
-            continue;
-        }
-        let covered = panes.iter().any(|(rect, _)| {
-            rect.flags & (PANE_FLOATING | PANE_POPUP) != 0
-                && (rect.x as usize) < shift.x + shift.width
-                && shift.x < rect.x as usize + rect.cols as usize
-                && (rect.y as usize) < shift.top + shift.height
-                && shift.top < rect.y as usize + rect.rows as usize
-        });
-        if !covered {
-            shifts.entries.push(entry);
-        }
-    }
-    shifts
-}
-
-#[allow(clippy::too_many_arguments)]
-fn flatten_chunks(
+fn flatten_mirror_chunks(
     character_chunks: Vec<CharacterChunk>,
-    sixel_chunks: Option<&Vec<SixelImageChunk>>,
-    sixel_image_store: Option<&mut SixelImageStore>,
     styled_underlines: bool,
-    kitty_input: Option<KittyFrameInput>,
-    mut links: Option<&mut LinkFlatten<'_>>,
+    link_handler: &LinkHandler,
     builder: &mut FrameBuilder,
-    shift_panes: Option<&[(PaneRect, PaneScroll)]>,
-) -> Result<()> {
-    let err_context = || "failed to flatten input chunks".to_string();
-
+) {
     let cols = builder.cols() as usize;
     let rows = builder.rows() as usize;
-    let shifts = shift_panes
-        .map(|panes| row_shifts_for(&character_chunks, panes, cols, rows))
-        .unwrap_or_default();
-    if !shifts.is_empty() {
-        if let Some(links) = links.as_deref_mut() {
-            for entry in &shifts.entries {
-                links.table.shift(entry);
-            }
-        }
-        builder.push_shifts(&shifts);
-    }
+    let mut links = LinkTable::default();
     let mut run: Vec<WireCell> = Vec::new();
     for character_chunk in character_chunks {
         if character_chunk.y >= rows || character_chunk.x >= cols {
             continue;
-        }
-        if let Some(shift) = character_chunk.row_shift {
-            if shift.moved && shifts.entries.contains(&shift.entry()) {
-                continue;
-            }
         }
         let chunk_changed_colors = character_chunk.changed_colors.as_ref();
         let pane_default_fg = character_chunk.pane_default_fg;
@@ -733,10 +397,8 @@ fn flatten_chunks(
                         cell
                     },
                 };
-                if let Some(links) = links.as_deref_mut() {
-                    if let Some(uri) = links.handler.uri(t_character.styles.link_anchor) {
-                        cell.link = links.table.id_for(uri, cols, rows);
-                    }
+                if let Some(uri) = link_handler.uri(t_character.styles.link_anchor) {
+                    cell.link = links.id_for(uri);
                 }
                 chunk_width += t_character.width();
                 run.push(cell);
@@ -795,10 +457,8 @@ fn flatten_chunks(
                 if offset > 0 {
                     cell.attrs |= ATTR_GROUP_CONTINUE;
                 }
-                if let Some(links) = links.as_deref_mut() {
-                    if let Some(uri) = links.handler.uri(member.styles.link_anchor) {
-                        cell.link = links.table.id_for(uri, cols, rows);
-                    }
+                if let Some(uri) = link_handler.uri(member.styles.link_anchor) {
+                    cell.link = links.id_for(uri);
                 }
                 chunk_width += member.width();
                 run.push(cell);
@@ -814,53 +474,10 @@ fn flatten_chunks(
             index = unit_end;
         }
         builder.push_row(character_chunk.y as u16, character_chunk.x as u16, &run);
-        if let Some(links) = links.as_deref_mut() {
-            let width = run.len().min(cols - character_chunk.x);
-            links
-                .table
-                .note_row(character_chunk.y, character_chunk.x, &run[..width]);
-        }
     }
-
-    if let Some(links) = links {
-        builder.push_links(&links.table.take_fresh());
-        links.table.reclaim();
-    }
-
-    let mut records: Vec<GraphicsRecord> = Vec::new();
-    if let Some(kitty_input) = kitty_input {
-        flatten_kitty_frame(kitty_input, &mut records);
-    }
-    if let Some(sixel_image_store) = sixel_image_store {
-        if let Some(sixel_chunks) = sixel_chunks {
-            for sixel_chunk in sixel_chunks {
-                if sixel_chunk.cell_y >= rows || sixel_chunk.cell_x >= cols {
-                    continue;
-                }
-                let serialized_sixel_image = sixel_image_store.serialize_image(
-                    sixel_chunk.sixel_image_id,
-                    sixel_chunk.sixel_image_pixel_x,
-                    sixel_chunk.sixel_image_pixel_y,
-                    sixel_chunk.sixel_image_pixel_width,
-                    sixel_chunk.sixel_image_pixel_height,
-                );
-                if let Some(serialized_sixel_image) = serialized_sixel_image {
-                    records.push(GraphicsRecord::SixelChunk {
-                        cell_x: sixel_chunk.cell_x as u32,
-                        cell_y: sixel_chunk.cell_y as u32,
-                        pixel_x: sixel_chunk.sixel_image_pixel_x as u32,
-                        pixel_y: sixel_chunk.sixel_image_pixel_y as u32,
-                        pixel_width: sixel_chunk.sixel_image_pixel_width as u32,
-                        pixel_height: sixel_chunk.sixel_image_pixel_height as u32,
-                        payload: serialized_sixel_image.into_bytes(),
-                    });
-                }
-            }
-        }
-    }
-    builder.extend_graphics(records.iter());
-    let _ = err_context;
-    Ok(())
+    builder.push_links(&LinkRecord {
+        entries: links.entries,
+    });
 }
 
 fn push_decimal(out: &mut String, value: usize) {
@@ -1135,8 +752,6 @@ pub struct HostPlacementRecord {
 pub struct HostKittyState {
     pub transmitted: HashMap<(InternalImageId, Option<ScaledImageKey>), u32>,
     pub live_placements: HashMap<KittyChunkKey, HostPlacementRecord>,
-    media_files: BTreeSet<PathBuf>,
-    media_by_image: HashMap<(InternalImageId, Option<ScaledImageKey>), PathBuf>,
     next_host_image_id: u32,
     next_host_placement_id: u32,
 }
@@ -1146,42 +761,8 @@ impl Default for HostKittyState {
         HostKittyState {
             transmitted: HashMap::new(),
             live_placements: HashMap::new(),
-            media_files: BTreeSet::new(),
-            media_by_image: HashMap::new(),
             next_host_image_id: 2_000_000_000,
             next_host_placement_id: 1,
-        }
-    }
-}
-
-impl HostKittyState {
-    pub fn release_media(&mut self) {
-        self.media_by_image.clear();
-        for path in std::mem::take(&mut self.media_files) {
-            let _ = fs::remove_file(path);
-        }
-    }
-
-    fn track_media(&mut self, path: PathBuf) {
-        self.media_files.insert(path);
-        if self.media_files.len() > MAX_TRACKED_MEDIA_FILES {
-            self.media_files.retain(|path| path.exists());
-        }
-    }
-
-    fn track_media_for_image(
-        &mut self,
-        image_key: (InternalImageId, Option<ScaledImageKey>),
-        path: PathBuf,
-    ) {
-        self.media_by_image.insert(image_key, path.clone());
-        self.track_media(path);
-    }
-
-    fn release_media_for_image(&mut self, image_key: &(InternalImageId, Option<ScaledImageKey>)) {
-        if let Some(path) = self.media_by_image.remove(image_key) {
-            let _ = fs::remove_file(&path);
-            self.media_files.remove(&path);
         }
     }
 }
@@ -1194,7 +775,6 @@ pub struct KittyFrameInput<'a> {
     pub host_state: &'a mut HostKittyState,
     pub host_display_cleared: bool,
     pub compressed: bool,
-    pub local_media: bool,
 }
 
 fn pane_sort_key(pane_id: PaneId) -> (u8, u32) {
@@ -1251,51 +831,6 @@ fn emit_kitty_transmit(
     Ok(())
 }
 
-fn kitty_media_target() -> (u8, String, PathBuf) {
-    let serial = NEXT_MEDIA_FILE.fetch_add(1, Ordering::Relaxed);
-    let file_name = format!("{}-{}-{}", KITTY_MEDIA_PREFIX, std::process::id(), serial);
-    if let Some(shm) = shm_dir() {
-        let path = shm.join(&file_name);
-        return (b's', format!("/{}", file_name), path);
-    }
-    let path = std::env::temp_dir().join(&file_name);
-    let name = path.to_string_lossy().into_owned();
-    (b't', name, path)
-}
-
-fn emit_kitty_local_media(
-    out: &mut String,
-    host_image_id: u32,
-    width: usize,
-    height: usize,
-    rgba: &[u8],
-    image_key: (InternalImageId, Option<ScaledImageKey>),
-    host_state: &mut HostKittyState,
-) -> Result<bool> {
-    let (medium, name, path) = kitty_media_target();
-    if let Err(e) = write_private_media(&path, rgba) {
-        log::warn!(
-            "failed to write kitty media to {:?}, falling back to base64: {}",
-            path,
-            e
-        );
-        return Ok(false);
-    }
-    host_state.track_media_for_image(image_key, path);
-    write!(
-        out,
-        "\u{1b}_Ga=t,q=2,f=32,t={},i={},s={},v={},S={},m=0;{}\u{1b}\\",
-        medium as char,
-        host_image_id,
-        width,
-        height,
-        rgba.len(),
-        BASE64_ENCODER.encode(name.as_bytes()),
-    )
-    .context("failed to serialize kitty local media transmit")?;
-    Ok(true)
-}
-
 fn serialize_kitty_frame(kitty_input: KittyFrameInput) -> Result<String> {
     let err_context = "failed to serialize kitty frame";
     let KittyFrameInput {
@@ -1306,14 +841,10 @@ fn serialize_kitty_frame(kitty_input: KittyFrameInput) -> Result<String> {
         host_state,
         host_display_cleared,
         compressed,
-        local_media,
     } = kitty_input;
     let mut out = String::new();
     if host_display_cleared {
         host_state.live_placements.clear();
-        for image_key in host_state.transmitted.keys().copied().collect::<Vec<_>>() {
-            host_state.release_media_for_image(&image_key);
-        }
         host_state.transmitted.clear();
     }
     let mut freed: Vec<((InternalImageId, Option<ScaledImageKey>), u32)> = host_state
@@ -1329,7 +860,6 @@ fn serialize_kitty_frame(kitty_input: KittyFrameInput) -> Result<String> {
     for (image_key, host_id) in freed {
         write!(out, "\u{1b}_Ga=d,q=2,d=I,i={}\u{1b}\\", host_id).context(err_context)?;
         host_state.transmitted.remove(&image_key);
-        host_state.release_media_for_image(&image_key);
         host_state
             .live_placements
             .retain(|_, record| record.image_key != image_key);
@@ -1411,46 +941,12 @@ fn serialize_kitty_frame(kitty_input: KittyFrameInput) -> Result<String> {
                         None => continue,
                     };
                     let host_image_id = host_state.next_host_image_id;
-                    let mut emitted = false;
-                    if local_media {
-                        let rgba = match variant {
-                            Some(cells) => {
-                                kitty_image_store.scaled_variant(chunk.internal_image_id, cells)
-                            },
-                            None => kitty_image_store
-                                .get(chunk.internal_image_id)
-                                .map(|image| image.rgba.as_slice()),
-                        };
-                        if let Some(rgba) = rgba {
-                            emitted = emit_kitty_local_media(
-                                &mut out,
-                                host_image_id,
-                                width,
-                                height,
-                                rgba,
-                                image_key,
-                                host_state,
-                            )?;
-                        }
-                    }
-                    if !emitted {
-                        let b64 = match kitty_image_store.base64_for(
-                            chunk.internal_image_id,
-                            variant,
-                            compressed,
-                        ) {
-                            Some(b64) => b64,
-                            None => continue,
-                        };
-                        emit_kitty_transmit(
-                            &mut out,
-                            host_image_id,
-                            width,
-                            height,
-                            &b64,
-                            compressed,
-                        )?;
-                    }
+                    let Some(b64) =
+                        kitty_image_store.base64_for(chunk.internal_image_id, variant, compressed)
+                    else {
+                        continue;
+                    };
+                    emit_kitty_transmit(&mut out, host_image_id, width, height, &b64, compressed)?;
                     host_state.next_host_image_id += 1;
                     host_state.transmitted.insert(image_key, host_image_id);
                     host_image_id
@@ -1505,291 +1001,31 @@ fn serialize_kitty_frame(kitty_input: KittyFrameInput) -> Result<String> {
     Ok(out)
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum RenderPayload {
-    Ansi(String),
-    Frame(Vec<u8>),
-}
-
-impl RenderPayload {
-    pub fn ansi(&self) -> &str {
-        match self {
-            RenderPayload::Ansi(content) => content,
-            RenderPayload::Frame(_) => "",
-        }
-    }
-
-    pub fn frame(&self) -> Option<&[u8]> {
-        match self {
-            RenderPayload::Ansi(_) => None,
-            RenderPayload::Frame(frame) => Some(frame),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        match self {
-            RenderPayload::Ansi(content) => content.is_empty(),
-            RenderPayload::Frame(frame) => frame.is_empty(),
-        }
-    }
-}
-
-pub const STRUCTURED_RENDER_DEADLINE: Duration = Duration::from_secs(1);
-
-#[derive(Debug)]
-pub struct StructuredClientState {
-    pub enabled: bool,
-    pub size: Size,
-    pub next_seq: u64,
-    pub last_dims: Option<(u16, u16)>,
-    pub force_full_repaint: bool,
-    pub last_cursor: CursorState,
-    pub in_flight: Option<u64>,
-    pub in_flight_since: Option<Instant>,
-    /// How long the client took to acknowledge its last frame.
-    pub last_ack_rtt: Option<Duration>,
-    pub overlay: PendingOverlay,
-    pub last_geometry: Option<GeometryRecord>,
-    pub links: LinkTable,
-    pub scroll_offsets: HashMap<PaneId, TrackedScroll>,
-    pub row_shifts: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TrackedScroll {
-    pub offset: usize,
-    pub epoch: u64,
-    pub content_cols: u16,
-    pub content_rows: u16,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaneScroll {
-    pub pane_id: PaneId,
-    pub state: Option<(usize, u64)>,
-}
-
-impl PaneScroll {
-    pub fn of(pane_id: PaneId, state: Option<(usize, u64)>) -> Self {
-        PaneScroll { pane_id, state }
-    }
-}
-
-fn scroll_hints(
-    tracked: &mut HashMap<PaneId, TrackedScroll>,
-    panes: &[(PaneRect, PaneScroll)],
-    suppressed: bool,
-) -> ScrollRecord {
-    let mut record = ScrollRecord::default();
-    let mut seen: HashMap<PaneId, TrackedScroll> = HashMap::with_capacity(panes.len());
-    for (index, (rect, pane)) in panes.iter().enumerate() {
-        let Some((offset, epoch)) = pane.state else {
-            continue;
-        };
-        let current = TrackedScroll {
-            offset,
-            epoch,
-            content_cols: rect.content_cols(),
-            content_rows: rect.content_rows(),
-        };
-        if !suppressed {
-            if let (Some(previous), Ok(index)) = (tracked.get(&pane.pane_id), u16::try_from(index))
-            {
-                if previous.epoch == current.epoch
-                    && previous.content_cols == current.content_cols
-                    && previous.content_rows == current.content_rows
-                {
-                    let lines = offset as i64 - previous.offset as i64;
-                    record.add(index, lines.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
-                }
-            }
-        }
-        seen.insert(pane.pane_id, current);
-    }
-    *tracked = seen;
-    record
-}
-
-fn push_scroll_hints(
-    clients: &Rc<RefCell<HashMap<ClientId, StructuredClientState>>>,
-    client_id: ClientId,
-    panes: &[(PaneRect, PaneScroll)],
-    geometry_pushed: bool,
-    builder: &mut FrameBuilder,
-) {
-    let mut clients = clients.borrow_mut();
-    let Some(state) = clients.get_mut(&client_id) else {
-        return;
-    };
-    let suppressed = geometry_pushed || builder.is_full_repaint() || builder.is_clear();
-    let record = scroll_hints(&mut state.scroll_offsets, panes, suppressed);
-    builder.push_scroll(&record);
-}
-
-#[derive(Debug, Default)]
-pub struct LinkTable {
+#[derive(Default)]
+struct LinkTable {
     ids: HashMap<String, u8>,
-    uris: HashMap<u8, String>,
-    shadow: Vec<u8>,
-    cols: usize,
-    fresh: Vec<LinkEntry>,
+    entries: Vec<LinkEntry>,
 }
 
 impl LinkTable {
-    pub fn reset(&mut self) {
-        self.ids.clear();
-        self.uris.clear();
-        self.shadow.clear();
-        self.cols = 0;
-        self.fresh.clear();
-    }
-
-    fn open(&mut self, cols: usize, rows: usize) {
-        if self.cols == cols && self.shadow.len() == cols * rows {
-            return;
-        }
-        self.reset();
-        self.cols = cols;
-        self.shadow = vec![LINK_NONE; cols * rows];
-    }
-
-    fn id_for(&mut self, uri: &str, cols: usize, rows: usize) -> u8 {
+    fn id_for(&mut self, uri: &str) -> u8 {
         if uri.is_empty() || uri.len() > MAX_LINK_URI_LEN {
             return LINK_NONE;
         }
         if let Some(id) = self.ids.get(uri) {
             return *id;
         }
-        self.open(cols, rows);
-        let Some(id) = (1..=MAX_LINK_ID).find(|id| !self.uris.contains_key(id)) else {
+        let next = self.entries.len() + 1;
+        if next > usize::from(MAX_LINK_ID) {
             return LINK_NONE;
-        };
+        }
+        let id = next as u8;
         self.ids.insert(uri.to_owned(), id);
-        self.uris.insert(id, uri.to_owned());
-        self.fresh.push(LinkEntry {
+        self.entries.push(LinkEntry {
             id,
             uri: uri.to_owned(),
         });
         id
-    }
-
-    fn note_row(&mut self, y: usize, x0: usize, cells: &[WireCell]) {
-        if self.shadow.is_empty() {
-            return;
-        }
-        let start = y * self.cols + x0;
-        for (offset, cell) in cells.iter().enumerate() {
-            let Some(held) = self.shadow.get_mut(start + offset) else {
-                return;
-            };
-            *held = cell.link;
-        }
-    }
-
-    fn shift(&mut self, entry: &ShiftEntry) {
-        if self.shadow.is_empty() || self.cols == 0 {
-            return;
-        }
-        let rows = self.shadow.len() / self.cols;
-        let (x, y) = (entry.x as usize, entry.y as usize);
-        let (width, height, lines) = (
-            entry.cols as usize,
-            entry.rows as usize,
-            entry.lines as usize,
-        );
-        if x + width > self.cols || y + height > rows || lines == 0 {
-            return;
-        }
-        for row in y..y + height {
-            let target = row * self.cols + x;
-            if row + lines < y + height {
-                let source = (row + lines) * self.cols + x;
-                self.shadow.copy_within(source..source + width, target);
-            } else {
-                self.shadow[target..target + width].fill(LINK_NONE);
-            }
-        }
-    }
-
-    fn take_fresh(&mut self) -> LinkRecord {
-        LinkRecord {
-            entries: std::mem::take(&mut self.fresh),
-        }
-    }
-
-    fn reclaim(&mut self) {
-        if self.shadow.is_empty() || self.uris.is_empty() {
-            return;
-        }
-        let mut live = [false; 256];
-        for id in &self.shadow {
-            live[*id as usize] = true;
-        }
-        self.uris.retain(|id, uri| {
-            if live[*id as usize] {
-                return true;
-            }
-            self.ids.remove(uri.as_str());
-            false
-        });
-    }
-}
-
-impl Default for StructuredClientState {
-    fn default() -> Self {
-        StructuredClientState {
-            enabled: false,
-            size: Size::default(),
-            next_seq: 0,
-            last_dims: None,
-            force_full_repaint: false,
-            last_cursor: CursorState::default(),
-            in_flight: None,
-            in_flight_since: None,
-            last_ack_rtt: None,
-            overlay: PendingOverlay::new(0, 0),
-            last_geometry: None,
-            links: LinkTable::default(),
-            scroll_offsets: HashMap::new(),
-            row_shifts: false,
-        }
-    }
-}
-
-impl StructuredClientState {
-    pub fn reset_viewport(&mut self, size: Size) {
-        self.size = size;
-        self.force_full_repaint = true;
-        self.in_flight = None;
-        self.in_flight_since = None;
-        self.overlay.resize(size.cols, size.rows);
-        self.last_geometry = None;
-        self.links.reset();
-        self.scroll_offsets.clear();
-    }
-
-    pub fn arm(&mut self, seq: u64) {
-        self.in_flight = Some(seq);
-        self.in_flight_since = Some(Instant::now());
-    }
-
-    pub fn disarm(&mut self) {
-        self.in_flight = None;
-        self.in_flight_since = None;
-    }
-
-    pub fn delivery_deadline_expired(&self) -> bool {
-        match (self.in_flight, self.in_flight_since) {
-            (Some(_), Some(since)) => since.elapsed() >= STRUCTURED_RENDER_DEADLINE,
-            (Some(_), None) => true,
-            (None, _) => false,
-        }
-    }
-
-    pub fn allocate_seq(&mut self) -> u64 {
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        seq
     }
 }
 
@@ -1803,32 +1039,6 @@ fn wire_cursor_shape(csi: &str) -> u8 {
         "\u{1b}[6 q" => CURSOR_SHAPE_BEAM,
         _ => CURSOR_SHAPE_DEFAULT,
     }
-}
-
-fn frame_builder_for(
-    clients: &Rc<RefCell<HashMap<ClientId, StructuredClientState>>>,
-    client_id: ClientId,
-    cursor: Option<CursorState>,
-) -> Option<FrameBuilder> {
-    let mut clients = clients.borrow_mut();
-    let state = clients.get_mut(&client_id)?;
-    let cols = state.size.cols.min(u16::MAX as usize) as u16;
-    let rows = state.size.rows.min(u16::MAX as usize) as u16;
-    let seq = state.allocate_seq();
-    let dims_changed = state.last_dims != Some((cols, rows));
-    let full_repaint = state.force_full_repaint || dims_changed;
-    if full_repaint {
-        state.links.reset();
-    }
-    state.force_full_repaint = false;
-    state.last_dims = Some((cols, rows));
-    let cursor = cursor.unwrap_or(state.last_cursor);
-    state.last_cursor = cursor;
-    let mut builder = FrameBuilder::new(cols, rows, seq);
-    builder.set_full_repaint(full_repaint);
-    builder.set_clear(full_repaint);
-    builder.set_cursor(cursor);
-    Some(builder)
 }
 
 pub(crate) fn mirror_cursor_state(
@@ -1859,102 +1069,17 @@ pub(crate) fn mirror_screen_from_chunks(
     let rows = rows.min(u16::MAX as usize) as u16;
     let mut builder = FrameBuilder::new(cols, rows, 0);
     builder.set_full_repaint(true);
-    let mut table = LinkTable::default();
-    let mut links = LinkFlatten {
-        handler: link_handler,
-        table: &mut table,
-    };
-    let flattened = flatten_chunks(
+    flatten_mirror_chunks(
         character_chunks,
-        None,
-        None,
         styled_underlines,
-        None,
-        Some(&mut links),
+        link_handler,
         &mut builder,
-        None,
     );
-    let mut screen = match flattened {
-        Ok(()) => MirrorScreen::from_frame(&builder.finish())
-            .unwrap_or_else(|_| MirrorScreen::blank(cols, rows)),
-        Err(_) => MirrorScreen::blank(cols, rows),
-    };
+    let mut screen = MirrorScreen::from_frame(&builder.finish())
+        .unwrap_or_else(|_| MirrorScreen::blank(cols, rows));
     screen.cursor = cursor;
     screen.wants_mouse = wants_mouse;
     screen
-}
-
-fn link_flatten<'a>(
-    handler: Option<&'a LinkHandler>,
-    state: Option<&'a mut StructuredClientState>,
-) -> Option<LinkFlatten<'a>> {
-    match (handler, state) {
-        (Some(handler), Some(state)) => Some(LinkFlatten {
-            handler,
-            table: &mut state.links,
-        }),
-        _ => None,
-    }
-}
-
-fn push_geometry_if_changed(
-    clients: &Rc<RefCell<HashMap<ClientId, StructuredClientState>>>,
-    client_id: ClientId,
-    geometry: GeometryRecord,
-    builder: &mut FrameBuilder,
-) -> bool {
-    let mut clients = clients.borrow_mut();
-    let Some(state) = clients.get_mut(&client_id) else {
-        return false;
-    };
-    if state.last_geometry.as_ref() == Some(&geometry) {
-        return false;
-    }
-    builder.push_geometry(&geometry);
-    state.last_geometry = Some(geometry);
-    true
-}
-
-fn is_subsumed_by_frame_semantics(instruction: &str) -> bool {
-    if matches!(
-        instruction,
-        "\u{1b}[?25h" | "\u{1b}[?25l" | "\u{1b}[m\u{1b}[2J"
-    ) {
-        return true;
-    }
-    let Some(rest) = instruction.strip_prefix("\u{1b}[") else {
-        return false;
-    };
-    let Some(position_end) = rest.find('H') else {
-        return false;
-    };
-    let (position, tail) = rest.split_at(position_end);
-    let mut coordinates = position.split(';');
-    let is_bare_goto = matches!(
-        (coordinates.next(), coordinates.next(), coordinates.next()),
-        (Some(row), Some(column), None)
-            if !row.is_empty()
-                && !column.is_empty()
-                && row.bytes().all(|byte| byte.is_ascii_digit())
-                && column.bytes().all(|byte| byte.is_ascii_digit())
-    );
-    if !is_bare_goto {
-        return false;
-    }
-    let tail = &tail[1..];
-    const SHAPE_TAIL_LEN: usize = "\u{1b}[m\u{1b}[0 q".len();
-    tail.is_empty()
-        || tail == "\u{1b}[m"
-        || (tail.len() == SHAPE_TAIL_LEN
-            && tail.starts_with("\u{1b}[m\u{1b}[")
-            && tail.ends_with(" q"))
-}
-
-fn append_sideband_instruction(sideband: &mut Vec<u8>, instruction: &str) {
-    if is_subsumed_by_frame_semantics(instruction) {
-        return;
-    }
-    sideband.extend_from_slice(instruction.as_bytes());
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1963,7 +1088,6 @@ pub struct Output {
     pre_vte_instructions: HashMap<ClientId, Vec<String>>,
     post_vte_instructions: HashMap<ClientId, Vec<String>>,
     client_character_chunks: HashMap<ClientId, Vec<CharacterChunk>>,
-    client_pane_rects: HashMap<ClientId, Vec<(PaneRect, PaneScroll)>>,
     sixel_chunks: HashMap<ClientId, Vec<SixelImageChunk>>,
     client_kitty_chunks: HashMap<ClientId, HashMap<PaneId, Vec<KittyImageChunk>>>,
     client_rendered_kitty_panes: HashMap<ClientId, HashSet<PaneId>>,
@@ -1973,10 +1097,8 @@ pub struct Output {
     sixel_image_store: Rc<RefCell<SixelImageStore>>,
     kitty_image_store: Rc<RefCell<KittyImageStore>>,
     kitty_host_capabilities: Rc<RefCell<HashMap<ClientId, KittyHostCapability>>>,
-    kitty_local_media: Rc<RefCell<HashMap<ClientId, bool>>>,
     kitty_host_state: Rc<RefCell<HashMap<ClientId, HostKittyState>>>,
     sixel_host_capabilities: Rc<RefCell<HashMap<ClientId, bool>>>,
-    structured_render_clients: Rc<RefCell<HashMap<ClientId, StructuredClientState>>>,
     character_cell_size: Rc<RefCell<Option<SizeInPixels>>>,
     floating_panes_stack: Option<FloatingPanesStack>,
     popup_covers: HashMap<ClientId, Vec<PaneGeom>>,
@@ -1986,7 +1108,6 @@ pub struct Output {
     pub(crate) synchronized_render_deadline: Option<std::time::Instant>,
     pub collect_ansi_pane_contents: bool,
     cursor_coordinates: Option<(usize, usize)>,
-    client_cursor: HashMap<ClientId, CursorState>,
 }
 
 impl Output {
@@ -1996,10 +1117,8 @@ impl Output {
             character_cell_size,
             kitty_image_store,
             kitty_host_capabilities,
-            kitty_local_media,
             kitty_host_state,
             sixel_host_capabilities,
-            structured_render_clients,
         } = resources;
         let OutputCapabilities {
             styled_underlines,
@@ -2012,10 +1131,8 @@ impl Output {
             osc8_hyperlinks,
             kitty_image_store,
             kitty_host_capabilities,
-            kitty_local_media,
             kitty_host_state,
             sixel_host_capabilities,
-            structured_render_clients,
             ..Default::default()
         }
     }
@@ -2030,23 +1147,10 @@ impl Output {
         self.floating_panes_stack = floating_panes_stack;
         for client_id in client_ids {
             self.client_character_chunks.insert(*client_id, vec![]);
-            self.client_pane_rects.insert(*client_id, vec![]);
         }
     }
     pub fn link_handler(&self) -> Option<Rc<RefCell<LinkHandler>>> {
         self.link_handler.clone()
-    }
-    pub fn add_pane_rect(&mut self, client_id: ClientId, pane_rect: PaneRect, scroll: PaneScroll) {
-        if let Some(pane_rects) = self.client_pane_rects.get_mut(&client_id) {
-            pane_rects.push((pane_rect, scroll));
-        }
-    }
-    #[cfg(test)]
-    pub fn pane_rects_for(&self, client_id: ClientId) -> Vec<PaneRect> {
-        self.client_pane_rects
-            .get(&client_id)
-            .map(|panes| panes.iter().map(|(rect, _)| *rect).collect())
-            .unwrap_or_default()
     }
     pub fn set_popup_cover(&mut self, client_id: ClientId, popup_geoms: Vec<PaneGeom>) {
         if popup_geoms.is_empty() {
@@ -2292,51 +1396,19 @@ impl Output {
     pub fn set_kitty_visible_panes(&mut self, client_id: ClientId, pane_ids: HashSet<PaneId>) {
         self.client_kitty_visible_panes.insert(client_id, pane_ids);
     }
-    pub fn serialize(&mut self) -> Result<HashMap<ClientId, RenderPayload>> {
+    pub fn serialize(&mut self) -> Result<HashMap<ClientId, String>> {
         let err_context = || "failed to serialize output to clients".to_string();
 
         let mut serialized_render_instructions = HashMap::new();
 
         for (client_id, client_character_chunks) in self.client_character_chunks.drain() {
-            let structured = self
-                .structured_render_clients
-                .borrow()
-                .get(&client_id)
-                .map(|state| state.enabled)
-                .unwrap_or(false);
             let mut client_serialized_render_instructions = String::new();
 
             // append pre-vte instructions for this client
-            let mut host_display_cleared =
-                self.clients_with_cleared_host_display.remove(&client_id);
-            let mut structured_builder = if structured {
-                let mut builder = frame_builder_for(
-                    &self.structured_render_clients,
-                    client_id,
-                    self.client_cursor.get(&client_id).copied(),
-                )
-                .with_context(|| {
-                    format!(
-                        "client {} is registered for structured rendering without a record",
-                        client_id
-                    )
-                })
-                .with_context(err_context)?;
-                if host_display_cleared {
-                    builder.set_clear(true);
-                }
-                host_display_cleared = builder.is_clear();
-                Some(builder)
-            } else {
-                None
-            };
-            let pre_vte_instructions_for_client = self
-                .pre_vte_instructions
-                .remove(&client_id)
-                .unwrap_or_default();
-            if !structured {
-                for vte_instruction in &pre_vte_instructions_for_client {
-                    client_serialized_render_instructions.push_str(vte_instruction);
+            let host_display_cleared = self.clients_with_cleared_host_display.remove(&client_id);
+            if let Some(instructions) = self.pre_vte_instructions.remove(&client_id) {
+                for instruction in instructions {
+                    client_serialized_render_instructions.push_str(&instruction);
                 }
             }
 
@@ -2356,12 +1428,6 @@ impl Output {
                 .get(&client_id)
                 .copied()
                 .unwrap_or(false);
-            let client_reads_local_media = self
-                .kitty_local_media
-                .borrow()
-                .get(&client_id)
-                .copied()
-                .unwrap_or(false);
             let mut kitty_image_store;
             let mut kitty_host_state_map;
             let kitty_input = if client_host_is_kitty_capable {
@@ -2375,7 +1441,6 @@ impl Output {
                     host_state: kitty_host_state_map.entry(client_id).or_default(),
                     host_display_cleared,
                     compressed: client_kitty_capability.zlib,
-                    local_media: client_reads_local_media,
                 })
             } else {
                 None
@@ -2387,65 +1452,6 @@ impl Output {
             } else {
                 None
             };
-
-            if let Some(mut builder) = structured_builder.take() {
-                let panes = self
-                    .client_pane_rects
-                    .remove(&client_id)
-                    .unwrap_or_default();
-                let geometry_pushed = push_geometry_if_changed(
-                    &self.structured_render_clients,
-                    client_id,
-                    GeometryRecord {
-                        panes: panes.iter().map(|(rect, _)| *rect).collect(),
-                    },
-                    &mut builder,
-                );
-                for vte_instruction in &pre_vte_instructions_for_client {
-                    append_sideband_instruction(builder.sideband_mut(), vte_instruction);
-                }
-                let link_handler = self.link_handler.as_ref().map(|handler| handler.borrow());
-                let mut structured_clients = self.structured_render_clients.borrow_mut();
-                let shifts_allowed = row_shifts_enabled()
-                    && structured_clients
-                        .get(&client_id)
-                        .map(|state| state.row_shifts)
-                        .unwrap_or(false);
-                let mut links = link_flatten(
-                    link_handler.as_deref(),
-                    structured_clients.get_mut(&client_id),
-                );
-                flatten_chunks(
-                    client_character_chunks,
-                    sixel_chunks_for_client,
-                    Some(&mut self.sixel_image_store.borrow_mut()),
-                    self.styled_underlines,
-                    kitty_input,
-                    links.as_mut(),
-                    &mut builder,
-                    shifts_allowed.then_some(&panes[..]),
-                )
-                .with_context(err_context)?;
-                drop(structured_clients);
-                drop(link_handler);
-                if let Some(post_vte_instructions_for_client) =
-                    self.post_vte_instructions.remove(&client_id)
-                {
-                    for vte_instruction in post_vte_instructions_for_client {
-                        append_sideband_instruction(builder.sideband_mut(), &vte_instruction);
-                    }
-                }
-                push_scroll_hints(
-                    &self.structured_render_clients,
-                    client_id,
-                    &panes,
-                    geometry_pushed,
-                    &mut builder,
-                );
-                serialized_render_instructions
-                    .insert(client_id, RenderPayload::Frame(builder.finish()));
-                continue;
-            }
 
             client_serialized_render_instructions.push_str(
                 &serialize_chunks(
@@ -2471,163 +1477,11 @@ impl Output {
                     client_serialized_render_instructions.push_str(&vte_instruction);
                 }
             }
-            serialized_render_instructions.insert(
-                client_id,
-                RenderPayload::Ansi(client_serialized_render_instructions),
-            );
+            serialized_render_instructions.insert(client_id, client_serialized_render_instructions);
         }
         Ok(serialized_render_instructions)
     }
 
-    pub fn serialize_watcher_frame(
-        &mut self,
-        followed_client_id: ClientId,
-        watcher_id: ClientId,
-    ) -> Result<Vec<u8>> {
-        let err_context = || {
-            format!(
-                "failed to serialize a frame for watcher {} following client {}",
-                watcher_id, followed_client_id
-            )
-        };
-        let missing_record = || {
-            format!(
-                "watcher {} is registered for structured rendering without a record",
-                watcher_id
-            )
-        };
-
-        let watcher_size = self
-            .structured_render_clients
-            .borrow()
-            .get(&watcher_id)
-            .map(|state| state.size)
-            .with_context(missing_record)
-            .with_context(err_context)?;
-
-        let cursor = self
-            .client_cursor
-            .get(&followed_client_id)
-            .copied()
-            .map(|mut cursor| {
-                if cursor.y as usize >= watcher_size.rows || cursor.x as usize >= watcher_size.cols
-                {
-                    cursor.visible = false;
-                }
-                cursor
-            });
-
-        let mut builder = frame_builder_for(&self.structured_render_clients, watcher_id, cursor)
-            .with_context(missing_record)
-            .with_context(err_context)?;
-
-        if self
-            .clients_with_cleared_host_display
-            .remove(&followed_client_id)
-        {
-            builder.set_clear(true);
-        }
-        let watcher_cols = watcher_size.cols.min(u16::MAX as usize) as u16;
-        let watcher_rows = watcher_size.rows.min(u16::MAX as usize) as u16;
-        let followed_panes: Vec<(PaneRect, PaneScroll)> = self
-            .client_pane_rects
-            .get(&followed_client_id)
-            .map(|panes| {
-                panes
-                    .iter()
-                    .filter_map(|(rect, scroll)| {
-                        rect.clip_to(watcher_cols, watcher_rows)
-                            .map(|clipped| (clipped, *scroll))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let geometry_pushed = push_geometry_if_changed(
-            &self.structured_render_clients,
-            watcher_id,
-            GeometryRecord {
-                panes: followed_panes.iter().map(|(rect, _)| *rect).collect(),
-            },
-            &mut builder,
-        );
-        for vte_instruction in self
-            .pre_vte_instructions
-            .remove(&followed_client_id)
-            .unwrap_or_default()
-        {
-            append_sideband_instruction(builder.sideband_mut(), &vte_instruction);
-        }
-
-        let character_chunks = self
-            .client_character_chunks
-            .remove(&followed_client_id)
-            .unwrap_or_default();
-        let followed_host_is_sixel_capable = self
-            .sixel_host_capabilities
-            .borrow()
-            .get(&followed_client_id)
-            .copied()
-            .unwrap_or(false);
-        let sixel_chunks_for_client = if followed_host_is_sixel_capable {
-            self.sixel_chunks.get(&followed_client_id)
-        } else {
-            None
-        };
-        let link_handler = self.link_handler.as_ref().map(|handler| handler.borrow());
-        let mut structured_clients = self.structured_render_clients.borrow_mut();
-        let mut links = link_flatten(
-            link_handler.as_deref(),
-            structured_clients.get_mut(&watcher_id),
-        );
-        flatten_chunks(
-            character_chunks,
-            sixel_chunks_for_client,
-            Some(&mut self.sixel_image_store.borrow_mut()),
-            self.styled_underlines,
-            None,
-            links.as_mut(),
-            &mut builder,
-            None,
-        )
-        .with_context(err_context)?;
-        drop(structured_clients);
-        drop(link_handler);
-
-        for vte_instruction in self
-            .post_vte_instructions
-            .remove(&followed_client_id)
-            .unwrap_or_default()
-        {
-            append_sideband_instruction(builder.sideband_mut(), &vte_instruction);
-        }
-
-        push_scroll_hints(
-            &self.structured_render_clients,
-            watcher_id,
-            &followed_panes,
-            geometry_pushed,
-            &mut builder,
-        );
-        Ok(builder.finish())
-    }
-    pub fn set_client_cursor(
-        &mut self,
-        client_id: ClientId,
-        x: usize,
-        y: usize,
-        visible: bool,
-        shape_csi: &str,
-    ) {
-        self.client_cursor.insert(
-            client_id,
-            CursorState {
-                x: x.min(u16::MAX as usize) as u16,
-                y: y.min(u16::MAX as usize) as u16,
-                shape: wire_cursor_shape(shape_csi),
-                visible,
-            },
-        );
-    }
     pub fn serialize_with_size(
         &mut self,
         max_size: Option<Size>,
@@ -3297,40 +2151,6 @@ impl FloatingPanesStack {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RowShift {
-    pub x: usize,
-    pub top: usize,
-    pub width: usize,
-    pub height: usize,
-    pub lines: usize,
-    pub moved: bool,
-}
-
-impl RowShift {
-    fn entry(&self) -> ShiftEntry {
-        ShiftEntry {
-            x: self.x as u16,
-            y: self.top as u16,
-            cols: self.width as u16,
-            rows: self.height as u16,
-            lines: self.lines as u16,
-        }
-    }
-}
-
-thread_local! {
-    static ROW_SHIFTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub fn set_row_shifts(enabled: bool) {
-    ROW_SHIFTS.with(|flag| flag.set(enabled));
-}
-
-pub fn row_shifts_enabled() -> bool {
-    ROW_SHIFTS.with(|flag| flag.get())
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct CharacterChunk {
     pub terminal_characters: Vec<TerminalCharacter>,
@@ -3344,7 +2164,6 @@ pub struct CharacterChunk {
     pub pane_default_fg: Option<AnsiCode>,
     pub pane_default_bg: Option<AnsiCode>,
     selection_and_colors: Vec<HighlightSelection>,
-    pub row_shift: Option<RowShift>,
 }
 
 pub use crate::panes::kitty_graphics::grid_state::KittyImageChunk;
@@ -3465,7 +2284,6 @@ pub struct OutputBuffer {
     pub should_update_all_lines: bool,
     styled_underlines: bool,
     last_changed_line: Option<usize>,
-    shifted_up: usize,
 }
 
 impl Default for OutputBuffer {
@@ -3475,34 +2293,12 @@ impl Default for OutputBuffer {
             should_update_all_lines: true, // first time we should do a full render
             styled_underlines: true,
             last_changed_line: None,
-            shifted_up: 0,
         }
-    }
-}
-
-fn spread_to_wrapped_lines(fresh: &mut [bool], viewport: &[Row]) {
-    let continues = |line: usize| {
-        viewport
-            .get(line)
-            .map(|row| !row.is_canonical)
-            .unwrap_or(false)
-    };
-    let mut line = 0;
-    while line < fresh.len() {
-        let mut end = line + 1;
-        while end < fresh.len() && continues(end) {
-            end += 1;
-        }
-        if fresh[line..end].iter().any(|slot| *slot) {
-            fresh[line..end].iter_mut().for_each(|slot| *slot = true);
-        }
-        line = end;
     }
 }
 
 impl OutputBuffer {
     pub fn update_line(&mut self, line_index: usize) {
-        let line_index = line_index + self.shifted_up;
         if self.should_update_all_lines || self.last_changed_line == Some(line_index) {
             return;
         }
@@ -3512,26 +2308,13 @@ impl OutputBuffer {
     pub fn update_lines(&mut self, start: usize, end: usize) {
         if !self.should_update_all_lines {
             for idx in start..=end {
-                self.changed_lines.insert(idx + self.shifted_up);
+                self.changed_lines.insert(idx);
             }
             self.last_changed_line = None;
         }
     }
-    pub fn note_scroll_up(&mut self, viewport_height: usize) {
-        if self.should_update_all_lines {
-            return;
-        }
-        if self.shifted_up + 1 >= viewport_height {
-            self.update_all_lines();
-            return;
-        }
-        self.shifted_up += 1;
-        self.changed_lines
-            .insert(viewport_height - 1 + self.shifted_up);
-        self.last_changed_line = None;
-    }
     pub fn renders_all_lines(&self) -> bool {
-        self.should_update_all_lines || self.shifted_up > 0
+        self.should_update_all_lines
     }
     pub fn changed_viewport_lines(&self, viewport_height: usize) -> Vec<usize> {
         if self.renders_all_lines() {
@@ -3543,17 +2326,6 @@ impl OutputBuffer {
             .copied()
             .collect()
     }
-    fn changed_since_shift(&self, viewport_height: usize) -> Vec<bool> {
-        let mut changed = vec![false; viewport_height];
-        for line in &self.changed_lines {
-            if let Some(line) = line.checked_sub(self.shifted_up) {
-                if let Some(slot) = changed.get_mut(line) {
-                    *slot = true;
-                }
-            }
-        }
-        changed
-    }
     pub fn update_all_lines(&mut self) {
         self.clear();
         self.should_update_all_lines = true;
@@ -3562,7 +2334,6 @@ impl OutputBuffer {
         self.changed_lines.clear();
         self.should_update_all_lines = false;
         self.last_changed_line = None;
-        self.shifted_up = 0;
     }
     pub fn serialize(
         &self,
@@ -3600,7 +2371,6 @@ impl OutputBuffer {
         viewport_height: usize,
         x_offset: usize,
         y_offset: usize,
-        row_shifts: Option<&[usize]>,
     ) -> Vec<CharacterChunk> {
         let row_chunk = |line_index: usize| {
             let terminal_characters =
@@ -3615,35 +2385,6 @@ impl OutputBuffer {
         };
         if self.should_update_all_lines {
             (0..viewport_height).map(row_chunk).collect()
-        } else if self.shifted_up > 0 {
-            let fresh = row_shifts.map(|also_fresh| {
-                let mut fresh = self.changed_since_shift(viewport_height);
-                for line in also_fresh {
-                    for line in [Some(*line), line.checked_sub(self.shifted_up)] {
-                        if let Some(slot) = line.and_then(|line| fresh.get_mut(line)) {
-                            *slot = true;
-                        }
-                    }
-                }
-                spread_to_wrapped_lines(&mut fresh, viewport);
-                fresh
-            });
-            (0..viewport_height)
-                .map(|line_index| {
-                    let mut chunk = row_chunk(line_index);
-                    if let Some(fresh) = &fresh {
-                        chunk.row_shift = Some(RowShift {
-                            x: x_offset,
-                            top: y_offset,
-                            width: viewport_width,
-                            height: viewport_height,
-                            lines: self.shifted_up,
-                            moved: !fresh[line_index],
-                        });
-                    }
-                    chunk
-                })
-                .collect()
         } else {
             let mut line_changes = self.changed_viewport_lines(viewport_height);
             line_changes.sort_unstable();
@@ -3747,10 +2488,8 @@ pub struct OutputResources {
     pub character_cell_size: Rc<RefCell<Option<SizeInPixels>>>,
     pub kitty_image_store: Rc<RefCell<KittyImageStore>>,
     pub kitty_host_capabilities: Rc<RefCell<HashMap<ClientId, KittyHostCapability>>>,
-    pub kitty_local_media: Rc<RefCell<HashMap<ClientId, bool>>>,
     pub kitty_host_state: Rc<RefCell<HashMap<ClientId, HostKittyState>>>,
     pub sixel_host_capabilities: Rc<RefCell<HashMap<ClientId, bool>>>,
-    pub structured_render_clients: Rc<RefCell<HashMap<ClientId, StructuredClientState>>>,
 }
 
 pub struct OutputCapabilities {

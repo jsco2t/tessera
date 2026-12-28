@@ -446,6 +446,7 @@ message DumpScreenPayload {
 }
 
 enum ActionName {
+  reserved 145, 146, 154;
     Quit = 0;
     Write = 1;
     WriteChars = 2;
@@ -588,8 +589,6 @@ enum ActionName {
     GoToNextAttention = 142;
     MarkPaneSeen = 143;
     MarkAllSeen = 144;
-    ToggleTrayIcon = 145;
-    OpenSessionInTerminal = 146;
     SessionNameInput = 147;
     UndoRenameSession = 148;
     ToggleMirrorResize = 149;
@@ -597,7 +596,6 @@ enum ActionName {
     HideBars = 151;
     ShowBars = 152;
     HideBarByPaneId = 153;
-    PasteFromClipboardByPaneId = 154;
     ToggleStackListOrientation = 155;
     ToggleStackListOrientationByPaneId = 156;
 }

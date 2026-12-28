@@ -11,6 +11,14 @@ impl Host for TestHost {
             commands.lock().unwrap().push(command.clone());
         }
         match command {
+            PluginCommand::ListRelatedWorktreeSessions | PluginCommand::ListWorktreeSessions => {
+                HostResponse::Worktrees(Ok(vec![]))
+            },
+            PluginCommand::PrepareWorktreeSession { .. }
+            | PluginCommand::CreateWorktreeSession { .. } => HostResponse::Worktree(Err(
+                "Start a session in a Git repository and create a worktree with n.".into(),
+            )),
+            PluginCommand::RemoveWorktreeSession { .. } => HostResponse::UnitResult(Ok(())),
             PluginCommand::GetPluginIds => HostResponse::PluginIds(PluginIds {
                 plugin_id: 0,
                 zellij_pid: 0,

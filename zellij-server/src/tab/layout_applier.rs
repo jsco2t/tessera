@@ -35,7 +35,7 @@ pub struct LayoutApplier<'a> {
     character_cell_size: Rc<RefCell<Option<SizeInPixels>>>,
     connected_clients: Rc<RefCell<HashMap<ClientId, ()>>>,
     style: Style,
-    display_area: Rc<RefCell<Size>>, // includes all panes (including eg. the status bar and tab bar in the default layout)
+    display_area: Rc<RefCell<Size>>, // includes terminal panes and plugin UI panes such as the tab bar and sidebar
     tiled_panes: &'a mut TiledPanes,
     floating_panes: &'a mut FloatingPanes,
     pane_frame_style: PaneFrameStyle,

@@ -1,4 +1,4 @@
-use crate::os_input_output::SignalEvent;
+use crate::os_input_output::{ConnectWait, SignalEvent};
 use crate::stdin_handler_windows::restore_vt_input;
 
 use anyhow::{Context, Result};
@@ -7,6 +7,10 @@ use async_trait::async_trait;
 use std::io;
 use std::io::Write;
 use std::path::Path;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use zellij_utils::ipc::{IpcReceiverWithContext, IpcSenderWithContext};
 
 /// Whether tessera should use the VT byte path on Windows (raw stdin via
@@ -98,6 +102,7 @@ impl crate::os_input_output::AsyncSignals for AsyncSignalListener {
 pub(crate) struct BlockingSignalIterator {
     last_size: (u16, u16),
     resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
+    stopped: Arc<AtomicBool>,
 }
 
 mod win_ctrl_handler {
@@ -120,7 +125,10 @@ mod win_ctrl_handler {
 }
 
 impl BlockingSignalIterator {
-    pub fn new(resize_receiver: Option<std::sync::mpsc::Receiver<()>>) -> io::Result<Self> {
+    pub fn new(
+        resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
+        stopped: Arc<AtomicBool>,
+    ) -> io::Result<(Self, impl FnOnce() + Send + 'static)> {
         use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 
         win_ctrl_handler::CTRL_QUIT_RECEIVED.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -131,10 +139,21 @@ impl BlockingSignalIterator {
         }
 
         let size = crossterm::terminal::size().unwrap_or((80, 24));
-        Ok(Self {
-            last_size: size,
-            resize_receiver,
-        })
+        Ok((
+            Self {
+                last_size: size,
+                resize_receiver,
+                stopped,
+            },
+            || {},
+        ))
+    }
+}
+
+impl Drop for BlockingSignalIterator {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+        unsafe { SetConsoleCtrlHandler(Some(win_ctrl_handler::ctrl_handler), 0) };
     }
 }
 
@@ -145,7 +164,7 @@ impl Iterator for BlockingSignalIterator {
         use std::sync::mpsc::RecvTimeoutError;
         use std::time::Duration;
 
-        loop {
+        while !self.stopped.load(Ordering::Acquire) {
             if win_ctrl_handler::CTRL_QUIT_RECEIVED.load(std::sync::atomic::Ordering::SeqCst) {
                 return Some(SignalEvent::Quit);
             }
@@ -176,6 +195,7 @@ impl Iterator for BlockingSignalIterator {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+        None
     }
 }
 
@@ -186,7 +206,7 @@ impl Iterator for BlockingSignalIterator {
 /// for server→client. Both are connected together, so the server can pair them.
 pub(crate) fn connect_ipc(
     path: &Path,
-    give_up_after: Option<std::time::Duration>,
+    wait: ConnectWait,
 ) -> std::io::Result<(
     IpcSenderWithContext<zellij_utils::ipc::ClientToServerMsg>,
     IpcReceiverWithContext<zellij_utils::ipc::ServerToClientMsg>,
@@ -198,7 +218,7 @@ pub(crate) fn connect_ipc(
             // The session belongs to another user, or was started elevated: waiting won't help.
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(e),
             Err(e) => {
-                if let Some(limit) = give_up_after {
+                if let Some(limit) = wait.timeout() {
                     if started.elapsed() >= limit {
                         return Err(e);
                     }

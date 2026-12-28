@@ -49,7 +49,7 @@ pub fn describe_queue(name: &str) -> &'static str {
     match name {
         "screen" => "Screen: layout, input, rendering",
         "screen_bounded" => "Screen, from the pty and plugin threads",
-        "screen_priority" => "Screen, ahead of the rest: mouse, frame acks",
+        "screen_priority" => "Screen, ahead of the rest: mouse, live view replies",
         "pty" => "Pty: opening and closing terminals",
         "plugin" => "Plugins: events and commands",
         "pty_writer" => "Pty writer: input to terminals",
@@ -70,13 +70,10 @@ pub struct ClientRow {
     /// gets its own instance. A watcher has none: it mirrors another
     /// client's screen, DevTools included, so it sees that client marked.
     pub is_you: bool,
-    pub structured_frames: bool,
     pub backlog: Option<u64>,
     pub limit: u64,
     /// `backlog` against `limit`, 0 to 100.
     pub fill_percent: u64,
-    pub last_frame_ack_us: Option<u64>,
-    pub frame_awaiting_ack_us: Option<u64>,
 }
 
 /// In client id order. `own_client` is this plugin instance's client, from
@@ -96,15 +93,12 @@ pub fn client_rows(report: &DiagnosticsReport, own_client: Option<ClientId>) -> 
                     None => kind_name(client.kind),
                 },
                 is_you: own_client == Some(client.client_id),
-                structured_frames: client.structured_frames,
                 backlog,
                 limit: client.output_backlog_limit,
                 fill_percent: match (backlog, client.output_backlog_limit) {
                     (Some(backlog), limit) if limit > 0 => (backlog * 100 / limit).min(100),
                     _ => 0,
                 },
-                last_frame_ack_us: client.last_frame_ack_us,
-                frame_awaiting_ack_us: client.frame_awaiting_ack_us,
             }
         })
         .collect()
@@ -113,7 +107,6 @@ pub fn client_rows(report: &DiagnosticsReport, own_client: Option<ClientId>) -> 
 pub fn kind_name(kind: ClientKind) -> String {
     match kind {
         ClientKind::Terminal => "terminal".to_string(),
-        ClientKind::DesktopWindow => "desktop window".to_string(),
         ClientKind::Watcher => "watcher".to_string(),
         ClientKind::Cli => "cli".to_string(),
         ClientKind::Unknown(n) => format!("kind {n}"),

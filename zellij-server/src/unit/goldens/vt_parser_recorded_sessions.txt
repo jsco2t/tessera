@@ -29,7 +29,7 @@ htop ef59131f64417e3e
 htop_right_scrolling f05f1a492883a8d1
 htop_scrolling 2501e97b151840d7
 indic_thai_scripts 944c24aa77df060e
-layout_for_resurrection.kdl 3dc18990622ce469
+layout_for_resurrection.kdl 791b28210915a73b
 move_cursor_below_scroll_region 555c2adb0d23e7a1
 ncmpcpp-wide-chars 415affa73229c13b
 nested-list-ui-component 35f4ce0f5693a9e6

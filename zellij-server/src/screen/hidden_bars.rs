@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use zellij_utils::attention::sanitize_display_text;
 use zellij_utils::data::{
     bar_role_label, ClickedPaneAction, ContextMenuAction, ContextMenuContext, ContextMenuEntry,
-    ContextMenuKind, HiddenBars, InputMode, PopupCorner,
+    ContextMenuKind, HiddenBars, InputMode, PopupCorner, TAB_BAR,
 };
 use zellij_utils::errors::prelude::*;
 use zellij_utils::input::actions::Action;
@@ -156,16 +156,13 @@ impl Screen {
             pane.invoked_with()
                 .as_ref()
                 .and_then(|run| run.get_run_plugin())
-                .map(|plugin| {
+                .is_some_and(|plugin| {
                     let configuration = plugin.configuration.inner();
+                    let role = configuration.get("role").map_or(TAB_BAR, String::as_str);
                     plugin.location.display() == BARS_PLUGIN_URL
-                        && configuration.get("role").map(String::as_str) == Some("compact-bar")
-                        && configuration
-                            .get("contextual_help")
-                            .and_then(|value| value.parse::<bool>().ok())
-                            == Some(true)
+                        && bar_role_label(role).is_some()
+                        && configuration.get("contextual_help").map(String::as_str) == Some("true")
                 })
-                .unwrap_or(false)
         });
         !contextual_help_enabled && tab.has_hidden_bar() && !tab.mode_is_shown_by_a_visible_bar()
     }

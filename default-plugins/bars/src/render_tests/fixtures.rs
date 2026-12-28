@@ -1,14 +1,6 @@
-use std::str::FromStr;
 use std::sync::OnceLock;
 use zellij_tile::prelude::*;
 use zellij_utils::input::config::Config;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Preset {
-    Default,
-    UnlockFirst,
-    Empty,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
@@ -30,27 +22,11 @@ fn sorted(mut keybinds: KeybindsVec) -> KeybindsVec {
     keybinds
 }
 
-fn preset_keybinds(preset: Preset) -> KeybindsVec {
+fn preset_keybinds() -> KeybindsVec {
     static DEFAULT: OnceLock<KeybindsVec> = OnceLock::new();
-    static UNLOCK_FIRST: OnceLock<KeybindsVec> = OnceLock::new();
-    match preset {
-        Preset::Default => DEFAULT
-            .get_or_init(|| sorted(default_config().keybinds.to_keybinds_vec()))
-            .clone(),
-        Preset::UnlockFirst => UNLOCK_FIRST
-            .get_or_init(|| {
-                let keybinds = Config::from_kdl(
-                    "keybinds preset=\"unlock-first\"",
-                    Some(default_config().clone()),
-                )
-                .unwrap()
-                .keybinds
-                .to_keybinds_vec();
-                sorted(keybinds)
-            })
-            .clone(),
-        Preset::Empty => vec![],
-    }
+    DEFAULT
+        .get_or_init(|| sorted(default_config().keybinds.to_keybinds_vec()))
+        .clone()
 }
 
 const GROUPS: [&str; 15] = [
@@ -197,7 +173,6 @@ pub fn name_theme_colors(snapshot: &str) -> String {
 pub struct Scene {
     pub mode: InputMode,
     pub base_mode: Option<InputMode>,
-    pub preset: Preset,
     pub theme: Theme,
     pub simplified_ui: bool,
     pub session_name: Option<String>,
@@ -217,7 +192,6 @@ impl Default for Scene {
         Scene {
             mode: InputMode::Normal,
             base_mode: Some(InputMode::Normal),
-            preset: Preset::Default,
             theme: Theme::Rgb,
             simplified_ui: false,
             session_name: Some("my-session".to_owned()),
@@ -247,7 +221,7 @@ impl Scene {
         ModeInfo {
             mode: self.mode,
             base_mode: self.base_mode,
-            keybinds: preset_keybinds(self.preset),
+            keybinds: preset_keybinds(),
             style: self.style(),
             capabilities: PluginCapabilities {
                 arrow_fonts: self.simplified_ui,
@@ -395,10 +369,6 @@ pub fn busy_active_tab_states() -> Vec<Vec<TabInfo>> {
             t
         },
     ]
-}
-
-pub fn key(text: &str) -> KeyWithModifier {
-    KeyWithModifier::from_str(text).unwrap()
 }
 
 pub const ALL_MODES: [InputMode; 15] = [

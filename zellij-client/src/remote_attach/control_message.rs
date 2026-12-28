@@ -2,15 +2,9 @@
 //! Presentation-only replies are decoded opaquely and ignored by terminal clients.
 
 use serde::{Deserialize, Serialize};
-use zellij_utils::{
-    data::{HostTerminalThemeMode, KeyWithModifier},
-    input::mouse::MouseEvent,
-    ipc::ExitReason,
-    pane_size::Size,
-};
+use zellij_utils::{ipc::ExitReason, pane_size::Size};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-
 pub struct ClientToServerControlMessage {
     pub web_client_id: String,
     pub payload: ClientToServerControlPayload,
@@ -20,43 +14,11 @@ pub struct ClientToServerControlMessage {
 #[serde(tag = "type")]
 pub enum ClientToServerControlPayload {
     TerminalResize(Size),
-    TerminalMetrics(TerminalMetricsPayload),
     NestedSessionFrameFromHost {
         payload_bytes: Vec<u8>,
     },
-    RenderFrameAck {
-        seq: u64,
-    },
-    ForwardedReplyFromHost {
-        token: u32,
-        reply_bytes: Vec<u8>,
-    },
-    Key {
-        key: KeyWithModifier,
-        raw_bytes: Vec<u8>,
-        is_kitty_keyboard_protocol: bool,
-    },
-    Mouse {
-        event: MouseEvent,
-    },
-    Paste {
-        chars: String,
-    },
-    Text {
-        chars: String,
-    },
-    Detach,
-    Quit,
     #[serde(other)]
     Unknown,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct TerminalMetricsPayload {
-    pub cell_pixel_width: usize,
-    pub cell_pixel_height: usize,
-    pub text_area_pixel_width: usize,
-    pub text_area_pixel_height: usize,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -78,9 +40,6 @@ pub enum ServerToClientControlMessage {
     },
     MobileState {
         payload: serde_json::Value,
-    },
-    HostTerminalThemeChanged {
-        mode: HostTerminalThemeMode,
     },
     ForwardQueryToHost {
         token: u32,
@@ -113,6 +72,17 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obsolete_desktop_control_payloads_are_unknown() {
+        for wire in [
+            r#"{"type":"TerminalMetrics","cell_pixel_width":8,"cell_pixel_height":16,"text_area_pixel_width":640,"text_area_pixel_height":384}"#,
+            r#"{"type":"Quit"}"#,
+        ] {
+            let decoded: ClientToServerControlPayload = serde_json::from_str(wire).unwrap();
+            assert_eq!(decoded, ClientToServerControlPayload::Unknown, "{wire}");
+        }
+    }
 
     #[test]
     fn current_external_exit_reasons_keep_their_wire_meaning() {

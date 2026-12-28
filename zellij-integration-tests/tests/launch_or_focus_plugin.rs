@@ -1,9 +1,11 @@
 #![cfg(unix)]
 
 use zellij_integration_tests::{
-    claim_first_terminal_and_wait_for_prompt, keys, start_zellij, GridSnapshot, TestRunner,
-    TestSession, TERMINAL_SIZE,
+    claim_first_terminal_and_wait_for_prompt, keys, start_zellij, wait_for, GridSnapshot,
+    TestRunner, TestSession, TERMINAL_SIZE,
 };
+
+use zellij_utils::{data::ListPanesResponse, input::actions::Action};
 
 fn session_manager_pane_count(grid_snapshot: &GridSnapshot) -> usize {
     grid_snapshot
@@ -16,8 +18,7 @@ fn session_manager_pane_count(grid_snapshot: &GridSnapshot) -> usize {
 }
 
 fn focus_the_about_plugin(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('a'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'A']);
     zellij.wait_until("about plugin shown", |grid_snapshot| {
         grid_snapshot.contains("About Tessera")
     });
@@ -34,43 +35,41 @@ fn press_launch_or_focus_three_times(zellij: &TestSession, launch_keys: &[&[u8]]
     }
 }
 
-fn wait_for_every_earlier_key(zellij: &TestSession) -> GridSnapshot {
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('l'));
+fn assert_session_manager_count(zellij: &TestSession, expected_count: usize) {
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'O']);
     zellij.wait_until(
-        "layout manager opened after every earlier key",
+        "layout manager opened after the launch keys",
         |grid_snapshot| {
             grid_snapshot.contains("Layout:")
                 && grid_snapshot
                     .lines()
                     .iter()
-                    .any(|line| line.contains("default") && line.contains("Built-in"))
+                    .any(|line| line.contains("tab-bar") && line.contains("Built-in"))
         },
     );
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('x'));
-    zellij.wait_until("layout manager closed", |grid_snapshot| {
-        !grid_snapshot.contains("Layout:")
-            && !grid_snapshot.contains("zellij:layout-manager")
-            && grid_snapshot.status_bar_appears()
-    })
-}
-
-fn session_managers_once_all_launches_are_handled(zellij: &TestSession) -> GridSnapshot {
-    wait_for_every_earlier_key(zellij);
-    zellij.send_stdin(&keys::alt(']'));
-    zellij.send_stdin(&keys::alt(']'));
-    wait_for_every_earlier_key(zellij)
-}
-
-fn assert_one_session_manager(zellij: &TestSession) {
-    let grid_snapshot = session_managers_once_all_launches_are_handled(zellij);
-    assert_eq!(
-        session_manager_pane_count(&grid_snapshot),
-        1,
-        "\n{}",
-        grid_snapshot.text
-    );
+    let mut response = String::new();
+    wait_for("the server returns its pane inventory", || {
+        response = zellij.query_cli(Action::ListPanes {
+            show_tab: false,
+            show_command: false,
+            show_state: false,
+            show_geometry: false,
+            show_all: true,
+            output_json: true,
+        });
+        !response.is_empty()
+    });
+    let panes: ListPanesResponse = serde_json::from_str(&response).unwrap();
+    let actual_count = panes
+        .iter()
+        .filter(|pane| {
+            matches!(
+                pane.pane_info.plugin_url.as_deref(),
+                Some("session-manager" | "zellij:session-manager")
+            )
+        })
+        .count();
+    assert_eq!(actual_count, expected_count, "{response}");
 }
 
 fn start_with_session_manager_binding(launch_action: &str, binding_settings: &str) -> TestSession {
@@ -88,7 +87,10 @@ keybinds {{
 "#,
         launch_action, binding_settings
     );
-    let zellij = TestRunner::new(TERMINAL_SIZE).with_config(&config).start();
+    let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
+        .with_config(&config)
+        .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     zellij
 }
@@ -99,9 +101,9 @@ fn launch_or_focus_plugin_with_the_default_alias_binding_reuses_the_running_inst
     claim_first_terminal_and_wait_for_prompt(&zellij);
     focus_the_about_plugin(&zellij);
 
-    press_launch_or_focus_three_times(&zellij, &[&keys::ctrl('o'), &keys::key('w')]);
+    press_launch_or_focus_three_times(&zellij, &[&[keys::TMUX_PREFIX], b"o"]);
 
-    assert_one_session_manager(&zellij);
+    assert_session_manager_count(&zellij, 1);
     zellij.quit();
 }
 
@@ -115,7 +117,7 @@ fn launch_or_focus_plugin_with_an_alias_and_a_plugin_setting_reuses_the_running_
 
     press_launch_or_focus_three_times(&zellij, &[&keys::ctrl('y')]);
 
-    assert_one_session_manager(&zellij);
+    assert_session_manager_count(&zellij, 1);
     zellij.quit();
 }
 
@@ -129,13 +131,14 @@ fn launch_or_focus_plugin_with_an_alias_and_move_to_focused_pane_reuses_the_runn
 
     press_launch_or_focus_three_times(&zellij, &[&keys::ctrl('y')]);
 
-    assert_one_session_manager(&zellij);
+    assert_session_manager_count(&zellij, 1);
     zellij.quit();
 }
 
 #[test]
 fn launch_or_focus_plugin_with_a_zellij_url_reuses_the_running_instance() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(
             r#"
 keybinds {
@@ -156,7 +159,7 @@ keybinds {
 
     press_launch_or_focus_three_times(&zellij, &[&keys::ctrl('y')]);
 
-    assert_one_session_manager(&zellij);
+    assert_session_manager_count(&zellij, 1);
     zellij.quit();
 }
 
@@ -167,12 +170,6 @@ fn launch_plugin_opens_a_new_session_manager_every_time() {
 
     press_launch_or_focus_three_times(&zellij, &[&keys::ctrl('y')]);
 
-    let grid_snapshot = session_managers_once_all_launches_are_handled(&zellij);
-    assert_eq!(
-        session_manager_pane_count(&grid_snapshot),
-        3,
-        "\n{}",
-        grid_snapshot.text
-    );
+    assert_session_manager_count(&zellij, 3);
     zellij.quit();
 }

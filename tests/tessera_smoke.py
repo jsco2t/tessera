@@ -80,6 +80,24 @@ def wait_for(description, check, timeout=20):
     raise AssertionError("Timed out waiting for " + description)
 
 
+def check_terminal_only_launch(binary, env, cwd):
+    env = {**env, "DISPLAY": ":54321"}
+    env.pop("SSH_CONNECTION", None)
+    result = subprocess.run(
+        [str(binary)], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=10, start_new_session=True,
+    )
+    assert result.returncode != 0 and "requires a terminal" in result.stderr, result
+    assert not any(path.is_socket() for path in Path(env["XDG_RUNTIME_DIR"]).rglob("*"))
+    for args in [("terminal", "--help"), ("action", "toggle-tray-icon", "--help"),
+                 ("setup", "--install-desktop-entry")]:
+        result = subprocess.run(
+            [str(binary), *args], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=10, start_new_session=True,
+        )
+        assert result.returncode == 2, result
+
+
 def main():
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/tessera").resolve()
     assert binary.name == "tessera", binary
@@ -93,18 +111,22 @@ def main():
             path.mkdir(parents=True, exist_ok=True)
             path.chmod(0o700)
             env[name] = str(path)
-        env.update(TERM="xterm-256color", SHELL="/bin/sh", ZELLIJ_DESKTOP_INTEGRATION="off")
+        check_terminal_only_launch(binary, env, root)
+        env.update(TERM="xterm-256color", SHELL="/bin/sh")
         # Representative existing config: old namespace and legacy native URL/alias.
         old_config = root / "home/.config/zellij"
         old_config.mkdir()
         (old_config / "config.kdl").write_text('''show_startup_tips false
 show_release_notes false
+show_setup_screen false
 default_shell "/bin/sh"
 session_serialization true
 serialization_interval 1
+terminal { font_size "unused"; }
+attention { tray_icon true; }
 keybinds {
     normal {
-        bind "Ctrl d" { Detach; }
+        bind "Ctrl d" { ToggleTrayIcon; Detach; }
     }
 }
 plugins {
@@ -127,9 +149,6 @@ plugins {
     }
 }
 ''')
-        state = root / "data/tessera"
-        state.mkdir(parents=True)
-        (state / "desktop_integration.json").write_text(json.dumps({"flags": ["SetupNeverShow"]}))
         session = "tessera-smoke"
         clients = []
 
@@ -167,17 +186,30 @@ plugins {
             wait_for("shell session identity", lambda: identity_file.exists() and identity_file.read_text())
             identity = identity_file.read_text()
             assert len(identity) == 12, identity
-            assert (root / "runtime/tessera/contract_version_1" / identity).exists()
+            assert (root / "runtime/tessera/contract_version_2" / identity).exists()
             created = action("new-pane", "--direction", "right", "--name", "Rebrand smoke pane").stdout.strip()
             assert "terminal_" in created, created
             wait_for("new pane", lambda: len(panes() or []) > len(before))
-            os.write(clients[0].master, b"\x04")
+            config_path = new_config / "config.kdl"
+            config_path.write_text(config_path.read_text().replace(
+                'bind "Ctrl d" { ToggleTrayIcon; Detach; }',
+                'bind "Ctrl e" { OpenSessionInTerminal; Detach; }',
+            ))
+
+            def try_reloaded_detach():
+                if clients[0].process.poll() is not None:
+                    return True
+                os.write(clients[0].master, b"\x05")
+                return False
+
+            wait_for("the surviving terminal binding after config reload", try_reloaded_detach)
             assert clients[0].process.wait(timeout=10) == 0
             assert session in cli("list-sessions", "--short", "--no-formatting").stdout
             clients.append(TerminalClient([str(binary), "attach", session], env, root))
             wait_for("reattached workspace", lambda: b"Rebrand smoke pane" in clients[-1].output)
             same_identity = root / "session-id-after"
-            action("write-chars", 'printf "%s" "$ZELLIJ_SESSION_ID" > ' + shlex.quote(str(same_identity)) + "\n")
+            action("write-chars", '\x15printf "%s" "$ZELLIJ_SESSION_ID" > '
+                   + shlex.quote(str(same_identity)) + "\n")
             wait_for("reattached shell identity", lambda: same_identity.exists() and same_identity.read_text())
             assert same_identity.read_text() == identity
             assert any(b"Tessera" in c.output for c in clients), "Tessera brand was not rendered"

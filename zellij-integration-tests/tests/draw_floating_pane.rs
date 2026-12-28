@@ -26,6 +26,7 @@ fn sgr_release(column: usize, line: usize, button: u8) -> Vec<u8> {
 
 fn start_with_config(extra_config: &str) -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(&format!("{}\n{}", BASE_CONFIG, extra_config))
         .start()
 }
@@ -35,20 +36,17 @@ fn claim_framed_terminal(zellij: &TestSession, marker: &'static str) -> FakePtyH
     terminal.output(PROMPT);
     terminal.output(marker.as_bytes());
     zellij.wait_until("framed terminal rendered", move |grid_snapshot| {
-        grid_snapshot.tab_bar_appears()
-            && grid_snapshot.status_bar_appears()
-            && grid_snapshot.contains(marker)
+        grid_snapshot.tab_bar_appears() && grid_snapshot.contains(marker)
     });
     terminal
 }
 
 fn open_floating_terminal(zellij: &TestSession, marker: &'static str) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(marker.as_bytes());
     zellij.wait_until("floating terminal rendered", move |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot.contains(marker)
             && grid_snapshot.contains("PIN [")
     });

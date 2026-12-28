@@ -34,7 +34,7 @@ pub static ZELLIJ_DEFAULT_THEMES: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets
 pub const DEFAULT_THEME_NAME: &str = "default";
 pub const DEFAULT_LIGHT_THEME_NAME: &str = "default-light";
 
-pub const CLIENT_SERVER_CONTRACT_VERSION: usize = 1;
+pub const CLIENT_SERVER_CONTRACT_VERSION: usize = 2;
 
 // The session-info cache is keyed by session id (a short random id for new sessions,
 // or the session name for sessions from before ids), NOT the user-visible
@@ -239,44 +239,13 @@ pub fn ipc_bind_reply(
         .create_sync()
 }
 
-// Kept short: macOS limits socket paths to 104 bytes, and the temp dir already uses about half.
-pub const APP_DIR_NAME: &str = ".desk";
-pub const APP_CONTROL_SOCKET_NAME: &str = "control";
-pub const APP_ATTENTION_SOCKET_NAME: &str = "attention";
-pub const APP_LOCK_FILE_NAME: &str = "lock";
-pub const APP_PANEL_SESSION: &str = ".zj-panel";
-pub const APP_QUIT_REQUEST: &str = ".tessera-app-quit";
-
-pub fn is_app_socket_name(name: &str) -> bool {
+/// Dot-prefixed names are reserved for internal socket and cache files.
+pub fn is_internal_session_name(name: &str) -> bool {
     name.starts_with('.')
 }
 
-pub fn app_dir_in(sock_dir: &std::path::Path) -> PathBuf {
-    sock_dir.join(APP_DIR_NAME)
-}
-
-pub fn app_dir() -> PathBuf {
-    app_dir_in(&ZELLIJ_SOCK_DIR)
-}
-
-pub fn app_control_socket() -> PathBuf {
-    app_dir().join(APP_CONTROL_SOCKET_NAME)
-}
-
-pub fn app_attention_socket() -> PathBuf {
-    app_dir().join(APP_ATTENTION_SOCKET_NAME)
-}
-
-pub fn app_lock_file() -> PathBuf {
-    app_dir().join(APP_LOCK_FILE_NAME)
-}
-
 pub fn session_socket_path_in(sock_dir: &std::path::Path, session_name: &str) -> PathBuf {
-    if session_name == APP_PANEL_SESSION {
-        app_dir_in(sock_dir).join(session_name)
-    } else {
-        sock_dir.join(session_name)
-    }
+    sock_dir.join(session_name)
 }
 
 pub fn session_socket_path(session_name: &str) -> PathBuf {
@@ -285,7 +254,7 @@ pub fn session_socket_path(session_name: &str) -> PathBuf {
 }
 
 pub fn new_session_socket_path_in(sock_dir: &std::path::Path, session_name: &str) -> PathBuf {
-    if is_app_socket_name(session_name) {
+    if is_internal_session_name(session_name) {
         session_socket_path_in(sock_dir, session_name)
     } else {
         sock_dir.join(crate::sessions::register_session(session_name))
@@ -412,84 +381,6 @@ mod not_unix {
             ipc_dir.push(CLIENT_SERVER_CONTRACT_DIR.clone());
             ipc_dir
         };
-    }
-}
-
-#[cfg(test)]
-mod app_dir_tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn every_desktop_app_socket_fits_the_macos_limit_with_room_to_spare() {
-        const MACOS_SOCKET_PATH_LIMIT: usize = 104;
-        // Leaves room for a longer uid and contract version than we have today.
-        let sock_dir = Path::new(
-            "/var/folders/g_/w_mkp3kj0jnbzm398bln58rm0000gn/T/zellij-50100/contract_version_100",
-        );
-        let app = app_dir_in(sock_dir);
-        for path in [
-            session_socket_path_in(sock_dir, APP_PANEL_SESSION),
-            app.join(APP_CONTROL_SOCKET_NAME),
-            app.join(APP_ATTENTION_SOCKET_NAME),
-            app.join("windows").join("99999"),
-        ] {
-            let length = path.as_os_str().len();
-            assert!(
-                length < MACOS_SOCKET_PATH_LIMIT,
-                "{:?} is {} bytes",
-                path,
-                length
-            );
-        }
-    }
-
-    #[test]
-    fn the_desktop_app_files_and_its_panel_session_live_in_their_own_folder() {
-        let sock_dir = Path::new("/run/tessera/contract_version_1");
-        let app = sock_dir.join(APP_DIR_NAME);
-        assert_eq!(app_dir_in(sock_dir), app);
-        assert_eq!(
-            session_socket_path_in(sock_dir, APP_PANEL_SESSION),
-            app.join(APP_PANEL_SESSION)
-        );
-        assert_eq!(
-            session_socket_path_in(sock_dir, "api"),
-            sock_dir.join("api")
-        );
-        for name in [
-            APP_CONTROL_SOCKET_NAME,
-            APP_ATTENTION_SOCKET_NAME,
-            APP_LOCK_FILE_NAME,
-        ] {
-            assert!(!name.contains('/'));
-        }
-    }
-
-    #[test]
-    fn a_session_listing_that_keeps_only_sockets_never_sees_the_app_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        prepare_private_dir(&app_dir_in(dir.path())).unwrap();
-        let listed: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .file_type()
-                    .map(|t| is_ipc_socket(&t))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert!(listed.is_empty());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(app_dir_in(dir.path()))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o700);
-        }
     }
 }
 

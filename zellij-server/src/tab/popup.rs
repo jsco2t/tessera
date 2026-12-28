@@ -1006,19 +1006,6 @@ impl Tab {
                 stack.iter_mut().filter(|popup| !popup.held_back).collect();
             drawing_order.sort_by_key(|popup| popup.takes_focus());
             for (layer, popup) in drawing_order.into_iter().enumerate() {
-                output.add_pane_rect(
-                    *client_id,
-                    super::pane_rect_for_pane(
-                        (popup.pane).as_ref(),
-                        false,
-                        popup.takes_focus(),
-                        zellij_utils::structured_render::PANE_POPUP,
-                    ),
-                    crate::output::PaneScroll::of(
-                        popup.pane.pid(),
-                        popup.pane.viewport_scroll_state(),
-                    ),
-                );
                 if force {
                     popup.pane.set_should_render(true);
                     popup.pane.render_full_viewport();
@@ -1104,7 +1091,7 @@ mod tests {
                 popup_in(PopupCorner::BottomRight, 4),
                 popup_in(PopupCorner::BottomLeft, 4),
             ],
-            viewport_between_bars(),
+            inset_viewport(),
         );
         let positions: Vec<(usize, usize)> = geoms.iter().map(|g| (g.x, g.y)).collect();
         assert_eq!(positions, vec![(60, 1), (0, 1), (60, 15), (0, 15)]);
@@ -1118,7 +1105,7 @@ mod tests {
                 popup_in(PopupCorner::TopRight, 3),
                 popup_in(PopupCorner::TopRight, 5),
             ],
-            viewport_between_bars(),
+            inset_viewport(),
         );
         let lines: Vec<usize> = geoms.iter().map(|g| g.y).collect();
         assert_eq!(lines, vec![9, 6, 1]);
@@ -1131,7 +1118,7 @@ mod tests {
                 popup_in(PopupCorner::BottomLeft, 4),
                 popup_in(PopupCorner::BottomLeft, 3),
             ],
-            viewport_between_bars(),
+            inset_viewport(),
         );
         let lines: Vec<usize> = geoms.iter().map(|g| g.y).collect();
         assert_eq!(lines, vec![12, 16]);
@@ -1159,7 +1146,7 @@ mod tests {
         }
     }
 
-    fn viewport_between_bars() -> Viewport {
+    fn inset_viewport() -> Viewport {
         Viewport {
             x: 0,
             y: 1,
@@ -1169,21 +1156,21 @@ mod tests {
     }
 
     #[test]
-    fn popup_opened_from_the_top_bar_appears_below_it() {
-        let geom = place_popup(Position::new(0, 10), 20, 8, viewport_between_bars());
+    fn popup_anchored_above_the_viewport_starts_at_its_top_edge() {
+        let geom = place_popup(Position::new(0, 10), 20, 8, inset_viewport());
         assert_eq!((geom.x, geom.y), (10, 1));
     }
 
     #[test]
-    fn popup_opened_from_the_bottom_bar_appears_above_it() {
-        let geom = place_popup(Position::new(19, 10), 20, 8, viewport_between_bars());
+    fn popup_anchored_below_the_viewport_ends_at_its_bottom_edge() {
+        let geom = place_popup(Position::new(19, 10), 20, 8, inset_viewport());
         assert_eq!((geom.x, geom.y), (10, 11));
         assert_eq!(geom.y + geom.rows.as_usize(), 19);
     }
 
     #[test]
-    fn popup_taller_than_the_space_between_bars_is_shrunk_to_it() {
-        let geom = place_popup(Position::new(5, 10), 20, 30, viewport_between_bars());
+    fn popup_taller_than_the_viewport_is_shrunk_to_fit() {
+        let geom = place_popup(Position::new(5, 10), 20, 30, inset_viewport());
         assert_eq!((geom.y, geom.rows.as_usize()), (1, 18));
     }
 

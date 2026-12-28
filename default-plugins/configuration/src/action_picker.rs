@@ -372,7 +372,7 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
         "Show all bars if any are hidden, otherwise hide the named bars (all if none are named)",
         &[ArgSpec {
             name: "",
-            label: "Bars (eg. tab-bar status-bar)",
+            label: "Bars (eg. sidebar tab-bar)",
             kind: ArgKind::Text,
             place: ArgPlace::Rest,
             required: false,
@@ -383,7 +383,7 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
         "Hide the named bars (all if none are named)",
         &[ArgSpec {
             name: "",
-            label: "Bars (eg. tab-bar status-bar)",
+            label: "Bars (eg. sidebar tab-bar)",
             kind: ArgKind::Text,
             place: ArgPlace::Rest,
             required: false,
@@ -428,14 +428,6 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
     plain(
         "GoToNextAttention",
         "Jump to the next pane that needs attention in any session",
-    ),
-    plain(
-        "ToggleTrayIcon",
-        "Show or hide the desktop app's tray icon until it restarts",
-    ),
-    plain(
-        "OpenSessionInTerminal",
-        "Open this session in a desktop window (it opens on the computer running Tessera)",
     ),
     plain("MarkPaneSeen", "Clear past events of the focused pane"),
     plain(
@@ -545,11 +537,6 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
     menu_only(
         "ToggleStackListOrientationByPaneId",
         "Show the clicked stack's titles in a row or in a column (stack titles only)",
-        &[],
-    ),
-    menu_only(
-        "PasteFromClipboardByPaneId",
-        "Paste the clipboard into the clicked pane (desktop app only)",
         &[],
     ),
     menu_only(

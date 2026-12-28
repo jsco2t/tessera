@@ -302,7 +302,7 @@ fn describe(action: &Action) -> (String, Category) {
             plugin: Some(plugin),
             name: Some(name),
             ..
-        } if matches!(plugin.as_str(), "compact-bar" | "zellij:bars")
+        } if matches!(plugin.as_str(), "sidebar" | "tab-bar" | "zellij:bars")
             && matches!(
                 name.as_str(),
                 "contextual_help_toggle"
@@ -595,10 +595,10 @@ mod tests {
 
     #[test]
     fn unknown_actions_and_empty_sequences_remain_visible() {
-        let entries = discover(&[(key('a'), vec![Action::ToggleTrayIcon]), (key('b'), vec![])]);
+        let entries = discover(&[(key('a'), vec![Action::SaveSession]), (key('b'), vec![])]);
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|e| !e.label.is_empty()));
-        assert!(entries.iter().any(|e| e.label == "ToggleTrayIcon"));
+        assert!(entries.iter().any(|e| e.label == "SaveSession"));
     }
     #[test]
     fn a_return_after_an_explicit_mode_transition_is_not_hidden() {
@@ -617,7 +617,7 @@ mod tests {
     }
     #[test]
     fn complex_labels_are_bounded_without_changing_actions() {
-        let actions = vec![Action::ToggleTrayIcon; 1000];
+        let actions = vec![Action::ToggleSessionCard; 1000];
         let entries = discover(&[(key('a'), actions)]);
         assert_eq!(entries[0].actions.len(), 1000);
         assert!(entries[0].label.chars().count() <= MAX_LABEL_CHARS);

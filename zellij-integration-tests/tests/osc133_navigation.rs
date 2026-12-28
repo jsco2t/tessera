@@ -34,19 +34,20 @@ const LAST_COMMAND_OUTPUT: &str = "hello world\nsecond line";
 const ALT_WHEEL_UP: u8 = 72;
 const ALT_WHEEL_DOWN: u8 = 73;
 
-const SCROLL_MODE_HINT: &str = "PgDn|PgUp";
+const SCROLL_MODE_HINT: &str = " SCROLL ";
 
 fn start_with_config(config: &str) -> TestSession {
-    TestRunner::new(TERMINAL_SIZE).with_config(config).start()
+    TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
+        .with_config(config)
+        .start()
 }
 
 fn claim_terminal_with(zellij: &TestSession, pane_output: &[u8], last_line: &str) -> FakePtyHandle {
     let terminal = zellij.expect_pty_spawn();
     terminal.output(pane_output);
     zellij.wait_until("marked pane output rendered", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears()
-            && grid_snapshot.status_bar_appears()
-            && grid_snapshot.contains(last_line)
+        grid_snapshot.tab_bar_appears() && grid_snapshot.contains(last_line)
     });
     terminal
 }
@@ -71,7 +72,7 @@ fn top_content_line(grid_snapshot: &GridSnapshot) -> String {
 }
 
 fn enter_scroll_mode(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'[']);
     zellij.wait_until("scroll mode active", |grid_snapshot| {
         grid_snapshot.contains(SCROLL_MODE_HINT)
     });
@@ -97,8 +98,8 @@ fn occurrences_of(haystack: &[u8], needle: &[u8]) -> usize {
 
 #[test]
 fn bracket_keys_jump_between_prompts_in_scroll_mode() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE).start();
-    claim_terminal_with(&zellij, &marked_commands(12), "out11");
+    let mut zellij = TestRunner::new(TERMINAL_SIZE).with_top_bar().start();
+    claim_terminal_with(&zellij, &marked_commands(16), "out15");
     enter_scroll_mode(&zellij);
 
     let before_jump = top_content_line(&zellij.snapshot());

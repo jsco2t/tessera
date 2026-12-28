@@ -4,7 +4,6 @@ pub mod client_server_contract;
 pub mod components;
 pub mod consts;
 pub mod data;
-pub mod desktop_integration;
 pub mod diagnostics;
 pub mod distribution;
 pub mod envs;
@@ -30,7 +29,6 @@ pub mod setup;
 pub mod shared;
 pub mod structured_render;
 
-pub mod app_control;
 pub mod channels; // Requires tokio
 pub mod common_path;
 pub mod downloader; // Requires tokio
@@ -55,3 +53,5 @@ pub use ::prost;
 
 // Vendored libraries
 pub mod vendored;
+
+pub mod worktrees;

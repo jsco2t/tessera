@@ -10,12 +10,8 @@ fn section_for(path: &[String]) -> Option<SettingSection> {
     match path.as_slice() {
         [] => Some(SettingSection::TopLevel),
         ["ui", "pane_frames"] => Some(SettingSection::PaneFrames),
-        ["terminal"] => Some(SettingSection::Terminal),
-        ["terminal", "theme"] => Some(SettingSection::TerminalTheme),
         ["attention"] => Some(SettingSection::Attention),
-        ["attention", "desktop_notifications"] => Some(SettingSection::AttentionPopups),
-        ["attention", "tray_badge"] => Some(SettingSection::AttentionBadge),
-        ["attention", "tray_badge_colors"] => Some(SettingSection::AttentionBadgeColors),
+        ["attention", "badge_colors"] => Some(SettingSection::AttentionBadgeColors),
         _ => None,
     }
 }
@@ -373,8 +369,6 @@ mod tests {
         let tabs = setting_help(SettingKey::AttentionTabMarkers).unwrap();
         assert!(tabs.contains("tab bar"), "{}", tabs);
         assert!(!tabs.contains("frame title"), "{}", tabs);
-        let font_size = setting_help(SettingKey::TerminalFontSize).unwrap();
-        assert!(font_size.contains("points"), "{}", font_size);
     }
 
     #[test]
@@ -401,10 +395,12 @@ mod tests {
 
     #[test]
     fn options_without_a_comment_get_the_comment_of_their_block() {
-        let parsed = parse_help("// About the terminal\nterminal {\n    font \"monospace\"\n}\n");
+        let parsed = parse_help("// About attention\nattention {\n    enabled true\n}\n");
         assert_eq!(
-            parsed.get(&SettingKey::TerminalFont).map(|s| s.as_str()),
-            Some("About the terminal")
+            parsed
+                .get(&SettingKey::AttentionEnabled)
+                .map(|s| s.as_str()),
+            Some("About attention")
         );
     }
 

@@ -89,21 +89,7 @@ pub fn push_session_attention(
     attention: Option<SessionAttention>,
     wait_for_reply: bool,
 ) -> Result<(), String> {
-    push_session_attention_to(
-        &crate::consts::session_socket_path(target_session),
-        own_session,
-        attention,
-        wait_for_reply,
-    )
-}
-
-pub fn push_session_attention_to(
-    socket_path: &Path,
-    own_session: &str,
-    attention: Option<SessionAttention>,
-    wait_for_reply: bool,
-) -> Result<(), String> {
-    let mut link = SessionLink::open_path(socket_path)?;
+    let mut link = SessionLink::open(target_session)?;
     link.send(ClientToServerMsg::PeerAttentionChanged {
         session_name: own_session.to_owned(),
         attention,

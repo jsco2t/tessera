@@ -7,13 +7,6 @@ use zellij_integration_tests::{
 
 const ARROW_DOWN: &[u8] = b"\x1b[B";
 
-fn last_line_contains(grid_snapshot: &GridSnapshot, needle: &str) -> bool {
-    grid_snapshot
-        .lines()
-        .last()
-        .is_some_and(|last_line| last_line.contains(needle))
-}
-
 fn modal_visible(grid_snapshot: &GridSnapshot) -> bool {
     grid_snapshot.contains("Nested Tessera session detected")
 }
@@ -144,7 +137,7 @@ fn selecting_descend_enters_passthrough() {
         });
 
     nested.guest.wait_for_app_load();
-    nested.host.send_stdin(&keys::alt('n'));
+    nested.host.send_stdin(b"\x00\x1bn");
     let guest_new_pane = nested.guest.expect_pty_spawn();
     guest_new_pane.output(PROMPT);
     nested.guest.wait_until(
@@ -172,7 +165,7 @@ fn digit_one_zooms_and_enters_passthrough() {
         });
 
     nested.guest.wait_for_app_load();
-    nested.host.send_stdin(&keys::alt('n'));
+    nested.host.send_stdin(b"\x00\x1bn");
     let guest_new_pane = nested.guest.expect_pty_spawn();
     guest_new_pane.output(PROMPT);
     nested.guest.wait_until(
@@ -201,19 +194,19 @@ fn focus_guest_session_redescends_after_ascending() {
     nested.guest.wait_for_app_load();
 
     let ascended = nested.mark_host_to_guest();
-    nested.host.send_stdin(&keys::ctrl('o'));
+    nested.host.send_stdin(&[keys::TMUX_PREFIX]);
     nested.guest.wait_until(
-        "guest entered session mode before the ascend key",
-        |guest_grid| last_line_contains(guest_grid, "SESSION"),
+        "guest entered TMUX mode before the ascend key",
+        |guest_grid| guest_grid.row_of_line(" TMUX ") == Some(0),
     );
-    nested.host.send_stdin(b"]");
+    nested.host.send_stdin(b"\x1b[93;3u");
     nested.wait_for_host_to_ascend_from_guest_after(ascended);
 
     let redescended = nested.mark_host_to_guest();
     nested.host.send_stdin(&keys::ctrl('y'));
     nested.wait_for_host_to_descend_into_guest_after(redescended);
 
-    nested.host.send_stdin(&keys::alt('n'));
+    nested.host.send_stdin(b"\x00\x1bn");
     let guest_new_pane = nested.guest.expect_pty_spawn();
     guest_new_pane.output(PROMPT);
     nested.guest.wait_until(

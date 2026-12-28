@@ -476,8 +476,6 @@ pub enum ClientKind {
     /// A terminal running `tessera attach`.
     #[default]
     Terminal,
-    /// The `tessera terminal` desktop window.
-    DesktopWindow,
     /// A read-only watcher.
     Watcher,
     /// A connection that never attaches, such as `tessera action` or
@@ -495,21 +493,12 @@ pub struct ClientDiagnostics {
     /// Watchers: the attached client whose screen they mirror. A watcher has
     /// no plugin instances of its own; it sees that client's.
     pub watching: Option<ClientId>,
-    /// Renders reach this client as structured frames, each acknowledged,
-    /// rather than as ANSI.
-    pub structured_frames: bool,
     /// Messages waiting to be written to the client. `None` if the server
     /// keeps no buffer for it.
     pub output_backlog: Option<u64>,
     /// The backlog at which the server gives up on the client and
     /// disconnects it.
     pub output_backlog_limit: u64,
-    /// Structured clients: how long the client took to acknowledge its last
-    /// frame, in microseconds.
-    pub last_frame_ack_us: Option<u64>,
-    /// Structured clients: how long the frame in flight has waited for its
-    /// acknowledgement, in microseconds. Renders to the client wait too.
-    pub frame_awaiting_ack_us: Option<u64>,
 }
 
 /// One of the server's message queues, at the moment the report was made.
@@ -856,8 +845,8 @@ mod tests {
             assert_eq!(serde_json::to_value(section).unwrap(), section.name());
         }
         assert_eq!(
-            serde_json::to_value(ClientKind::DesktopWindow).unwrap(),
-            "desktop_window"
+            serde_json::to_value(ClientKind::Watcher).unwrap(),
+            "watcher"
         );
         assert_eq!(
             serde_json::to_value(PluginErrorKind::LoadFailed).unwrap(),

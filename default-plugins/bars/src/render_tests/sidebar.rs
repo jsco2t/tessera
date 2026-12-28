@@ -40,13 +40,13 @@ fn sidebar_inbox_distinguishes_working_panes_from_running_sessions() {
         "alpha", sessions,
     )));
     let expanded = sidebar.text_rows(16, 22);
-    assert!(expanded[3].contains("Inbox:") && expanded[3].contains('›'));
+    assert!(expanded[3].contains("Status:") && expanded[3].contains('›'));
     assert!(expanded[4].contains("1 working"), "{expanded:?}");
     assert!(expanded[5].contains("5 running"), "{expanded:?}");
     assert!(expanded[6].contains("1 need input"));
     for width in [3, 4] {
         let compact = sidebar.text_rows(16, width);
-        assert!(compact[1].starts_with("i:"), "{compact:?}");
+        assert!(compact[1].starts_with("s:"), "{compact:?}");
         assert!(compact[2].starts_with("1w"));
         assert!(compact[3].starts_with("5r"));
     }
@@ -151,7 +151,7 @@ fn sidebar_render_keeps_bracketed_mode_in_compact_width() {
     let mut bar = Bar::new(&[("role", "sidebar")], Scene::default());
     let rows = bar.text_rows(12, 3);
     assert_eq!(rows[0], "[N]");
-    assert_eq!(rows[1], "i: ");
+    assert_eq!(rows[1], "s: ");
 }
 
 #[test]
@@ -234,7 +234,7 @@ fn sidebar_cursor_and_attention_have_distinct_rendered_highlights() {
     let lines = grid.as_character_lines();
     assert_ne!(
         lines[3][1].styles.background, lines[8][1].styles.background,
-        "Inbox cursor must differ from active session"
+        "Status cursor must differ from active session"
     );
     assert_ne!(
         lines[10][5].styles.foreground, lines[8][1].styles.foreground,
@@ -253,12 +253,12 @@ fn sidebar_round2_frame_and_pinned_inbox() {
     let text = sidebar.text_rows(12, 22);
     assert_eq!(text[0], "┌────────────────────┐");
     assert!(text[1].contains("NORMAL") && text[1].contains('‹'));
-    assert!(text[3].contains("Inbox:") && text[3].contains('›'));
+    assert!(text[3].contains("Status:") && text[3].contains('›'));
     assert!(text[4].contains("working") && text[5].contains("running"));
     assert!(text[7].contains("Sessions"));
     sidebar.send(zellij_tile::prelude::Event::Key("End".parse().unwrap()));
     let text = sidebar.text_rows(12, 22);
-    assert!(text[3].contains("Inbox"));
+    assert!(text[3].contains("Status"));
     assert_eq!(sidebar.text_rows(12, 4)[0], "[N]│");
 }
 

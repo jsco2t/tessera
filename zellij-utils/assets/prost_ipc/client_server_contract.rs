@@ -138,7 +138,7 @@ pub struct RgbColor {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Action {
-    #[prost(oneof = "action::ActionType", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 156, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 157, 158, 159, 160, 161, 162, 163, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196")]
+    #[prost(oneof = "action::ActionType", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 156, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 157, 158, 159, 160, 161, 162, 163, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 184, 185, 186, 187, 188, 189, 190, 191, 192, 194, 195, 196")]
     pub action_type: ::core::option::Option<action::ActionType>,
 }
 /// Nested message and enum types in `Action`.
@@ -505,10 +505,6 @@ pub mod action {
         MarkAllSeen(super::MarkAllSeenAction),
         #[prost(message, tag = "181")]
         WriteKeyToPaneId(super::WriteKeyToPaneIdAction),
-        #[prost(message, tag = "182")]
-        ToggleTrayIcon(super::ToggleTrayIconAction),
-        #[prost(message, tag = "183")]
-        OpenSessionInTerminal(super::OpenSessionInTerminalAction),
         #[prost(message, tag = "184")]
         WaitForPaneExit(super::WaitForPaneExitAction),
         #[prost(message, tag = "185")]
@@ -527,8 +523,6 @@ pub mod action {
         ShowBars(super::ShowBarsAction),
         #[prost(message, tag = "192")]
         HideBarByPaneId(super::HideBarByPaneIdAction),
-        #[prost(message, tag = "193")]
-        PasteFromClipboardByPaneId(super::PasteFromClipboardByPaneIdAction),
         #[prost(message, tag = "194")]
         ToggleStackListOrientation(super::ToggleStackListOrientationAction),
         #[prost(message, tag = "195")]
@@ -1514,6 +1508,8 @@ pub struct ConnectToSession {
     pub switch_context: ::core::option::Option<SwitchContext>,
     #[prost(string, optional, tag = "8")]
     pub remote_url: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "9")]
+    pub managed_worktree_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SwitchSessionAction {
@@ -2145,6 +2141,8 @@ pub struct Options {
     pub redact_diagnostics: ::core::option::Option<bool>,
     #[prost(bool, optional, tag = "91")]
     pub window_title_hostname: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "92")]
+    pub reconnect_to_previous_session: ::core::option::Option<bool>,
 }
 /// Pane-targeting action messages
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2384,17 +2382,6 @@ pub struct GoToNextSessionAction {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GoToNextAttentionAction {
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ToggleTrayIconAction {
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct OpenSessionInTerminalAction {
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct PasteFromClipboardByPaneIdAction {
-    #[prost(message, optional, tag = "1")]
-    pub pane_id: ::core::option::Option<PaneId>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ToggleStackListOrientationByPaneIdAction {
@@ -3727,219 +3714,8 @@ impl PreviewAnchor {
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct AppControlRequest {
-    #[prost(oneof = "app_control_request::Request", tags = "1, 2, 3, 4, 5, 6, 7")]
-    pub request: ::core::option::Option<app_control_request::Request>,
-}
-/// Nested message and enum types in `AppControlRequest`.
-pub mod app_control_request {
-    #[derive(Clone, PartialEq, ::prost::Oneof)]
-    pub enum Request {
-        #[prost(message, tag = "1")]
-        OpenWindow(::prost::alloc::boxed::Box<super::AppOpenWindowRequest>),
-        #[prost(message, tag = "2")]
-        ToggleTrayIcon(super::AppToggleTrayIconRequest),
-        #[prost(message, tag = "3")]
-        ShowPopup(super::AppShowPopupRequest),
-        #[prost(message, tag = "4")]
-        TogglePanel(super::AppTogglePanelRequest),
-        #[prost(message, tag = "5")]
-        Ping(super::AppPingRequest),
-        #[prost(message, tag = "6")]
-        Describe(super::AppDescribeRequest),
-        #[prost(message, tag = "7")]
-        QuitApp(super::AppQuitAppRequest),
-    }
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct AppControlReply {
-    #[prost(oneof = "app_control_reply::Reply", tags = "1, 2, 3")]
-    pub reply: ::core::option::Option<app_control_reply::Reply>,
-}
-/// Nested message and enum types in `AppControlReply`.
-pub mod app_control_reply {
-    #[derive(Clone, PartialEq, ::prost::Oneof)]
-    pub enum Reply {
-        #[prost(message, tag = "1")]
-        Done(super::AppDoneReply),
-        #[prost(message, tag = "2")]
-        Refused(super::AppRefusedReply),
-        #[prost(message, tag = "3")]
-        State(super::AppStateReply),
-    }
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct AppOpenWindowRequest {
-    #[prost(string, optional, tag = "1")]
-    pub session: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(bool, tag = "2")]
-    pub create: bool,
-    #[prost(message, optional, tag = "3")]
-    pub pane_id: ::core::option::Option<PaneIdWithPlugin>,
-    #[prost(string, repeated, tag = "4")]
-    pub command: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    #[prost(string, optional, tag = "5")]
-    pub cwd: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(bool, tag = "6")]
-    pub close_on_exit: bool,
-    #[prost(bool, tag = "7")]
-    pub start_suspended: bool,
-    #[prost(bool, tag = "8")]
-    pub force_run_commands: bool,
-    #[prost(enumeration = "AppStartupMode", tag = "9")]
-    pub startup_mode: i32,
-    #[prost(message, optional, tag = "10")]
-    pub layout: ::core::option::Option<LayoutInfo>,
-    #[prost(uint32, optional, tag = "11")]
-    pub rows: ::core::option::Option<u32>,
-    #[prost(uint32, optional, tag = "12")]
-    pub cols: ::core::option::Option<u32>,
-    #[prost(message, optional, tag = "13")]
-    pub options: ::core::option::Option<Options>,
-    #[prost(string, optional, tag = "14")]
-    pub token: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(bool, tag = "15")]
-    pub remember: bool,
-    #[prost(bool, tag = "16")]
-    pub forget: bool,
-    #[prost(string, optional, tag = "17")]
-    pub ca_cert: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(bool, tag = "18")]
-    pub insecure: bool,
-    #[prost(map = "string, string", tag = "19")]
-    pub env: ::std::collections::HashMap<::prost::alloc::string::String, ::prost::alloc::string::String>,
-    #[prost(bool, optional, tag = "20")]
-    pub configured_attach: ::core::option::Option<bool>,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppToggleTrayIconRequest {
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppShowPopupRequest {
-    #[prost(enumeration = "AppPopupView", tag = "1")]
-    pub view: i32,
-}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppTogglePanelRequest {
-    #[prost(enumeration = "AppPopupView", tag = "1")]
-    pub view: i32,
-    #[prost(string, optional, tag = "2")]
-    pub token: ::core::option::Option<::prost::alloc::string::String>,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppPingRequest {
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppDescribeRequest {
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppQuitAppRequest {
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppDoneReply {
-}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppRefusedReply {
-    #[prost(string, tag = "1")]
-    pub reason: ::prost::alloc::string::String,
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct AppStateReply {
-    #[prost(message, repeated, tag = "1")]
-    pub windows: ::prost::alloc::vec::Vec<AppWindowState>,
-    #[prost(message, optional, tag = "2")]
-    pub panel: ::core::option::Option<AppPanelState>,
-    #[prost(string, repeated, tag = "3")]
-    pub live_sessions: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    #[prost(bool, tag = "4")]
-    pub tray_icon: bool,
-    #[prost(string, optional, tag = "5")]
-    pub focused_session: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(string, optional, tag = "6")]
-    pub version: ::core::option::Option<::prost::alloc::string::String>,
-}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppWindowState {
-    #[prost(string, optional, tag = "1")]
-    pub session: ::core::option::Option<::prost::alloc::string::String>,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppPanelState {
-    #[prost(enumeration = "AppPopupView", tag = "1")]
-    pub view: i32,
-    #[prost(bool, tag = "2")]
-    pub shown: bool,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum AppPopupView {
-    Unspecified = 0,
-    Inbox = 1,
-    Sessions = 2,
-    Quit = 3,
-}
-impl AppPopupView {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "APP_POPUP_VIEW_UNSPECIFIED",
-            Self::Inbox => "APP_POPUP_VIEW_INBOX",
-            Self::Sessions => "APP_POPUP_VIEW_SESSIONS",
-            Self::Quit => "APP_POPUP_VIEW_QUIT",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "APP_POPUP_VIEW_UNSPECIFIED" => Some(Self::Unspecified),
-            "APP_POPUP_VIEW_INBOX" => Some(Self::Inbox),
-            "APP_POPUP_VIEW_SESSIONS" => Some(Self::Sessions),
-            "APP_POPUP_VIEW_QUIT" => Some(Self::Quit),
-            _ => None,
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum AppStartupMode {
-    Unspecified = 0,
-    Windowed = 1,
-    Maximized = 2,
-    Fullscreen = 3,
-    Remember = 4,
-}
-impl AppStartupMode {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "APP_STARTUP_MODE_UNSPECIFIED",
-            Self::Windowed => "APP_STARTUP_MODE_WINDOWED",
-            Self::Maximized => "APP_STARTUP_MODE_MAXIMIZED",
-            Self::Fullscreen => "APP_STARTUP_MODE_FULLSCREEN",
-            Self::Remember => "APP_STARTUP_MODE_REMEMBER",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "APP_STARTUP_MODE_UNSPECIFIED" => Some(Self::Unspecified),
-            "APP_STARTUP_MODE_WINDOWED" => Some(Self::Windowed),
-            "APP_STARTUP_MODE_MAXIMIZED" => Some(Self::Maximized),
-            "APP_STARTUP_MODE_FULLSCREEN" => Some(Self::Fullscreen),
-            "APP_STARTUP_MODE_REMEMBER" => Some(Self::Remember),
-            _ => None,
-        }
-    }
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ClientToServerMsg {
-    #[prost(oneof = "client_to_server_msg::Message", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 22, 23, 24, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38")]
+    #[prost(oneof = "client_to_server_msg::Message", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 22, 23, 24, 27, 28, 31, 33, 34, 35, 36, 38")]
     pub message: ::core::option::Option<client_to_server_msg::Message>,
 }
 /// Nested message and enum types in `ClientToServerMsg`.
@@ -3992,14 +3768,8 @@ pub mod client_to_server_msg {
         HostTerminalFocusChanged(super::HostTerminalFocusChangedMsg),
         #[prost(message, tag = "28")]
         KittyZlibSupport(super::KittyZlibSupportMsg),
-        #[prost(message, tag = "29")]
-        StructuredRenderSupport(super::StructuredRenderSupportMsg),
-        #[prost(message, tag = "30")]
-        RenderFrameAck(super::RenderFrameAckMsg),
         #[prost(message, tag = "31")]
         RequestSessionPreview(super::RequestSessionPreviewMsg),
-        #[prost(message, tag = "32")]
-        FontFamilies(super::FontFamiliesMsg),
         #[prost(message, tag = "33")]
         RequestSessionAttention(super::RequestSessionAttentionMsg),
         #[prost(message, tag = "34")]
@@ -4008,8 +3778,6 @@ pub mod client_to_server_msg {
         PaneMirror(super::ClientPaneMirrorMsg),
         #[prost(message, tag = "36")]
         AdoptSessionHistory(super::AdoptSessionHistoryMsg),
-        #[prost(message, tag = "37")]
-        ClipboardPasteSupport(super::ClipboardPasteSupportMsg),
         #[prost(message, tag = "38")]
         SubscribeToEvents(super::SubscribeToEventsMsg),
     }
@@ -4146,8 +3914,6 @@ pub struct NestedSessionFrameFromHostMsg {
 pub struct KittyGraphicsSupportMsg {
     #[prost(bool, tag = "1")]
     pub supported: bool,
-    #[prost(bool, tag = "2")]
-    pub local_media: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct KittyZlibSupportMsg {
@@ -4181,30 +3947,6 @@ pub struct PeerAttentionChangedMsg {
     pub session_name: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "2")]
     pub attention: ::core::option::Option<SessionAttention>,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct StructuredRenderSupportMsg {
-    #[prost(bool, tag = "1")]
-    pub supported: bool,
-    #[prost(bool, tag = "2")]
-    pub row_shifts: bool,
-}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ClipboardPasteSupportMsg {
-    #[prost(bool, tag = "1")]
-    pub supported: bool,
-    #[prost(string, optional, tag = "2")]
-    pub shortcut: ::core::option::Option<::prost::alloc::string::String>,
-}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct FontFamiliesMsg {
-    #[prost(string, repeated, tag = "1")]
-    pub families: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RenderFrameAckMsg {
-    #[prost(uint64, tag = "1")]
-    pub seq: u64,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ClientPaneMirrorMsg {
@@ -4405,7 +4147,7 @@ impl MirrorCloseReason {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ServerToClientMsg {
-    #[prost(oneof = "server_to_client_msg::Message", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 18, 20, 21, 22, 23, 24, 25, 26, 27, 28")]
+    #[prost(oneof = "server_to_client_msg::Message", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 18, 23, 24, 25, 26, 28")]
     pub message: ::core::option::Option<server_to_client_msg::Message>,
 }
 /// Nested message and enum types in `ServerToClientMsg`.
@@ -4444,12 +4186,6 @@ pub mod server_to_client_msg {
         ForwardQueryToHost(super::ForwardQueryToHostMsg),
         #[prost(message, tag = "18")]
         EmitNestedSessionFrame(super::EmitNestedSessionFrameMsg),
-        #[prost(message, tag = "20")]
-        RenderFrame(super::RenderFrameMsg),
-        #[prost(message, tag = "21")]
-        HostThemeMode(super::HostThemeModeMsg),
-        #[prost(message, tag = "22")]
-        TerminalSettings(super::TerminalSettingsMsg),
         #[prost(message, tag = "23")]
         HostProgramStatus(super::HostProgramStatusMsg),
         #[prost(message, tag = "24")]
@@ -4458,8 +4194,6 @@ pub mod server_to_client_msg {
         SessionPreview(super::SessionPreviewMsg),
         #[prost(message, tag = "26")]
         PaneMirror(super::ServerPaneMirrorMsg),
-        #[prost(message, tag = "27")]
-        PasteFromClipboard(super::PasteFromClipboardMsg),
         #[prost(message, tag = "28")]
         SessionEvent(super::SessionEventMsg),
     }
@@ -4495,11 +4229,6 @@ pub struct RenderMsg {
     #[prost(string, tag = "1")]
     pub content: ::prost::alloc::string::String,
 }
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RenderFrameMsg {
-    #[prost(bytes = "vec", tag = "1")]
-    pub frame: ::prost::alloc::vec::Vec<u8>,
-}
 /// Empty message
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct UnblockInputThreadMsg {
@@ -4508,6 +4237,7 @@ pub struct UnblockInputThreadMsg {
 pub struct ExitMsg {
     #[prost(enumeration = "ExitReason", tag = "1")]
     pub exit_reason: i32,
+    /// NORMAL_DETACHED with "intentional_quit" conveys a deliberate session stop.
     #[prost(string, optional, tag = "2")]
     pub payload: ::core::option::Option<::prost::alloc::string::String>,
 }
@@ -4558,16 +4288,6 @@ pub struct RenamedSessionMsg {
 pub struct ConfigFileUpdatedMsg {
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct TerminalSettingsMsg {
-    #[prost(string, tag = "1")]
-    pub settings_json: ::prost::alloc::string::String,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct HostThemeModeMsg {
-    #[prost(enumeration = "HostTerminalThemeIndication", tag = "1")]
-    pub mode: i32,
-}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PaneRenderUpdateMsg {
     #[prost(message, optional, tag = "1")]
     pub pane_id: ::core::option::Option<PaneId>,
@@ -4598,11 +4318,6 @@ pub struct ForwardQueryToHostMsg {
     pub query_bytes: ::prost::alloc::vec::Vec<u8>,
     #[prost(bool, tag = "3")]
     pub resolve_async: bool,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct PasteFromClipboardMsg {
-    #[prost(message, optional, tag = "1")]
-    pub pane_id: ::core::option::Option<PaneId>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct EmitNestedSessionFrameMsg {

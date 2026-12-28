@@ -240,13 +240,6 @@ fn clients(report: &DiagnosticsReport, lines: &mut Vec<String>) {
         .clients
         .iter()
         .map(|client| {
-            let mut notes = vec![];
-            if client.structured_frames {
-                notes.push("structured frames".to_string());
-            }
-            if let Some(followed) = client.watching {
-                notes.push(format!("watching client {followed}"));
-            }
             vec![
                 client.client_id.to_string(),
                 kind_name(client.kind),
@@ -254,27 +247,14 @@ fn clients(report: &DiagnosticsReport, lines: &mut Vec<String>) {
                     .output_backlog
                     .map(|backlog| format!("{backlog} / {}", client.output_backlog_limit))
                     .unwrap_or_default(),
-                client.last_frame_ack_us.map(duration).unwrap_or_default(),
                 client
-                    .frame_awaiting_ack_us
-                    .map(duration)
+                    .watching
+                    .map(|followed| format!("watching client {followed}"))
                     .unwrap_or_default(),
-                notes.join(", "),
             ]
         })
         .collect();
-    table(
-        lines,
-        &[
-            "CLIENT",
-            "KIND",
-            "BACKLOG",
-            "LAST FRAME ACK",
-            "WAITING FOR ACK",
-            "NOTES",
-        ],
-        rows,
-    );
+    table(lines, &["CLIENT", "KIND", "BACKLOG", "NOTES"], rows);
 }
 
 fn plugin_errors(report: &DiagnosticsReport, lines: &mut Vec<String>) {
@@ -389,7 +369,6 @@ fn printable(text: &str) -> String {
 fn kind_name(kind: ClientKind) -> String {
     match kind {
         ClientKind::Terminal => "terminal".to_string(),
-        ClientKind::DesktopWindow => "desktop window".to_string(),
         ClientKind::Watcher => "watcher".to_string(),
         ClientKind::Cli => "cli".to_string(),
         ClientKind::Unknown(number) => format!("kind {number}"),
@@ -410,17 +389,6 @@ fn bytes(n: u64) -> String {
         unit += 1;
     }
     format!("{value:.1} {}", UNITS[unit])
-}
-
-/// `850 µs`, `1.9 ms`, `2.4 s`.
-fn duration(us: u64) -> String {
-    if us < 1_000 {
-        format!("{us} µs")
-    } else if us < 1_000_000 {
-        format!("{:.1} ms", us as f64 / 1_000.0)
-    } else {
-        format!("{:.1} s", us as f64 / 1_000_000.0)
-    }
 }
 
 #[cfg(test)]
@@ -483,7 +451,6 @@ mod tests {
                 watching: Some(1),
                 output_backlog: Some(0),
                 output_backlog_limit: 5_000,
-                ..Default::default()
             }],
             plugin_errors: vec![PluginErrorLog {
                 plugin_id: 5,
@@ -621,7 +588,5 @@ mod tests {
     fn units_are_readable() {
         assert_eq!(bytes(512), "512 B");
         assert_eq!(bytes(1536), "1.5 KiB");
-        assert_eq!(duration(850), "850 µs");
-        assert_eq!(duration(1_850), "1.9 ms");
     }
 }

@@ -146,129 +146,11 @@ fn get_os_input<OsInputOutput>(
 pub(crate) fn start_server(path: PathBuf, debug: bool) {
     // Set instance-wide debug mode
     zellij_utils::consts::DEBUG_MODE.set(debug).unwrap();
-    register_app_starter();
     let os_input = get_os_input(get_server_os_input);
     start_server_impl(Box::new(os_input), path);
 }
 
-#[cfg(feature = "terminal")]
-fn register_app_starter() {
-    if zellij_terminal::OPENS_WINDOWS {
-        zellij_server::set_app_starter(Box::new(start_terminal_app));
-    }
-}
-
-#[cfg(not(feature = "terminal"))]
-fn register_app_starter() {}
-
-#[cfg(feature = "terminal")]
-fn start_terminal_app(
-    request: &zellij_utils::app_control::OpenWindowRequest,
-) -> Result<(), String> {
-    use std::process::{Command, Stdio};
-    let program = std::env::current_exe()
-        .map_err(|e| format!("Tessera could not find its own program file: {}", e))?;
-    let mut command = Command::new(program);
-    command.arg("terminal");
-    if let Some(session) = &request.session {
-        command.arg(session);
-        if request.create {
-            command.arg("--create");
-        }
-    }
-    if let Some(cwd) = &request.cwd {
-        command.arg("--working-directory").arg(cwd);
-    }
-    command
-        .env_remove(zellij_utils::envs::ZELLIJ_ENV_KEY)
-        .env_remove(zellij_utils::envs::SESSION_NAME_ENV_KEY)
-        .env_remove("ZELLIJ_PANE_ID")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("The desktop app could not be started: {}", e))?;
-    let _ = std::thread::Builder::new()
-        .name("desktop_app_child".to_owned())
-        .spawn(move || {
-            let _ = child.wait();
-        });
-    Ok(())
-}
-
-#[cfg(feature = "terminal")]
-pub(crate) fn start_terminal(args: zellij_utils::cli::TerminalArgs, opts: CliArgs) {
-    if let Err(e) = zellij_terminal::run(args, opts) {
-        eprintln!("{:?}", e);
-        process::exit(1);
-    }
-}
-
-#[cfg(not(feature = "terminal"))]
-pub(crate) fn start_terminal(_args: zellij_utils::cli::TerminalArgs, _opts: CliArgs) {
-    eprintln!("This Tessera was built without the window feature.");
-    process::exit(1);
-}
-
-pub(crate) fn run_setup_actions(setup: &zellij_utils::setup::Setup, opts: &CliArgs) {
-    use zellij_utils::desktop_integration::{plan_setup, platform};
-    let mut failed = false;
-    if let Some(preset) = &setup.keybinding_preset {
-        match set_keybinding_preset(opts, preset) {
-            Ok(message) => println!("✓ {}", message),
-            Err(e) => {
-                eprintln!("✗ {}", e);
-                failed = true;
-            },
-        }
-    }
-    let actions = setup.desktop_actions();
-    if actions != zellij_utils::desktop_integration::SetupActions::default() {
-        let plan = plan_setup(&platform::status(), actions);
-        for note in &plan.notes {
-            println!("- {}", note);
-        }
-        for refused in &plan.refused {
-            eprintln!("✗ {}", refused);
-            failed = true;
-        }
-        if !plan.install.is_empty() || !plan.remove.is_empty() {
-            for outcome in platform::apply(&plan.install, &plan.remove, setup.replace_existing) {
-                let verb = if outcome.install { "" } else { "Removed: " };
-                let mark = if outcome.succeeded { "✓" } else { "✗" };
-                let line = format!("{} {}{}", mark, verb, outcome.item.label());
-                if outcome.succeeded {
-                    println!("{}", line);
-                } else {
-                    eprintln!("{}", line);
-                    failed = true;
-                }
-                for message_line in outcome.message.lines() {
-                    if outcome.succeeded {
-                        println!("  {}", message_line);
-                    } else {
-                        eprintln!("  {}", message_line);
-                    }
-                }
-                if !outcome.succeeded && outcome.message.contains("Confirm to replace it.") {
-                    eprintln!("  Run again with --replace-existing to replace it.");
-                }
-            }
-        }
-        #[cfg(windows)]
-        if actions.uninstall_desktop_entry {
-            for line in platform::forget_app() {
-                println!("  {}", line);
-            }
-        }
-    }
-    if failed {
-        process::exit(1);
-    }
-}
-
-fn set_keybinding_preset(opts: &CliArgs, preset: &str) -> Result<String, String> {
+pub(crate) fn set_keybinding_preset(opts: &CliArgs, preset: &str) -> Result<String, String> {
     let config_file = Config::config_file_path(opts)
         .ok_or_else(|| "There is no config folder to save the keybinding preset in".to_owned())?;
     let keybinds_dir = config_file.parent().map(|dir| dir.join("keybinds"));
@@ -305,17 +187,6 @@ fn self_attach_refusal(
         .map(|failure| failure.message)
 }
 
-pub(crate) fn toggle_tray_icon_at(socket: &std::path::Path) -> Result<(), String> {
-    match zellij_utils::app_control::send_app_request_to(
-        socket,
-        &zellij_utils::app_control::AppRequest::ToggleTrayIcon,
-    ) {
-        Ok(zellij_utils::app_control::AppReply::Refused(reason)) => Err(reason),
-        Ok(_) => Ok(()),
-        Err(_) => Err("The Tessera desktop app is not running.".to_owned()),
-    }
-}
-
 /// Client entrypoint for all [`zellij_utils::cli::CliAction`]
 ///
 /// Checks session to send the action to and attaches with client
@@ -324,15 +195,6 @@ pub(crate) fn send_action_to_session(
     requested_session_name: Option<String>,
     config: Option<Config>,
 ) {
-    if matches!(cli_action, zellij_utils::cli::CliAction::ToggleTrayIcon) {
-        match toggle_tray_icon_at(&zellij_utils::consts::app_control_socket()) {
-            Ok(()) => std::process::exit(0),
-            Err(reason) => {
-                eprintln!("{}", reason);
-                std::process::exit(1);
-            },
-        }
-    }
     if requested_session_name.is_none() {
         if let Some(session_name) = session_of_this_pane(1) {
             attach_with_cli_client(cli_action, &session_name, config);
@@ -546,6 +408,21 @@ fn attach_with_cli_client(
 }
 
 pub(crate) fn start_client(opts: CliArgs) {
+    use std::io::IsTerminal;
+    let terminal_optional = matches!(
+        opts.command,
+        Some(
+            Command::Setup(_)
+                | Command::Sessions(Sessions::Attach {
+                    create_background: true,
+                    ..
+                })
+        )
+    );
+    if !terminal_optional && !std::io::stdin().is_terminal() {
+        eprintln!("Tessera requires a terminal for an interactive session.");
+        process::exit(1);
+    }
     let (
         config,
         client_layout_info,
@@ -567,6 +444,7 @@ pub(crate) fn start_client(opts: CliArgs) {
 
     let mut reconnect_to_session: Option<ConnectToSession> = None;
     let os_input = get_os_input(get_client_os_input);
+    let mut previous_sessions = zellij_client::previous_session::ReconnectHistory::default();
     loop {
         let os_input = os_input.clone();
         let mut config = config.clone();
@@ -577,6 +455,19 @@ pub(crate) fn start_client(opts: CliArgs) {
         let mut layout_info = client_layout_info.clone();
         let mut new_session_cwd = None;
 
+        opts.managed_worktree_id = reconnect_to_session
+            .as_ref()
+            .and_then(|target| target.managed_worktree_id.clone());
+        if reconnect_to_session.as_ref().is_some_and(|target| {
+            target.managed_worktree_id.is_some() && target.remote_url.is_some()
+        }) {
+            zellij_client::exit_after_managed_startup_error(
+                &os_input,
+                &config_options,
+                true,
+                "Managed worktree intent must target a local session".to_owned(),
+            );
+        }
         if let Some(remote_target) = reconnect_to_session
             .as_ref()
             .filter(|target| target.remote_url.is_some())
@@ -638,6 +529,39 @@ pub(crate) fn start_client(opts: CliArgs) {
         let switch_context = reconnect_to_session
             .as_ref()
             .and_then(|r| r.switch_context.clone());
+
+        if let Some(target) = reconnect_to_session
+            .as_ref()
+            .filter(|target| target.managed_worktree_id.is_some())
+        {
+            let client = ClientInfo::New(
+                target.name.clone().unwrap_or_default(),
+                target.layout.clone(),
+                target.cwd.clone(),
+                None,
+            );
+            reconnect_to_session = zellij_client::start_client_with_history(
+                Box::new(os_input),
+                opts,
+                config,
+                config_options,
+                client,
+                zellij_client::ClientStartup {
+                    focus: zellij_client::SessionFocus {
+                        tab_position_to_focus: target.tab_position,
+                        pane_id_to_focus: target.pane_id,
+                        switch_context: switch_context.clone(),
+                    },
+                    is_a_reconnect: true,
+                    start_detached_and_exit: false,
+                },
+                &mut previous_sessions,
+            );
+            if reconnect_to_session.is_none() {
+                break;
+            }
+            continue;
+        }
 
         let start_client_plan = |session_name: std::string::String| {
             assert_session_ne(&session_name);
@@ -726,7 +650,7 @@ pub(crate) fn start_client(opts: CliArgs) {
                 let tab_position_to_focus =
                     reconnect_to_session.as_ref().and_then(|r| r.tab_position);
                 let pane_id_to_focus = reconnect_to_session.as_ref().and_then(|r| r.pane_id);
-                reconnect_to_session = start_client_impl(
+                reconnect_to_session = zellij_client::start_client_with_history(
                     Box::new(os_input),
                     opts,
                     config,
@@ -741,12 +665,13 @@ pub(crate) fn start_client(opts: CliArgs) {
                         is_a_reconnect,
                         start_detached_and_exit: should_create_detached,
                     },
+                    &mut previous_sessions,
                 );
             }
         } else {
             if let Some(session_name) = opts.session.clone() {
                 start_client_plan(session_name.clone());
-                reconnect_to_session = start_client_impl(
+                reconnect_to_session = zellij_client::start_client_with_history(
                     Box::new(os_input),
                     opts,
                     config,
@@ -761,6 +686,7 @@ pub(crate) fn start_client(opts: CliArgs) {
                         is_a_reconnect,
                         start_detached_and_exit: should_create_detached,
                     },
+                    &mut previous_sessions,
                 );
             } else {
                 if let Some(session_name) = config_options.session_name.as_ref() {
@@ -787,7 +713,7 @@ pub(crate) fn start_client(opts: CliArgs) {
                                 Ok(client) => client,
                                 Err(failure) => failure.report_and_exit(),
                             };
-                            reconnect_to_session = start_client_impl(
+                            reconnect_to_session = zellij_client::start_client_with_history(
                                 Box::new(os_input),
                                 opts,
                                 config,
@@ -802,11 +728,12 @@ pub(crate) fn start_client(opts: CliArgs) {
                                     is_a_reconnect,
                                     start_detached_and_exit: should_create_detached,
                                 },
+                                &mut previous_sessions,
                             );
                         },
                         _ => {
                             start_client_plan(session_name.clone());
-                            reconnect_to_session = start_client_impl(
+                            reconnect_to_session = zellij_client::start_client_with_history(
                                 Box::new(os_input),
                                 opts,
                                 config,
@@ -826,6 +753,7 @@ pub(crate) fn start_client(opts: CliArgs) {
                                     is_a_reconnect,
                                     start_detached_and_exit: should_create_detached,
                                 },
+                                &mut previous_sessions,
                             );
                         },
                     }
@@ -839,7 +767,7 @@ pub(crate) fn start_client(opts: CliArgs) {
 
                 let session_name = generate_unique_session_name_or_exit();
                 start_client_plan(session_name.clone());
-                reconnect_to_session = start_client_impl(
+                reconnect_to_session = zellij_client::start_client_with_history(
                     Box::new(os_input),
                     opts,
                     config,
@@ -854,6 +782,7 @@ pub(crate) fn start_client(opts: CliArgs) {
                         is_a_reconnect,
                         start_detached_and_exit: should_create_detached,
                     },
+                    &mut previous_sessions,
                 );
             }
         }

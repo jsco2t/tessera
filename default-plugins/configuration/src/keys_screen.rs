@@ -7,7 +7,7 @@ use crate::ui_components::{print_link, request_close};
 
 const LABEL_WIDTH: usize = 16;
 const PRESET_EXPLANATION: &str =
-    "Presets change how modes are reached and help avoid key clashes with other programs";
+    "The built-in TMUX preset uses Ctrl+Space. Custom presets can define different shortcuts.";
 const FIELD_WIDTH: usize = 44;
 const CUSTOM_PRESET: &str = "custom";
 const SAVED_PRESET_NAME: &str = "my-keybindings";
@@ -57,26 +57,16 @@ pub struct KeysScreen {
     focused: bool,
     naming: Option<PresetNaming>,
     config_file_path: Option<String>,
-    step_of_setup: bool,
-    finished: bool,
-    wants_back: bool,
-    footer_row: std::cell::Cell<Option<usize>>,
-    footer_areas: Vec<(Rect, SetupAction)>,
-    footer_hovered: Option<SetupAction>,
+    saving: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SetupAction {
-    Finish,
-    Back,
-}
-
-const SETUP_ACTIONS: [(&str, &str, SetupAction); 2] = [
-    ("<Ctrl a>", "Save and finish", SetupAction::Finish),
-    ("<Esc>", "Go back", SetupAction::Back),
-];
-
-fn preset_label(name: &str) -> String {
+fn preset_label(name: &str, presets: &[KeybindPresetInfo]) -> String {
+    if let Some(preset) = presets
+        .iter()
+        .find(|preset| preset.name == name && !preset.display_name.is_empty())
+    {
+        return preset.display_name.clone();
+    }
     let words: Vec<String> = name
         .split(['-', '_'])
         .filter(|word| !word.is_empty())
@@ -88,12 +78,7 @@ fn preset_label(name: &str) -> String {
             }
         })
         .collect();
-    let label = words.join(" ");
-    if name == "unlock-first" {
-        format!("{} (Avoids Collisions)", label)
-    } else {
-        label
-    }
+    words.join(" ")
 }
 
 struct PresetNaming {
@@ -127,26 +112,10 @@ impl KeysScreen {
             focused: is_setup_wizard,
             naming: None,
             config_file_path: None,
-            step_of_setup: false,
-            finished: false,
-            wants_back: false,
-            footer_row: std::cell::Cell::new(None),
-            footer_areas: vec![],
-            footer_hovered: None,
+            saving: false,
         };
         screen.rebuild();
         screen
-    }
-    pub fn into_setup_step(mut self) -> Self {
-        self.step_of_setup = true;
-        self.rebuild();
-        self
-    }
-    pub fn take_finished(&mut self) -> bool {
-        std::mem::replace(&mut self.finished, false)
-    }
-    pub fn take_wants_back(&mut self) -> bool {
-        std::mem::replace(&mut self.wants_back, false)
     }
     pub fn is_capturing_keys(&self) -> bool {
         self.capturing_unlock || self.naming.is_some()
@@ -259,7 +228,10 @@ impl KeysScreen {
                 .position(|name| *name == self.selection.active.name)
                 .unwrap_or(0);
             let names: Vec<String> = if self.is_setup_wizard {
-                names.iter().map(|name| preset_label(name)).collect()
+                names
+                    .iter()
+                    .map(|name| preset_label(name, &self.presets))
+                    .collect()
             } else {
                 names
             };
@@ -312,7 +284,7 @@ impl KeysScreen {
                     .width(FIELD_WIDTH - LABEL_WIDTH),
                 );
             }
-            if self.is_setup_wizard && !self.step_of_setup {
+            if self.is_setup_wizard {
                 self.elements
                     .add(KeysField::Save, Button::new("Apply and save"));
             }
@@ -675,19 +647,25 @@ impl KeysScreen {
         }
     }
     fn save(&mut self) {
-        if self.step_of_setup {
-            self.finished = true;
-            return;
+        if !self.saving {
+            self.saving = true;
+            overwrite_config_file();
         }
-        overwrite_config_file();
-        request_close();
     }
-    fn leave(&mut self) {
-        if self.step_of_setup {
-            self.wants_back = true;
-        } else {
+    pub fn config_written(&mut self) -> bool {
+        if std::mem::take(&mut self.saving) {
             request_close();
+            return true;
         }
+        false
+    }
+    pub fn config_write_failed(&mut self, path: Option<String>) -> bool {
+        if std::mem::take(&mut self.saving) {
+            let target = path.as_deref().unwrap_or("the config file");
+            self.notice = Some(format!("Could not save keybindings to {}.", target));
+            return true;
+        }
+        false
     }
     fn handle_focus_event(&mut self, event: FocusEvent<KeysField>) -> bool {
         match event {
@@ -769,14 +747,14 @@ impl KeysScreen {
                     return true;
                 },
                 BareKey::Esc => {
-                    self.leave();
+                    request_close();
                     return true;
                 },
                 _ => {},
             }
         }
         if key.is_key_with_ctrl_modifier(BareKey::Char('c')) {
-            self.leave();
+            request_close();
             return true;
         }
         false
@@ -801,35 +779,7 @@ impl KeysScreen {
             }
             return true;
         }
-        let footer_action = |line: isize, column: usize, areas: &[(Rect, SetupAction)]| {
-            areas
-                .iter()
-                .find(|(area, _)| area.contains(line, column))
-                .map(|(_, action)| *action)
-        };
         match mouse {
-            Mouse::LeftClick(line, column)
-                if footer_action(line, column, &self.footer_areas).is_some() =>
-            {
-                match footer_action(line, column, &self.footer_areas) {
-                    Some(SetupAction::Finish) => self.save(),
-                    Some(SetupAction::Back) => self.leave(),
-                    None => {},
-                }
-                return true;
-            },
-            Mouse::Hover(line, column) if self.step_of_setup => {
-                let hovered = footer_action(line, column, &self.footer_areas);
-                let footer_changed = hovered != self.footer_hovered;
-                self.footer_hovered = hovered;
-                let link_hovered = !self.elements.has_open_overlay()
-                    && !crate::page::under_overlay(line, column)
-                    && self.file_link_at(line, column);
-                let changed = link_hovered != self.file_link_hovered;
-                self.file_link_hovered = link_hovered;
-                let event = self.elements.handle_mouse(mouse);
-                return self.handle_focus_event(event) || changed || footer_changed;
-            },
             Mouse::LeftClick(line, column) if self.file_link_at(line, column) => {
                 if let Some(path) = self.file_link_target.clone() {
                     open_file_floating(FileToOpen::new(path), None, BTreeMap::new());
@@ -932,24 +882,15 @@ impl KeysScreen {
         let mut link_row: Option<(usize, usize, String)> = None;
         let fit = |text: &str| truncate(text, width);
         let mut row = 0;
-        if self.step_of_setup {
+        if self.is_setup_wizard {
             lines.push((
                 row,
                 Text::from(fit("Please Choose a Keybinding Preset")).color_all(2),
             ));
-            row += 2;
-        } else if self.is_setup_wizard {
-            lines.push((
-                row,
-                Text::from(fit(
-                    "Hi there! How would you like your keybindings to work?",
-                ))
-                .color_all(2),
-            ));
             row += 1;
             lines.push((
                 row,
-                Text::from(fit("You can change this later in the settings screen.")).dim_all(),
+                Text::from(fit("<Ctrl a> Save and finish    <Esc> Dismiss")).dim_all(),
             ));
             row += 2;
         }
@@ -1089,15 +1030,6 @@ impl KeysScreen {
             lines.push((row, Text::from(fit(notice)).color_all(3)));
             row += 1;
         }
-        self.footer_row.set(None);
-        if self.step_of_setup && !self.is_custom() {
-            row += 1;
-            lines.push((row, Text::from(fit("You can always change this later."))));
-            row += 2;
-            self.footer_row.set(Some(row));
-            lines.push((row, Text::from("")));
-            row += 1;
-        }
         let total = lines
             .iter()
             .map(|(line_row, _)| *line_row + 1)
@@ -1202,44 +1134,6 @@ impl KeysScreen {
                 _ => {},
             }
         }
-        self.footer_areas.clear();
-        if let Some(footer_row) = self.footer_row.get() {
-            if footer_row >= offset && footer_row < offset + height {
-                let footer_y = y + footer_row - offset;
-                let mut column = x;
-                for (key, label, action) in SETUP_ACTIONS {
-                    let key_width = zellij_tile::graphemes::display_width(key);
-                    let label_width = zellij_tile::graphemes::display_width(label);
-                    if column + key_width + 1 + label_width > x + width {
-                        break;
-                    }
-                    print_text_with_coordinates(
-                        Text::from(key).color_all(3),
-                        column,
-                        footer_y,
-                        None,
-                        None,
-                    );
-                    let label_text = if self.footer_hovered == Some(action) {
-                        Text::from(label).selected()
-                    } else {
-                        Text::from(label)
-                    };
-                    print_text_with_coordinates(
-                        label_text,
-                        column + key_width + 1,
-                        footer_y,
-                        None,
-                        None,
-                    );
-                    self.footer_areas.push((
-                        Rect::new(column, footer_y, key_width + 1 + label_width, 1),
-                        action,
-                    ));
-                    column += key_width + 1 + label_width + 3;
-                }
-            }
-        }
     }
     pub fn render_overlays(&mut self, rows: usize, cols: usize) {
         self.elements.render_overlays(rows, cols);
@@ -1321,14 +1215,17 @@ pub type KeysContent = (
 #[cfg(test)]
 mod setup_label_tests {
     use super::preset_label;
+    use zellij_tile::prelude::KeybindPresetInfo;
 
     #[test]
-    fn preset_names_are_capitalised_and_unlock_first_is_marked() {
-        assert_eq!(preset_label("default"), "Default");
-        assert_eq!(preset_label("my_own-keys"), "My Own Keys");
-        assert_eq!(
-            preset_label("unlock-first"),
-            "Unlock First (Avoids Collisions)"
-        );
+    fn preset_names_are_capitalised_without_marketing_for_retired_models() {
+        let presets = [KeybindPresetInfo {
+            name: "default".to_owned(),
+            display_name: "TMUX".to_owned(),
+            ..Default::default()
+        }];
+        assert_eq!(preset_label("default", &presets), "TMUX");
+        assert_eq!(preset_label("my_own-keys", &presets), "My Own Keys");
+        assert_eq!(preset_label("unlock-first", &presets), "Unlock First");
     }
 }

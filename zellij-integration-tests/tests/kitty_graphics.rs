@@ -61,12 +61,14 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 fn start_zellij() -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_host_terminal(HostTerminal::Kitty)
         .start()
 }
 
 fn start_zellij_with_a_zlib_capable_host() -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_host_terminal(HostTerminal::KittyZlib)
         .start()
 }
@@ -209,8 +211,7 @@ fn closing_pane_flushes_kitty_deletes_and_host_ids_are_never_reused() {
         contains_bytes(bytes, PLACEMENT)
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('x'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'x']);
 
     zellij.wait_until_raw_output("host-side image delete after pane close", |bytes| {
         contains_bytes(bytes, IMAGE_FREE_DELETE)
@@ -464,8 +465,7 @@ fn floating_pane_occludes_kitty_image_and_restores_it_without_retransmit() {
     );
     let baseline = bytes.len();
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating_terminal = zellij.expect_pty_spawn();
     floating_terminal.output(b"$ ");
     zellij.wait_until(
@@ -538,6 +538,7 @@ fn floating_pane_occludes_kitty_image_and_restores_it_without_retransmit() {
 #[test]
 fn disabling_the_protocol_keeps_kitty_bytes_away_from_the_client_and_the_pane() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("support_kitty_graphics_protocol false")
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -571,8 +572,7 @@ fn pinned_floating_pane_keeps_its_image_when_floating_panes_are_toggled_off() {
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     setup_kitty_host(&zellij, &terminal);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating_terminal = zellij.expect_pty_spawn();
     floating_terminal.disable_echo();
     floating_terminal.output(b"$ ");
@@ -585,20 +585,18 @@ fn pinned_floating_pane_keeps_its_image_when_floating_panes_are_toggled_off() {
         contains_bytes(bytes, TRANSMIT_HEADER) && contains_bytes(bytes, PLACEMENT)
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('i'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'I']);
     zellij.wait_until("floating pane became pinned", |grid_snapshot| {
         grid_snapshot.contains("PIN [+]")
     });
 
     let bytes_before_toggle = zellij.raw_bytes().len();
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     zellij.wait_until(
         "focus settled on the tiled pane while the pinned pane stays up",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.workspace_interface_appears()
                 && grid_snapshot.contains("PIN [+]")
                 && grid_snapshot.cursor_is_at(col(2).row(1))
         },
@@ -692,8 +690,7 @@ fn fullscreen_removes_the_images_of_the_panes_it_hides() {
     let _second_terminal = split_right_and_wait_for_prompt(&zellij);
     let bytes_before_fullscreen = zellij.raw_bytes().len();
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'z']);
     zellij.wait_until("the focused pane is fullscreen", |grid_snapshot| {
         grid_snapshot.contains("(FULLSCREEN)")
     });

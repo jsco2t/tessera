@@ -2,7 +2,7 @@
 use crate::{
     data::{ClientId, ConnectToSession, HostTerminalThemeMode, KeyWithModifier, PaneId, Style},
     errors::{prelude::*, ErrorContext},
-    input::{actions::Action, cli_assets::CliAssets, terminal::TerminalSettings},
+    input::{actions::Action, cli_assets::CliAssets},
     pane_size::{Size, SizeInPixels},
 };
 use interprocess::local_socket::Stream as LocalSocketStream;
@@ -166,7 +166,6 @@ pub enum ClientToServerMsg {
     },
     KittyGraphicsSupport {
         supported: bool,
-        local_media: bool,
     },
     KittyZlibSupport {
         supported: bool,
@@ -189,20 +188,6 @@ pub enum ClientToServerMsg {
     HostTerminalFocusChanged {
         focused: bool,
     },
-    StructuredRenderSupport {
-        supported: bool,
-        row_shifts: bool,
-    },
-    ClipboardPasteSupport {
-        supported: bool,
-        shortcut: Option<String>,
-    },
-    RenderFrameAck {
-        seq: u64,
-    },
-    FontFamilies {
-        families: Vec<String>,
-    },
     PaneMirror {
         payload: Vec<u8>,
     },
@@ -219,9 +204,6 @@ pub enum ClientToServerMsg {
 pub enum ServerToClientMsg {
     Render {
         content: String,
-    },
-    RenderFrame {
-        frame: Vec<u8>,
     },
     UnblockInputThread,
     Exit {
@@ -246,19 +228,10 @@ pub enum ServerToClientMsg {
         output: String,
     },
     QueryTerminalSize,
-    PasteFromClipboard {
-        pane_id: Option<PaneId>,
-    },
     RenamedSession {
         name: String,
     },
     ConfigFileUpdated,
-    TerminalSettingsChanged {
-        settings: Box<TerminalSettings>,
-    },
-    HostTerminalThemeChanged {
-        mode: HostTerminalThemeMode,
-    },
     PaneRenderUpdate {
         pane_id: PaneId,
         viewport: Vec<String>,
@@ -303,12 +276,13 @@ pub enum ExitReason {
     KickedByHost,
     CustomExitStatus(i32),
     Error(String),
+    IntentionalQuit,
 }
 
 impl Display for ExitReason {
     fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
         match self {
-            Self::Normal => write!(f, "Bye from Tessera!"),
+            Self::Normal | Self::IntentionalQuit => write!(f, "Bye from Tessera!"),
             Self::NormalDetached => write!(f, "Session detached"),
             Self::ForceDetached => write!(
                 f,

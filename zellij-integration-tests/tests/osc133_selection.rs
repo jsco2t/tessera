@@ -23,6 +23,7 @@ const UNMARKED_LOGICAL_LINE: &str = "plain unmarked line";
 
 fn start_zellij() -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(SELECTION_CONFIG)
         .start()
 }
@@ -31,9 +32,7 @@ fn claim_terminal_with(zellij: &TestSession, pane_output: &[u8], last_line: &str
     let terminal = zellij.expect_pty_spawn();
     terminal.output(pane_output);
     zellij.wait_until("marked command output rendered", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears()
-            && grid_snapshot.status_bar_appears()
-            && grid_snapshot.contains(last_line)
+        grid_snapshot.tab_bar_appears() && grid_snapshot.contains(last_line)
     });
     terminal
 }

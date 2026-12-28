@@ -141,17 +141,32 @@ impl SessionLayoutMetadata {
         // thus is "dirty". A layout is considered dirty if one of the following is true:
         // 1. The current number of panes is different than the number of panes in the base layout
         //    (meaning a pane was opened or closed)
-        // 2. One or more terminal panes are running a command that is not the default shell
+        // 2. A tab name differs from the corresponding startup tab
+        // 3. One or more terminal panes are running a command that is not the default shell
         // Both sides leave out the same transient tools, or a layout that
         // opens one would hide a pane opened next to it.
         let base_layout_pane_count = self
             .default_layout
-            .pane_count_where(&|run| !is_transient_tool(run));
+            .initial_pane_count_where(&|run| !is_transient_tool(run));
         let current_pane_count = self.pane_count();
         if current_pane_count != base_layout_pane_count {
             return true;
         }
-        for tab in &self.tabs {
+        for (position, tab) in self.tabs.iter().enumerate() {
+            if tab.name.as_deref().is_some_and(|name| {
+                let initial_name = self
+                    .default_layout
+                    .tabs
+                    .get(position)
+                    .and_then(|(name, _, _)| name.as_deref())
+                    .filter(|name| !name.is_empty());
+                match initial_name {
+                    Some(initial_name) => name != initial_name,
+                    None => name != format!("Tab #{}", position + 1),
+                }
+            }) {
+                return true;
+            }
             for tiled_pane in &tab.tiled_panes {
                 match tiled_pane.run.as_ref() {
                     Some(Run::Command(run_command))
@@ -768,7 +783,73 @@ pub struct PaneLayoutDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zellij_utils::data::LayoutInfo;
     use zellij_utils::pane_size::PaneGeom;
+
+    #[test]
+    fn periodic_save_counts_the_initial_tab_without_its_reusable_template() {
+        let layout =
+            Layout::from_layout_info(&None, LayoutInfo::BuiltIn("tab-bar".to_owned())).unwrap();
+        let bar = PaneLayoutMetadata::new(
+            PaneId::Plugin(1),
+            PaneLayoutDetails {
+                geom: PaneGeom::default(),
+                is_borderless: true,
+                run: layout.tabs[0].1.children[0].run.clone(),
+                title: None,
+                is_focused: false,
+                pane_contents: None,
+                default_fg: None,
+                default_bg: None,
+                border_style: Default::default(),
+            },
+            vec![],
+        );
+        let mut metadata = SessionLayoutMetadata::new(Box::new(layout));
+        metadata.default_shell = Some(PathBuf::from("bash"));
+        metadata.add_tab(
+            "Tab #1".to_owned(),
+            true,
+            false,
+            vec![bar, make_command_pane(1, "bash", vec![])],
+            vec![],
+        );
+        assert!(
+            !metadata.is_dirty(),
+            "the initial layout needs no periodic save"
+        );
+        metadata.tabs[0].tiled_panes.extend([
+            make_command_pane(2, "bash", vec![]),
+            make_command_pane(3, "bash", vec![]),
+        ]);
+        assert!(
+            metadata.is_dirty(),
+            "the two added shells need a periodic save"
+        );
+    }
+
+    #[test]
+    fn periodic_save_detects_a_renamed_tab_without_any_pane_changes() {
+        for (kdl, initial_name) in [
+            ("layout { pane; }", "Tab #1"),
+            (r#"layout { tab name="Project" { pane; }; }"#, "Project"),
+        ] {
+            let layout = Layout::from_kdl(kdl, None, None, None).unwrap();
+            let mut metadata = SessionLayoutMetadata::new(Box::new(layout));
+            metadata.default_shell = Some(PathBuf::from("bash"));
+            metadata.add_tab(
+                initial_name.to_owned(),
+                true,
+                false,
+                vec![make_command_pane(1, "bash", vec![])],
+                vec![],
+            );
+            assert!(!metadata.is_dirty(), "the startup tab is unchanged");
+
+            metadata.tabs[0].name = Some("Renamed project".to_owned());
+            assert!(metadata.is_dirty(), "the tab rename needs a periodic save");
+        }
+    }
 
     #[test]
     fn a_layout_with_a_transient_tool_still_sees_a_pane_opened_next_to_it() {

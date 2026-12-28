@@ -7,7 +7,7 @@ fn main() {
         println!("cargo:rustc-link-arg=/STACK:8388608");
     }
 
-    // Embed the application icon and manifest into the Windows executables.
+    // Embed the CLI icon and manifest on Windows.
     #[cfg(target_os = "windows")]
     {
         // These files are outside the package's `include` list, so Cargo would not rerun this

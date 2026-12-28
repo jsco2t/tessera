@@ -6,4 +6,3 @@ expression: normalized(&grid_snapshot)
                                               Pane #1 │ Pane #2 │ Pane #3
 member-1-content
 $ █
- Ctrl + <g> LOCK  <p> PANE  <t> TAB  <n> RESIZE  <h> MOVE  <s> SEARCH  <o> SESSION  <q> QUIT        ...

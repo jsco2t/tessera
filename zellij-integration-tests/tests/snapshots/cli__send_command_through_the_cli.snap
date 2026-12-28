@@ -2,7 +2,7 @@
 source: zellij-integration-tests/tests/cli.rs
 expression: normalized(&grid_snapshot)
 ---
- Tessera (test)  Tab #1  + 
+ Tessera  NORMAL (test)  Tab #1  + 
                            Pane #1                         │                      suspended-command
 $                                                          │foo
                                                            │foo
@@ -25,4 +25,4 @@ $                                                          │foo
                                                            │
                                                            │
                                                            │
- Ctrl + <g> LOCK  <p> PANE  <t> TAB  <n> RESIZE  <h> MOVE  <s> SEARCH  <o> SESSION  <q> QUIT        ...
+                                                           │

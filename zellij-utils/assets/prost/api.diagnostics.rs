@@ -171,16 +171,10 @@ pub struct ClientDiagnostics {
     /// Kept as a number so a kind this build doesn't know survives decoding.
     #[prost(enumeration = "ClientKind", tag = "2")]
     pub kind: i32,
-    #[prost(bool, tag = "3")]
-    pub structured_frames: bool,
     #[prost(uint64, optional, tag = "4")]
     pub output_backlog: ::core::option::Option<u64>,
     #[prost(uint64, tag = "5")]
     pub output_backlog_limit: u64,
-    #[prost(uint64, optional, tag = "6")]
-    pub last_frame_ack_us: ::core::option::Option<u64>,
-    #[prost(uint64, optional, tag = "7")]
-    pub frame_awaiting_ack_us: ::core::option::Option<u64>,
     #[prost(uint32, optional, tag = "8")]
     pub watching: ::core::option::Option<u32>,
 }
@@ -320,7 +314,6 @@ impl PluginErrorKind {
 #[repr(i32)]
 pub enum ClientKind {
     Terminal = 0,
-    DesktopWindow = 1,
     Watcher = 3,
     Cli = 4,
 }
@@ -332,7 +325,6 @@ impl ClientKind {
     pub fn as_str_name(&self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
-            Self::DesktopWindow => "DesktopWindow",
             Self::Watcher => "Watcher",
             Self::Cli => "Cli",
         }
@@ -341,7 +333,6 @@ impl ClientKind {
     pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
         match value {
             "Terminal" => Some(Self::Terminal),
-            "DesktopWindow" => Some(Self::DesktopWindow),
             "Watcher" => Some(Self::Watcher),
             "Cli" => Some(Self::Cli),
             _ => None,

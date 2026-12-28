@@ -1,3 +1,4 @@
+use crate::distribution::DistributionLayout;
 use crate::input::theme::Themes;
 #[allow(unused_imports)]
 use crate::{
@@ -14,10 +15,8 @@ use crate::{
 };
 use clap::Args;
 use clap_complete::Shell;
-use log::info;
 use serde::{Deserialize, Serialize};
 use std::{
-    convert::TryFrom,
     fmt::Write as FmtWrite,
     fs,
     io::Write,
@@ -27,6 +26,15 @@ use std::{
 
 const CONFIG_NAME: &str = "config.kdl";
 static ARROW_SEPARATOR: &str = "";
+
+type SetupWithFileContents = (
+    Config,
+    Option<LayoutInfo>,
+    Options,
+    Config,
+    Options,
+    Option<String>,
+);
 
 #[cfg(not(test))]
 pub fn get_default_themes() -> Themes {
@@ -58,75 +66,65 @@ pub const DEFAULT_CONFIG: &[u8] = include_bytes!(concat!(
     "assets/config/default.kdl"
 ));
 
-pub const DEFAULT_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/default.kdl"
-));
+const INTERFACE_SWAP_LAYOUTS: &str = include_str!("../assets/layouts/default.swap.kdl");
+const SIDEBAR_NAME: &str = "sidebar";
+pub(crate) const STOCK_INTERFACE_LAYOUTS: &[DistributionLayout] = &[
+    DistributionLayout {
+        name: SIDEBAR_NAME,
+        layout: include_str!("../assets/layouts/sidebar.kdl"),
+        swap_layout: Some(INTERFACE_SWAP_LAYOUTS),
+    },
+    DistributionLayout {
+        name: "tab-bar",
+        layout: include_str!("../assets/layouts/tab-bar.kdl"),
+        swap_layout: Some(INTERFACE_SWAP_LAYOUTS),
+    },
+    DistributionLayout {
+        name: "tab-bar-simple",
+        layout: include_str!("../assets/layouts/tab-bar-simple.kdl"),
+        swap_layout: Some(INTERFACE_SWAP_LAYOUTS),
+    },
+];
 
-pub const SIDEBAR_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/layouts/sidebar.kdl"
-));
+const STOCK_UTILITY_LAYOUTS: &[DistributionLayout] = &[
+    DistributionLayout {
+        name: "strider",
+        layout: include_str!("../assets/layouts/strider.kdl"),
+        swap_layout: Some(include_str!("../assets/layouts/strider.swap.kdl")),
+    },
+    DistributionLayout {
+        name: "welcome",
+        layout: include_str!("../assets/layouts/welcome.kdl"),
+        swap_layout: None,
+    },
+];
 
-pub const SIDEBAR_WITH_BARS_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/layouts/sidebar-with-bars.kdl"
-));
+pub(crate) fn stock_layout_name(name: &str) -> &str {
+    if name == "default" {
+        SIDEBAR_NAME
+    } else {
+        name
+    }
+}
 
-pub const DEFAULT_SWAP_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/default.swap.kdl"
-));
+pub(crate) fn bundled_layout(name: &str) -> Option<&'static DistributionLayout> {
+    crate::distribution::builtin_layout(name).or_else(|| stock_layout(name))
+}
 
-pub const STRIDER_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/strider.kdl"
-));
+pub(crate) fn stock_layout(name: &str) -> Option<&'static DistributionLayout> {
+    let name = stock_layout_name(name);
+    STOCK_INTERFACE_LAYOUTS
+        .iter()
+        .chain(STOCK_UTILITY_LAYOUTS)
+        .find(|layout| layout.name == name)
+}
 
-pub const STRIDER_SWAP_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/strider.swap.kdl"
-));
-
-pub const NO_STATUS_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/disable-status-bar.kdl"
-));
-
-pub const COMPACT_BAR_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/compact.kdl"
-));
-
-pub const COMPACT_BAR_SWAP_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/compact.swap.kdl"
-));
-
-pub const CLASSIC_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/classic.kdl"
-));
-
-pub const CLASSIC_SWAP_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/classic.swap.kdl"
-));
-
-pub const WELCOME_LAYOUT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/layouts/welcome.kdl"
-));
+pub(crate) fn retired_layout_error(name: &str) -> Option<std::io::Error> {
+    matches!(name, "classic" | "compact" | "disable-status" | "disable-status-bar" | "sidebar-with-bars")
+        .then(|| std::io::Error::other(format!(
+            "Tessera no longer includes the '{name}' layout. Choose 'sidebar', 'tab-bar', or 'tab-bar-simple'."
+        )))
+}
 
 pub const FISH_EXTRA_COMPLETION: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -180,35 +178,20 @@ pub fn dump_default_config() -> std::io::Result<()> {
 }
 
 pub fn dump_specified_layout(layout: &str) -> std::io::Result<()> {
-    if let Some(bundled_layout) = crate::distribution::builtin_layout(layout) {
+    if let Some(bundled_layout) = bundled_layout(layout) {
         return dump_asset(bundled_layout.layout.as_bytes());
     }
-    match layout {
-        "strider" => dump_asset(STRIDER_LAYOUT),
-        "default" => dump_asset(DEFAULT_LAYOUT),
-        "compact" => dump_asset(COMPACT_BAR_LAYOUT),
-        "sidebar" => dump_asset(SIDEBAR_LAYOUT),
-        "sidebar-with-bars" => dump_asset(SIDEBAR_WITH_BARS_LAYOUT),
-        "disable-status" => dump_asset(NO_STATUS_LAYOUT),
-        "classic" => dump_asset(CLASSIC_LAYOUT),
-        custom => {
-            info!("Dump {custom} layout");
-            let custom = add_layout_ext(custom);
-            let home = default_layout_dir();
-            let path = home.map(|h| h.join(&custom));
-            let layout_exists = path.as_ref().map(|p| p.exists()).unwrap_or_default();
-
-            match (path, layout_exists) {
-                (Some(path), true) => {
-                    let content = fs::read_to_string(path)?;
-                    std::io::stdout().write_all(content.as_bytes())
-                },
-                _ => {
-                    log::error!("No layout named {custom} found");
-                    Ok(())
-                },
-            }
-        },
+    let custom = add_layout_ext(layout);
+    if let Some(path) = default_layout_dir()
+        .map(|dir| dir.join(&custom))
+        .filter(|path| path.exists())
+    {
+        std::io::stdout().write_all(fs::read_to_string(path)?.as_bytes())
+    } else if let Some(error) = retired_layout_error(layout) {
+        Err(error)
+    } else {
+        log::error!("No layout named {custom} found");
+        Ok(())
     }
 }
 
@@ -233,24 +216,11 @@ pub fn dump_specified_keybinds(name: &str) -> std::io::Result<()> {
 }
 
 pub fn dump_specified_swap_layout(swap_layout: &str) -> std::io::Result<()> {
-    if let Some(bundled_layout) = crate::distribution::builtin_layout(swap_layout) {
-        return match bundled_layout.swap_layout {
-            Some(swap_layout) => dump_asset(swap_layout.as_bytes()),
-            None => Err(std::io::Error::other(format!(
-                "Swap Layout not found for: {}",
-                bundled_layout.name
-            ))),
-        };
-    }
-    match swap_layout {
-        "strider" => dump_asset(STRIDER_SWAP_LAYOUT),
-        "default" => dump_asset(DEFAULT_SWAP_LAYOUT),
-        "compact" => dump_asset(COMPACT_BAR_SWAP_LAYOUT),
-        "classic" => dump_asset(CLASSIC_SWAP_LAYOUT),
-        not_found => Err(std::io::Error::other(format!(
-            "Swap Layout not found for: {}",
-            not_found
-        ))),
+    match bundled_layout(swap_layout).and_then(|layout| layout.swap_layout) {
+        Some(contents) => dump_asset(contents.as_bytes()),
+        None => Err(retired_layout_error(swap_layout).unwrap_or_else(|| {
+            std::io::Error::other(format!("Swap Layout not found for: {swap_layout}"))
+        })),
     }
 }
 
@@ -304,35 +274,7 @@ pub struct Setup {
     #[serde(default)]
     pub generate_man_pages: Option<PathBuf>,
 
-    /// Install the desktop entry, as the setup screen does: a launcher and icons on Linux, a
-    /// Start menu shortcut and an "Open Tessera here" Explorer item on Windows
-    #[clap(long, value_parser, conflicts_with_all = SETUP_ONLY_FLAGS)]
-    #[serde(default)]
-    pub install_desktop_entry: bool,
-
-    /// Remove the desktop entry Tessera installed, as the setup screen's Uninstall button does
-    #[clap(long, value_parser, conflicts_with_all = SETUP_ONLY_FLAGS)]
-    #[serde(default)]
-    pub uninstall_desktop_entry: bool,
-
-    /// Copy this Tessera to a permanent folder, or update an older Tessera that is already
-    /// installed, as the setup screen does
-    #[clap(long, value_parser, conflicts_with_all = SETUP_ONLY_FLAGS)]
-    #[serde(default)]
-    pub copy_to_permanent_folder: bool,
-
-    /// Replace a different file that is in the way of --copy-to-permanent-folder
-    #[clap(long, value_parser, requires = "copy_to_permanent_folder")]
-    #[serde(default)]
-    pub replace_existing: bool,
-
-    /// Make Tessera the default terminal, installing the desktop entry if it is missing, as the
-    /// setup screen does
-    #[clap(long, value_parser, conflicts_with_all = SETUP_ONLY_FLAGS)]
-    #[serde(default)]
-    pub make_default_terminal: bool,
-
-    /// Choose the keybinding preset (for example "unlock-first") and save it to the config file
+    /// Choose the built-in TMUX keymap ("default") or a custom preset and save it to the config file
     #[clap(long, value_name = "PRESET", value_parser, conflicts_with_all = SETUP_ONLY_FLAGS)]
     #[serde(default)]
     pub keybinding_preset: Option<String>,
@@ -351,22 +293,6 @@ const SETUP_ONLY_FLAGS: [&str; 9] = [
 ];
 
 impl Setup {
-    pub fn desktop_actions(&self) -> crate::desktop_integration::SetupActions {
-        crate::desktop_integration::SetupActions {
-            copy_to_permanent_folder: self.copy_to_permanent_folder,
-            install_desktop_entry: self.install_desktop_entry,
-            uninstall_desktop_entry: self.uninstall_desktop_entry,
-            make_default_terminal: self.make_default_terminal,
-        }
-    }
-    pub fn runs_setup_actions(&self) -> bool {
-        let actions = self.desktop_actions();
-        actions != crate::desktop_integration::SetupActions::default()
-            || self.keybinding_preset.is_some()
-    }
-}
-
-impl Setup {
     /// Entrypoint from main
     /// Merges options from the config file and the command line options
     /// into `[Options]`, the command line options superseding the layout
@@ -378,9 +304,25 @@ impl Setup {
     pub fn from_cli_args(
         cli_args: &CliArgs,
     ) -> Result<(Config, Option<LayoutInfo>, Options, Config, Options), ConfigError> {
+        Self::from_cli_args_with_file_contents(cli_args).map(
+            |(config, layout, options, without_layout, options_without_layout, _)| {
+                (
+                    config,
+                    layout,
+                    options,
+                    without_layout,
+                    options_without_layout,
+                )
+            },
+        )
+    }
+
+    pub(crate) fn from_cli_args_with_file_contents(
+        cli_args: &CliArgs,
+    ) -> Result<SetupWithFileContents, ConfigError> {
         // note that this can potentially exit the process
         Setup::handle_setup_commands(cli_args);
-        let config = Config::try_from(cli_args)?;
+        let (config, config_file_contents) = Config::from_cli_args_with_contents(cli_args)?;
         let cli_config_options = command_line_options(cli_args);
 
         let mut config_without_layout = config.clone();
@@ -396,27 +338,28 @@ impl Setup {
             }
         }
 
-        let config_options =
-            apply_themes_to_config(&mut config, cli_config_options.clone(), cli_args)?;
-        let config_options_without_layout = apply_themes_to_config(
-            &mut config_without_layout,
-            cli_config_options.clone(),
-            cli_args,
-        )?;
         if let Some(cli_config_options) = cli_config_options.as_ref() {
             for config in [&mut config, &mut config_without_layout] {
                 config.apply_command_line_keybinds(cli_config_options);
+                if let Some(mode) = cli_config_options.default_mode {
+                    config.apply_explicit_initial_input_mode(mode);
+                }
             }
         }
+        let config_options =
+            apply_themes_to_config(&mut config, cli_config_options.clone(), cli_args)?;
+        let config_options_without_layout =
+            apply_themes_to_config(&mut config_without_layout, cli_config_options, cli_args)?;
         fn apply_themes_to_config(
             config: &mut Config,
             cli_config_options: Option<Options>,
             cli_args: &CliArgs,
         ) -> Result<Options, ConfigError> {
-            let config_options = match cli_config_options {
+            let mut config_options = match cli_config_options {
                 Some(cli_config_options) => config.options.merge(cli_config_options),
                 None => config.options.clone(),
             };
+            config_options.default_mode = config.options.default_mode;
 
             config.themes = config.themes.merge(get_default_themes());
 
@@ -447,6 +390,7 @@ impl Setup {
             config_options,
             config_without_layout,
             config_options_without_layout,
+            config_file_contents,
         ))
     }
 
@@ -643,19 +587,7 @@ impl Setup {
 
         writeln!(&mut message, "[ARROW SEPARATOR]: {}", ARROW_SEPARATOR).unwrap();
         message.push_str(" Is the [ARROW_SEPARATOR] displayed correctly?\n");
-        message.push_str(" If not you may want to either start tessera with a compatible mode: 'tessera options --simplified-ui true'\n");
-        let mut hyperlink_compat = String::new();
-        hyperlink_compat.push_str(hyperlink_start);
-        hyperlink_compat.push_str("https://zellij.dev/documentation/compatibility.html#the-status-bar-fonts-dont-render-correctly");
-        hyperlink_compat.push_str(hyperlink_mid);
-        hyperlink_compat.push_str("https://zellij.dev/documentation/compatibility.html#the-status-bar-fonts-dont-render-correctly");
-        hyperlink_compat.push_str(hyperlink_end);
-        write!(
-            &mut message,
-            " Or check the font that is in use:\n {}\n",
-            hyperlink_compat
-        )
-        .unwrap();
+        message.push_str(" If not, use the simple top tab bar: 'tessera --new-session-with-layout tab-bar-simple'\n");
         message.push_str("[MOUSE INTERACTION]: \n");
         message.push_str(" Can be temporarily disabled through pressing the [SHIFT] key.\n");
         message.push_str(" If that doesn't fix any issues consider to disable the mouse handling of tessera: 'tessera options --mouse-mode false'\n");
@@ -870,13 +802,11 @@ impl Setup {
     }
 }
 
-/// The options given on the command line: by `tessera options`, or by `attach` or `terminal`
-/// followed by `options`. A relative keybinds preset path is made absolute against the current
-/// directory.
+/// Options from `tessera options` or `tessera attach … options`.
+/// Resolve relative keybinding preset paths against the current directory.
 pub fn command_line_options(cli_args: &CliArgs) -> Option<Options> {
     let attach_options = match &cli_args.command {
         Some(Command::Sessions(Sessions::Attach { args, .. })) => args.options.as_deref(),
-        Some(Command::Terminal(terminal_args)) => terminal_args.attach.options.as_deref(),
         _ => None,
     };
     let mut options = match (&cli_args.command, attach_options) {
@@ -899,7 +829,10 @@ mod setup_test {
     use insta::assert_snapshot;
     use std::path::PathBuf;
 
-    fn attach_options_from_the_command_line(config: &str, args: &[&str]) -> Options {
+    fn attach_config_from_the_command_line(
+        config: &str,
+        args: &[&str],
+    ) -> (crate::input::config::Config, Options) {
         use clap::Parser;
 
         let config_dir = tempfile::tempdir().unwrap();
@@ -922,7 +855,14 @@ mod setup_test {
             .stack_size(32 * 1024 * 1024)
             .spawn(move || {
                 let cli_args = CliArgs::try_parse_from(command_line).unwrap();
-                Setup::from_cli_args(&cli_args).unwrap().2
+                let (config, _, options, config_without_layout, options_without_layout) =
+                    Setup::from_cli_args(&cli_args).unwrap();
+                assert_eq!(config.options.default_mode, options.default_mode);
+                assert_eq!(
+                    config_without_layout.options.default_mode,
+                    options_without_layout.default_mode
+                );
+                (config, options)
             })
             .unwrap()
             .join()
@@ -931,7 +871,7 @@ mod setup_test {
 
     #[test]
     fn explicit_boolean_attach_options_win_over_the_config() {
-        let options = attach_options_from_the_command_line(
+        let (_, options) = attach_config_from_the_command_line(
             "mouse_mode true\npane_frames true\n",
             &["--mouse-mode", "true", "--pane-frames", "false"],
         );
@@ -940,8 +880,56 @@ mod setup_test {
     }
 
     #[test]
+    fn attach_cannot_start_in_a_retired_stock_mode_without_bindings() {
+        use crate::data::InputMode;
+
+        let (config, stock) =
+            attach_config_from_the_command_line("", &["--default-mode", "locked"]);
+        assert_eq!(stock.default_mode, Some(InputMode::Normal));
+        assert!(!config.to_string(false).contains("default_mode"));
+
+        let (config, missing_preset) = attach_config_from_the_command_line(
+            "default_mode \"locked\"\nkeybinds preset=\"missing\" {}\n",
+            &[],
+        );
+        assert_eq!(missing_preset.default_mode, Some(InputMode::Normal));
+        assert!(config.keybinds_layers.active.error.is_some());
+        assert!(config.to_string(false).contains("default_mode \"locked\""));
+
+        let (_, custom) = attach_config_from_the_command_line(
+            "keybinds { locked { bind \"Ctrl g\" { SwitchToMode \"Normal\"; }; }; }\n",
+            &["--default-mode", "locked"],
+        );
+        assert_eq!(custom.default_mode, Some(InputMode::Locked));
+    }
+
+    #[test]
+    fn attach_uses_a_custom_presets_startup_mode_unless_explicitly_overridden() {
+        use crate::data::InputMode;
+
+        let preset_dir = tempfile::tempdir().unwrap();
+        let preset = preset_dir.path().join("custom-locked.kdl");
+        std::fs::write(
+            &preset,
+            include_str!("test-fixtures/keybind-presets/custom-locked.kdl"),
+        )
+        .unwrap();
+        let arguments = ["--keybinds-preset", preset.to_str().unwrap()];
+        let (_, custom) = attach_config_from_the_command_line("", &arguments);
+        assert_eq!(custom.default_mode, Some(InputMode::Locked));
+
+        let (config, explicitly_normal) = attach_config_from_the_command_line(
+            "default_mode \"normal\"\n",
+            &[arguments[0], arguments[1], "--default-mode", "normal"],
+        );
+        assert_eq!(explicitly_normal.default_mode, Some(InputMode::Normal));
+        assert!(config.to_string(false).contains("default_mode \"normal\""));
+    }
+
+    #[test]
     fn a_relative_keybinds_preset_attach_option_is_resolved_against_the_current_directory() {
-        let options = attach_options_from_the_command_line("", &["--keybinds-preset", "./vim.kdl"]);
+        let (_, options) =
+            attach_config_from_the_command_line("", &["--keybinds-preset", "./vim.kdl"]);
         assert_eq!(
             options.keybinds_preset.map(PathBuf::from),
             Some(std::env::current_dir().unwrap().join("./vim.kdl"))
@@ -1140,14 +1128,14 @@ mod setup_test {
         assert_eq!(cwd, PathBuf::from(env!("CARGO_MANIFEST_DIR")));
 
         let cli_args = CliArgs {
-            layout: Some(PathBuf::from("assets/layouts/compact.kdl")),
+            layout: Some(PathBuf::from("assets/layouts/tab-bar.kdl")),
             ..Default::default()
         };
         let (_, layout_info, _, _, _) = Setup::from_cli_args(&cli_args).unwrap();
         let Some(LayoutInfo::File(layout_path, _)) = layout_info else {
             panic!("layout info has unexpected format: {:?}", &layout_info);
         };
-        let expected = cwd.join("assets/layouts/compact.kdl");
+        let expected = cwd.join("assets/layouts/tab-bar.kdl");
         assert_eq!(layout_path, expected.display().to_string());
     }
 
@@ -1159,14 +1147,14 @@ mod setup_test {
         assert_eq!(cwd, PathBuf::from(env!("CARGO_MANIFEST_DIR")));
 
         let cli_args = CliArgs {
-            layout: Some(PathBuf::from("assets/layouts/compact")),
+            layout: Some(PathBuf::from("assets/layouts/tab-bar")),
             ..Default::default()
         };
         let (_, layout_info, _, _, _) = Setup::from_cli_args(&cli_args).unwrap();
         let Some(LayoutInfo::File(layout_path, _)) = layout_info else {
             panic!("layout info has unexpected format");
         };
-        let expected = cwd.join("assets/layouts/compact");
+        let expected = cwd.join("assets/layouts/tab-bar");
         assert_eq!(layout_path, expected.display().to_string());
     }
 

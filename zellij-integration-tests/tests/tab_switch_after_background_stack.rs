@@ -42,12 +42,11 @@ fn new_pane_action(stacked: bool, no_focus: bool, tab_id: Option<usize>) -> CliA
 }
 
 fn open_new_tab_and_wait_for_prompt(zellij: &TestSession) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("second tab opened with prompt", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot.contains("Tab #2")
             && grid_snapshot.cursor_is_at(col(2).row(1))
     });
@@ -57,6 +56,7 @@ fn open_new_tab_and_wait_for_prompt(zellij: &TestSession) -> FakePtyHandle {
 #[test]
 fn moving_focus_into_a_tab_whose_focused_pane_was_stacked_in_the_background() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("stacked_pane_list true")
         .start();
     let first_pane = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -71,7 +71,7 @@ fn moving_focus_into_a_tab_whose_focused_pane_was_stacked_in_the_background() {
     let stacked_pane = zellij.expect_pty_spawn();
     stacked_pane.output(b"stacked-in-background\r\n$ ");
 
-    zellij.send_stdin(&keys::alt('h'));
+    zellij.send_stdin(b"\x00\x1bh");
     zellij.wait_until(
         "focus moved into the first tab and its stacked pane is shown",
         |grid_snapshot| grid_snapshot.contains("stacked-in-background"),
@@ -100,7 +100,9 @@ fn moving_focus_into_a_tab_whose_focused_pane_was_stacked_in_the_background() {
 
 #[test]
 fn new_pane_without_room_reports_failure_to_the_cli() {
-    let mut zellij = TestRunner::new(Size { cols: 8, rows: 6 }).start();
+    let mut zellij = TestRunner::new(Size { cols: 8, rows: 6 })
+        .with_top_bar()
+        .start();
     let first_pane = zellij.expect_pty_spawn();
     first_pane.output(PROMPT);
     zellij.wait_until("first pane rendered", |grid_snapshot| {

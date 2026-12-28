@@ -22,7 +22,6 @@ use super::mousebinds::Mousebinds;
 use super::options::Options;
 use super::plugins::{PluginAliases, PluginsConfigError};
 use super::session_suggestions::SessionSuggestionsConfig;
-use super::terminal::TerminalConfig;
 use super::theme::{Theme, Themes, UiConfig};
 use crate::cli::{CliArgs, Command};
 use crate::consts::{DEFAULT_LIGHT_THEME_NAME, DEFAULT_THEME_NAME};
@@ -50,7 +49,6 @@ pub struct Config {
     pub keybinds_layers: KeybindsLayers,
     #[serde(default, with = "shared_mousebinds")]
     pub mousebinds: Arc<Mousebinds>,
-    pub terminal: TerminalConfig,
     #[serde(default)]
     pub session_suggestions: SessionSuggestionsConfig,
     #[serde(default)]
@@ -229,7 +227,15 @@ impl TryFrom<&CliArgs> for Config {
     type Error = ConfigError;
 
     fn try_from(opts: &CliArgs) -> ConfigResult {
-        let mut config = Config::from_cli_args_without_keybinds_dir(opts)?;
+        Config::from_cli_args_with_contents(opts).map(|(config, _)| config)
+    }
+}
+
+impl Config {
+    pub(crate) fn from_cli_args_with_contents(
+        opts: &CliArgs,
+    ) -> Result<(Config, Option<String>), ConfigError> {
+        let (mut config, contents) = Config::from_cli_args_without_keybinds_dir(opts)?;
         let config_dir = opts
             .config_dir
             .clone()
@@ -238,20 +244,20 @@ impl TryFrom<&CliArgs> for Config {
             config.keybinds_layers.config_dir = config_dir;
             config.resolve_keybinds();
         }
-        Ok(config)
+        Ok((config, contents))
     }
-}
-
-impl Config {
-    fn from_cli_args_without_keybinds_dir(opts: &CliArgs) -> ConfigResult {
+    fn from_cli_args_without_keybinds_dir(
+        opts: &CliArgs,
+    ) -> Result<(Config, Option<String>), ConfigError> {
         if let Some(ref path) = opts.config {
             let default_config = Config::from_default_assets()?;
-            return Config::from_path(path, Some(default_config));
+            return Config::from_path_with_contents(path, Some(default_config))
+                .map(|(config, contents)| (config, Some(contents)));
         }
 
         if let Some(Command::Setup(ref setup)) = opts.command {
             if setup.clean {
-                return Config::from_default_assets();
+                return Config::from_default_assets().map(|config| (config, None));
             }
         }
 
@@ -264,12 +270,13 @@ impl Config {
             let path = config.join(DEFAULT_CONFIG_FILE_NAME);
             if path.exists() {
                 let default_config = Config::from_default_assets()?;
-                Config::from_path(&path, Some(default_config))
+                Config::from_path_with_contents(&path, Some(default_config))
+                    .map(|(config, contents)| (config, Some(contents)))
             } else {
-                Config::from_default_assets()
+                Config::from_default_assets().map(|config| (config, None))
             }
         } else {
-            Config::from_default_assets()
+            Config::from_default_assets().map(|config| (config, None))
         }
     }
 }
@@ -324,13 +331,19 @@ impl Config {
         }
     }
     pub fn from_path(path: &PathBuf, default_config: Option<Config>) -> ConfigResult {
+        Self::from_path_with_contents(path, default_config).map(|(config, _)| config)
+    }
+    pub fn from_path_with_contents(
+        path: &PathBuf,
+        default_config: Option<Config>,
+    ) -> Result<(Config, String), ConfigError> {
         match File::open(path) {
             Ok(mut file) => {
                 let mut kdl_config = String::new();
                 file.read_to_string(&mut kdl_config)
                     .map_err(|e| ConfigError::IoPath(e, path.to_path_buf()))?;
                 match Config::from_kdl(&kdl_config, default_config) {
-                    Ok(config) => Ok(config),
+                    Ok(config) => Ok((config, kdl_config)),
                     Err(ConfigError::KdlDeserializationError(kdl_error)) => {
                         let error_message = match kdl_error.kind {
                             kdl::KdlErrorKind::Context("valid node terminator") => {
@@ -393,7 +406,6 @@ impl Config {
         self.ui = self.ui.merge(other.ui);
         self.env = self.env.merge(other.env);
         self.context_menu = self.context_menu.merge(other.context_menu);
-        self.terminal = self.terminal.merge(other.terminal);
         self.session_suggestions = self.session_suggestions.merge(other.session_suggestions);
         self.attention = self.attention.merge(other.attention);
         Ok(())
@@ -476,9 +488,45 @@ impl WatcherErrorLog {
     }
 }
 
+/// The disk configuration as loaded at startup, before layout and CLI overrides.
+pub struct ConfigFileSnapshot {
+    pub(crate) contents: String,
+    pub(crate) config: Box<Config>,
+}
+
+pub async fn watch_config_file_changes_from_snapshot<F, Fut>(
+    config_file_path: PathBuf,
+    config_dir: Option<&Path>,
+    snapshot: Option<ConfigFileSnapshot>,
+    on_config_change: F,
+) where
+    F: Fn(Config) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    watch_config_file_changes_inner(
+        config_file_path,
+        config_dir,
+        Some(snapshot),
+        on_config_change,
+    )
+    .await;
+}
+
 pub async fn watch_config_file_changes<F, Fut>(
     config_file_path: PathBuf,
     config_dir: Option<&Path>,
+    on_config_change: F,
+) where
+    F: Fn(Config) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    watch_config_file_changes_inner(config_file_path, config_dir, None, on_config_change).await;
+}
+
+async fn watch_config_file_changes_inner<F, Fut>(
+    config_file_path: PathBuf,
+    config_dir: Option<&Path>,
+    startup_snapshot: Option<Option<ConfigFileSnapshot>>,
     on_config_change: F,
 ) where
     F: Fn(Config) -> Fut + Send + 'static,
@@ -499,6 +547,16 @@ pub async fn watch_config_file_changes<F, Fut>(
     use std::time::Duration;
     use tokio::sync::mpsc;
 
+    type WatchedConfig = (Config, Vec<PathBuf>, Option<PathBuf>, ConfigFileSnapshot);
+
+    enum EnrollmentCheckpoint {
+        Startup(Option<ConfigFileSnapshot>),
+        Published {
+            contents: String,
+            config: Box<Config>,
+        },
+    }
+
     fn cli_args_for_config(config_file_path: &Path, config_dir: Option<&Path>) -> CliArgs {
         CliArgs {
             config: Some(config_file_path.to_path_buf()),
@@ -510,10 +568,11 @@ pub async fn watch_config_file_changes<F, Fut>(
     fn load_config_and_watched_paths(
         config_file_path: &Path,
         config_dir: Option<&Path>,
-    ) -> Option<(Config, Vec<PathBuf>, Option<PathBuf>)> {
+    ) -> Option<WatchedConfig> {
         let cli_args_for_config = cli_args_for_config(config_file_path, config_dir);
-        Setup::from_cli_args(&cli_args_for_config)
-            .map(|(config, _, config_options, _, _)| {
+        Setup::from_cli_args_with_file_contents(&cli_args_for_config)
+            .ok()
+            .and_then(|(config, _, config_options, disk_config, _, contents)| {
                 let mut watched_paths = vec![];
                 let theme_dir = config_options.theme_dir.or_else(|| {
                     let config_dir = config_dir
@@ -534,9 +593,16 @@ pub async fn watch_config_file_changes<F, Fut>(
                     }
                 }
                 watched_paths.extend(keybinds_dir);
-                (config, watched_paths, missing_theme_dir)
+                Some((
+                    config,
+                    watched_paths,
+                    missing_theme_dir,
+                    ConfigFileSnapshot {
+                        contents: contents?,
+                        config: Box::new(disk_config),
+                    },
+                ))
             })
-            .ok()
     }
 
     fn event_is_for_config_file(event: &Event, config_file_path: &Path) -> bool {
@@ -555,9 +621,9 @@ pub async fn watch_config_file_changes<F, Fut>(
     async fn reload_config_after_change<F, Fut>(
         config_file_path: &Path,
         config_dir: Option<&Path>,
-        watched_paths: &[PathBuf],
+        watched_paths: Option<&[PathBuf]>,
         on_config_change: &F,
-    ) -> Option<bool>
+    ) -> Result<Option<EnrollmentCheckpoint>, ()>
     where
         F: Fn(Config) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send,
@@ -565,27 +631,36 @@ pub async fn watch_config_file_changes<F, Fut>(
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         if !config_file_path.exists() {
-            return None;
+            return Err(());
         }
 
-        let (new_config, new_watched_paths, _) =
+        let (new_config, new_watched_paths, _, disk) =
             match load_config_and_watched_paths(config_file_path, config_dir) {
                 Some(loaded) => loaded,
                 None => {
                     log::error!("Failed to reload config from {:?}", config_file_path);
-                    return None;
+                    return Err(());
                 },
             };
+        let checkpoint = (Some(new_watched_paths.as_slice()) != watched_paths).then(|| {
+            EnrollmentCheckpoint::Published {
+                contents: disk.contents,
+                config: Box::new(new_config.clone()),
+            }
+        });
         on_config_change(new_config).await;
-        Some(new_watched_paths.as_slice() != watched_paths)
+        Ok(checkpoint)
     }
 
     let mut error_log = WatcherErrorLog::default();
-    loop {
+    let mut checkpoint = startup_snapshot.map(EnrollmentCheckpoint::Startup);
+    'enroll: loop {
         if config_file_path.exists() {
             let (watched_paths, missing_theme_dir) =
                 load_config_and_watched_paths(config_file_path.as_path(), config_dir)
-                    .map(|(_, watched_paths, missing_theme_dir)| (watched_paths, missing_theme_dir))
+                    .map(|(_, watched_paths, missing_theme_dir, _)| {
+                        (watched_paths, missing_theme_dir)
+                    })
                     .unwrap_or_default();
             let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -593,7 +668,11 @@ pub async fn watch_config_file_changes<F, Fut>(
                 move |res: Result<Event, notify::Error>| {
                     let _ = tx.send(res);
                 },
-                WatcherConfig::default().with_poll_interval(Duration::from_secs(1)),
+                // PollWatcher records mtimes in whole seconds. Compare contents
+                // as well so fast edits and timestamp-preserving saves reload.
+                WatcherConfig::default()
+                    .with_poll_interval(Duration::from_secs(1))
+                    .with_compare_contents(true),
             ) {
                 Ok(watcher) => watcher,
                 Err(e) => {
@@ -617,6 +696,43 @@ pub async fn watch_config_file_changes<F, Fut>(
                 }
             }
 
+            if let Some(baseline) = &checkpoint {
+                if let Some((config, current_paths, current_missing_theme_dir, disk)) =
+                    load_config_and_watched_paths(&config_file_path, config_dir)
+                {
+                    let unchanged = match baseline {
+                        EnrollmentCheckpoint::Startup(previous) => {
+                            previous.as_ref().is_some_and(|previous| {
+                                disk.contents == previous.contents && disk.config == previous.config
+                            })
+                        },
+                        EnrollmentCheckpoint::Published {
+                            contents: previous,
+                            config: published,
+                        } => &disk.contents == previous && &config == published.as_ref(),
+                    };
+                    if unchanged {
+                        if current_paths != watched_paths
+                            || current_missing_theme_dir != missing_theme_dir
+                        {
+                            continue 'enroll;
+                        }
+                        checkpoint = None;
+                    } else {
+                        // Theme and preset files can change during publication,
+                        // even when the main configuration bytes stay the same.
+                        checkpoint = Some(EnrollmentCheckpoint::Published {
+                            contents: disk.contents,
+                            config: Box::new(config.clone()),
+                        });
+                        on_config_change(config).await;
+                        // Re-enroll after the callback: it can change both the
+                        // file and its watched paths while publication is pending.
+                        continue 'enroll;
+                    }
+                }
+            }
+
             loop {
                 let event_result = tokio::select! {
                     received = rx.recv() => match received {
@@ -629,13 +745,15 @@ pub async fn watch_config_file_changes<F, Fut>(
                             .map(|dir| dir.exists())
                             .unwrap_or(false);
                         if created {
-                            reload_config_after_change(
+                            if let Ok(next_checkpoint) = reload_config_after_change(
                                 config_file_path.as_path(),
                                 config_dir,
-                                &watched_paths,
+                                None,
                                 &on_config_change,
                             )
-                            .await;
+                            .await {
+                                checkpoint = next_checkpoint;
+                            }
                             break;
                         }
                         continue;
@@ -653,36 +771,31 @@ pub async fn watch_config_file_changes<F, Fut>(
                     },
                 };
 
-                if event_is_for_config_file(&event, config_file_path.as_path()) {
-                    if event.kind.is_remove() {
-                        break;
-                    }
+                if checkpoint.is_some() {
+                    continue 'enroll;
+                }
 
-                    if (event.kind.is_create() || event.kind.is_modify())
-                        && reload_config_after_change(
-                            config_file_path.as_path(),
-                            config_dir,
-                            &watched_paths,
-                            &on_config_change,
-                        )
-                        .await
-                        .unwrap_or(false)
-                    {
-                        break;
-                    }
-                } else if event_is_in_watched_paths(&event, &watched_paths)
-                    && (event.kind.is_remove() || event.kind.is_create() || event.kind.is_modify())
+                let config_event = event_is_for_config_file(&event, config_file_path.as_path());
+                if config_event && event.kind.is_remove() {
+                    break;
+                }
+                if (config_event || event_is_in_watched_paths(&event, &watched_paths))
+                    && (event.kind.is_create() || event.kind.is_modify() || event.kind.is_remove())
                 {
-                    let should_restart_watcher = reload_config_after_change(
+                    match reload_config_after_change(
                         config_file_path.as_path(),
                         config_dir,
-                        &watched_paths,
+                        Some(&watched_paths),
                         &on_config_change,
                     )
                     .await
-                    .unwrap_or(true);
-                    if should_restart_watcher {
-                        break;
+                    {
+                        Ok(Some(next_checkpoint)) => {
+                            checkpoint = Some(next_checkpoint);
+                            break;
+                        },
+                        Err(()) if !config_event => break,
+                        _ => {},
                     }
                 }
             }
@@ -931,6 +1044,9 @@ mod config_test {
             simplified_ui true
             theme "my cool theme"
             default_mode "locked"
+            keybinds {
+                locked { bind "Ctrl y" { SwitchToMode "Normal"; }; }
+            }
             default_shell "/path/to/my/shell"
             default_cwd "/path"
             default_layout "/path/to/my/layout.kdl"
@@ -1894,6 +2010,255 @@ mod config_test {
             reported,
             "a new preset should be reported while a dangling symlink is in the keybinds dir"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn config_watcher_reconciles_edits_before_enrollment_without_unchanged_callbacks() {
+        use std::time::Duration;
+
+        for initial_contents in [Some("scroll_buffer_size 1111\n"), None] {
+            for changed in [false, true] {
+                let tmp = tempdir().unwrap();
+                let path = tmp.path().join("config.kdl");
+                if let Some(contents) = initial_contents {
+                    std::fs::write(&path, contents).unwrap();
+                }
+                let snapshot = config_startup_snapshot(&path);
+                if changed {
+                    std::fs::write(&path, "scroll_buffer_size 2222\n").unwrap();
+                }
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let watcher = watch_config_file_changes_from_snapshot(
+                    path,
+                    Some(tmp.path()),
+                    snapshot,
+                    move |config| {
+                        let tx = tx.clone();
+                        async move {
+                            let _ = tx.send(config.options.scroll_buffer_size);
+                        }
+                    },
+                );
+                tokio::select! {
+                    biased;
+                    _ = watcher => panic!("the config watcher stopped unexpectedly"),
+                    _ = async {
+                        if changed {
+                            assert!(wait_for(&mut rx, |size| *size == Some(2222)).await,
+                                "an edit before watcher enrollment must reach the server's loaded configuration");
+                        }
+                        assert!(tokio::time::timeout(Duration::from_millis(2200), rx.recv()).await.is_err(),
+                            "an unchanged configuration must not trigger startup or repeated callbacks");
+                    } => {},
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn config_startup_snapshot(path: &Path) -> Option<ConfigFileSnapshot> {
+        crate::input::cli_assets::CliAssets {
+            config_file_path: Some(path.to_owned()),
+            config_dir: path.parent().map(Path::to_owned),
+            ..Default::default()
+        }
+        .load_config_and_layout_with_snapshot()
+        .2
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn config_watcher_retains_baseline_across_startup_watch_path_changes() {
+        let tmp = tempdir().unwrap();
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let contents = |dir: &Path, size| {
+            format!(
+                "theme_dir \"{}\"\nscroll_buffer_size {size}\n",
+                dir.display()
+            )
+        };
+        let path = tmp.path().join("config.kdl");
+        std::fs::write(&path, contents(&first, 1111)).unwrap();
+        let snapshot = config_startup_snapshot(&path);
+        std::fs::write(&path, contents(&second, 2222)).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let callback_path = path.clone();
+        let next_contents = contents(&first, 3333);
+        let watcher = watch_config_file_changes_from_snapshot(
+            path,
+            Some(tmp.path()),
+            snapshot,
+            move |config| {
+                if config.options.scroll_buffer_size == Some(2222) {
+                    // Edit while the first catch-up callback owns the handoff.
+                    std::fs::write(&callback_path, &next_contents).unwrap();
+                }
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(config.options.scroll_buffer_size);
+                }
+            },
+        );
+        tokio::select! {
+            biased;
+            _ = watcher => panic!("the config watcher stopped unexpectedly"),
+            _ = async {
+                assert!(wait_for(&mut rx, |size| *size == Some(2222)).await,
+                    "the startup edit must be published");
+                assert!(wait_for(&mut rx, |size| *size == Some(3333)).await,
+                    "an edit during callback and watcher replacement must not become an unreported baseline");
+                let current = Config::from_path(&tmp.path().join("config.kdl"), None).unwrap();
+                assert_eq!(current.options.scroll_buffer_size, Some(3333),
+                    "the last published configuration must match the current file");
+            } => {},
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn config_watcher_reconciles_edits_during_watch_path_replacement() {
+        let tmp = tempdir().unwrap();
+        let themes = tmp.path().join("other-themes");
+        std::fs::create_dir(&themes).unwrap();
+        let path = tmp.path().join("config.kdl");
+        let changed = format!(
+            "theme_dir \"{}\"\nscroll_buffer_size 2222\n",
+            themes.display()
+        );
+        std::fs::write(&path, "scroll_buffer_size 1111\n").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let callback_path = path.clone();
+        let watcher = watch_config_file_changes(path.clone(), Some(tmp.path()), move |config| {
+            let size = config.options.scroll_buffer_size;
+            if size == Some(2222) {
+                std::fs::write(&callback_path, "scroll_buffer_size 3333\n").unwrap();
+            }
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(size);
+            }
+        });
+        tokio::select! {
+            biased;
+            _ = watcher => panic!("the config watcher stopped unexpectedly"),
+            _ = async {
+                std::fs::write(path, changed).unwrap();
+                assert!(wait_for(&mut rx, |size| *size == Some(2222)).await);
+                assert!(wait_for(&mut rx, |size| *size == Some(3333)).await,
+                    "an edit during a regular reload must survive watcher replacement");
+            } => {},
+        }
+    }
+
+    #[test]
+    fn normalized_config_keeps_the_source_snapshot_from_its_parsed_read() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("config.kdl");
+        let contents = "scroll_buffer_size 1111\n";
+        std::fs::write(&path, contents).unwrap();
+        let args = CliArgs {
+            config: Some(path.clone()),
+            config_dir: Some(tmp.path().into()),
+            ..Default::default()
+        };
+        let (loaded, _, _, _, _, snapshot) =
+            crate::setup::Setup::from_cli_args_with_file_contents(&args).unwrap();
+        std::fs::write(path, "scroll_buffer_size 2222\n").unwrap();
+        assert_eq!(snapshot.as_deref(), Some(contents));
+        let parsed = Config::from_kdl(snapshot.as_deref().unwrap(), None).unwrap();
+        assert_eq!(
+            loaded.options.scroll_buffer_size, parsed.options.scroll_buffer_size,
+            "the checkpoint must describe the parsed configuration, not a later file read"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn config_watcher_reconciles_a_preset_edited_during_watch_path_replacement() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("config.kdl");
+        let preset = tmp.path().join("custom.kdl");
+        let original = include_str!("../test-fixtures/keybind-presets/custom-locked.kdl");
+        std::fs::write(&path, "scroll_buffer_size 1111\n").unwrap();
+        std::fs::write(&preset, original).unwrap();
+        let changed = format!("keybinds preset=\"{}\" {{}}\n", preset.display());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = watch_config_file_changes(path.clone(), Some(tmp.path()), move |config| {
+            let name = config.keybinds_layers.active.info.display_name;
+            if name == "Custom locked" {
+                std::fs::write(&preset, original.replace("Custom locked", "Updated preset"))
+                    .unwrap();
+            }
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(name);
+            }
+        });
+        tokio::select! {
+            biased;
+            _ = watcher => panic!("the config watcher stopped unexpectedly"),
+            _ = async {
+                std::fs::write(path, changed).unwrap();
+                assert!(wait_for(&mut rx, |name| name == "Custom locked").await);
+                assert!(wait_for(&mut rx, |name| name == "Updated preset").await,
+                    "an edit to a newly watched preset must survive watcher replacement");
+            } => {},
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn config_watcher_detects_content_changes_with_unchanged_timestamp() {
+        use std::time::{Duration, SystemTime};
+
+        let tmp = tempdir().unwrap();
+        let config_path = tmp.path().join("config.kdl");
+        let replacement = tmp.path().join("replacement.kdl");
+        std::fs::write(&config_path, "scroll_buffer_size 1111\n").unwrap();
+        std::fs::write(&replacement, "scroll_buffer_size 2222\n").unwrap();
+        let timestamp = SystemTime::now() + Duration::from_secs(60);
+        for path in [&config_path, &replacement] {
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(timestamp))
+                .unwrap();
+        }
+        assert_eq!(
+            std::fs::metadata(&config_path).unwrap().modified().unwrap(),
+            std::fs::metadata(&replacement).unwrap().modified().unwrap()
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher =
+            watch_config_file_changes(config_path.clone(), Some(tmp.path()), move |config| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(config.options.scroll_buffer_size);
+                }
+            });
+        tokio::select! {
+            // The watcher installs its initial snapshot synchronously before
+            // awaiting an event. Poll it first, so the edit happens after enrollment.
+            biased;
+            _ = watcher => panic!("the config watcher stopped unexpectedly"),
+            _ = async {
+                assert!(tokio::time::timeout(Duration::from_millis(1100), rx.recv()).await.is_err(),
+                    "enrolling an unchanged config must not trigger a reload");
+                // Atomic replacement removes any write/set-times interval that
+                // could accidentally expose a newer mtime to the polling thread.
+                std::fs::rename(&replacement, &config_path).unwrap();
+                assert!(wait_for(&mut rx, |size| *size == Some(2222)).await,
+                    "changed config contents must reload even when the timestamp is unchanged");
+                assert!(tokio::time::timeout(Duration::from_millis(2200), rx.recv()).await.is_err(),
+                    "unchanged contents must not cause repeated reloads");
+            } => {},
+        }
     }
 
     #[cfg(unix)]

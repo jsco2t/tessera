@@ -473,6 +473,9 @@ impl NativeBridge {
         is_background: bool,
         is_popup: bool,
     ) -> Result<(PluginId, ClientId)> {
+        if run.as_ref().is_some_and(RunPlugin::is_retired_bar) {
+            anyhow::bail!(super::RETIRED_BAR_MESSAGE);
+        }
         let PluginLoadOptions {
             tab_index,
             size,
@@ -3277,6 +3280,11 @@ impl NativeBridge {
                 .cloned(),
         )
     }
+    pub(super) fn shared_instance_id(&self, run_plugin: &RunPlugin) -> Option<PluginId> {
+        self.shared_keys
+            .get(&Self::shared_key_of(run_plugin))
+            .copied()
+    }
     fn load_shared_slot(
         &mut self,
         run: RunPlugin,
@@ -3547,7 +3555,7 @@ impl NativeBridge {
         if !self.module_is_shared(&plugin_config, skip_cache) {
             return None;
         }
-        let instance_id = *self.shared_keys.get(&Self::shared_key_of(run_plugin))?;
+        let instance_id = self.shared_instance_id(run_plugin)?;
         let info = self.shared_instances.get(&instance_id)?;
         let matching_slots: Vec<PluginId> = {
             let plugin_map = self.plugin_map.lock().unwrap();
@@ -3999,7 +4007,6 @@ pub fn check_event_permission(
         | Event::CommandFinished(..)
         | Event::GlobalAttentionUpdate(..)
         | Event::SessionHistoryUpdate(..)
-        | Event::DesktopIntegration(..)
         | Event::PluginSettingsEntries(..)
         | Event::ResolvedKeybinds(..)
         | Event::InputReceived => PermissionType::ReadApplicationState,

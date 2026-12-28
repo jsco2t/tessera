@@ -7,9 +7,6 @@ expression: fake_config_stringified
 // changing these requires a restart to take effect
 plugins {
     about location="zellij:about"
-    compact-bar location="zellij:bars" {
-        role "compact-bar"
-    }
     configuration location="zellij:configuration"
     context-menu location="zellij:context-menu"
     devtools location="zellij:devtools"
@@ -20,10 +17,8 @@ plugins {
     prompt location="zellij:prompt"
     session-manager location="zellij:session-manager"
     sidebar location="zellij:bars" {
+        auto_collapse_below "80"
         role "sidebar"
-    }
-    status-bar location="zellij:bars" {
-        role "status-bar"
     }
     strider location="zellij:strider"
     tab-bar location="zellij:bars" {
@@ -78,10 +73,8 @@ load_plugins {
 // 
 // explicit_theme_hue "dark"
  
-// Choose the base input mode of tessera.
-// Default: normal
-// 
-// default_mode "locked"
+// With custom keybindings, choose the base input mode Tessera uses after startup.
+// default_mode "normal"
  
 // Choose the path to the default shell that tessera will use for opening new panes
 // Default: $SHELL
@@ -119,6 +112,11 @@ load_plugins {
 //   - false
 // 
 // mouse_mode false
+
+// Reconnect to the most recently used available prior local session after disconnection or closure.
+// Disabled by default. History lasts for this client process (up to 20 sessions).
+// Deliberate Quit/Detach still exit to the terminal. See docs/session-reconnection.md.
+// reconnect_to_previous_session false
 
 // Prefix window titles with the server hostname: [hostname] Normal Window Title
 // Disabled by default. Missing hostnames leave the normal title unchanged.
@@ -277,7 +275,7 @@ load_plugins {
 // mirror_resizes_source_pane false
  
 // An extra key that gives typing back to a plugin while a live pane view inside it is taking the keyboard
-// Default: not set, Alt Enter, the inbox key or a click outside always do it (a key written twice means pressing it twice quickly)
+// Default: not set, Alt Enter, the Status key or a click outside always do it (a key written twice means pressing it twice quickly)
 // 
 // live_view_release_key "Ctrl Alt Home"
  
@@ -319,7 +317,7 @@ load_plugins {
 // 
 // show_release_notes false
  
-// Whether to offer the desktop integration setup screen when a new session starts
+// Whether to offer the keybinding chooser when writing the first configuration file
 // Default: true
 // 
 // show_setup_screen false
@@ -333,8 +331,8 @@ load_plugins {
 // mouse_scroll_resize false
  
 // Whether scrolling a pane implicitly enters and exits Scroll mode
-// default is true
-// scroll_mode_sync false
+// Tessera keeps the current input mode while scrolling by default.
+scroll_mode_sync false
  
 // Whether to enable mouse hover visual effects (frame highlight and help text)
 // default is true
@@ -414,7 +412,7 @@ load_plugins {
 // 
 // host_notification_protocol "auto"
  
-// Whether to show the other sessions indicator in the tab bar and compact bar
+// Whether to show the other sessions indicator in the tab bar and sidebar
 // default is true
 // session_indicator false
  
@@ -435,7 +433,7 @@ load_plugins {
 // Options:
 //   - "none" (Default)
 //   - "all"
-//   - one or more bar names, eg. "tab-bar" "status-bar"
+//   - one or more bar names, eg. "tab-bar" "sidebar"
 // 
 // bars_hidden_on_start "none"
  

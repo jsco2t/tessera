@@ -9,23 +9,19 @@ use crate::pages::{BulletinList, ComponentLine, Page, TextOrCustomRender};
 pub const MAX_TIP_INDEX: usize = crate::onboarding::LAST_ONBOARDING_TIP_INDEX;
 
 impl Page {
-    pub fn new_tip_screen(
-        link_executable: Rc<RefCell<String>>,
-        base_mode: Rc<RefCell<InputMode>>,
-        tip_index: usize,
-    ) -> Self {
+    pub fn new_tip_screen(link_executable: Rc<RefCell<String>>, tip_index: usize) -> Self {
         if tip_index == 0 {
             Page::tip_1(link_executable)
         } else if tip_index == 1 {
-            Page::tip_2(link_executable, base_mode)
+            Page::tip_2(link_executable)
         } else if tip_index == 2 {
             Page::tip_3(link_executable)
         } else if tip_index == 3 {
-            Page::tip_4(link_executable, base_mode)
+            Page::tip_4(link_executable)
         } else if tip_index == 4 {
             Page::tip_5(link_executable)
         } else if tip_index == 5 {
-            Page::tip_6(link_executable, base_mode)
+            Page::tip_6(link_executable)
         } else if tip_index == 6 {
             Page::tip_7(link_executable)
         } else if tip_index == 7 {
@@ -33,21 +29,19 @@ impl Page {
         } else if tip_index == 8 {
             Page::tip_9(link_executable)
         } else if tip_index == 9 {
-            Page::tip_10(link_executable, base_mode)
+            Page::tip_10(link_executable)
         } else if tip_index == 10 {
             Page::tip_11(link_executable)
         } else if tip_index == 11 {
-            Page::tip_12(link_executable, base_mode)
-        } else if tip_index == crate::onboarding::DESKTOP_TIP_INDEX {
-            Page::tip_desktop_app()
-        } else if tip_index == crate::onboarding::DESKTOP_TIP_INDEX + 1 {
-            Page::tip_inbox_keys(base_mode)
-        } else if tip_index == crate::onboarding::DESKTOP_TIP_INDEX + 2 {
-            Page::tip_pane_controls(base_mode)
-        } else if tip_index == crate::onboarding::DESKTOP_TIP_INDEX + 3 {
+            Page::tip_12(link_executable)
+        } else if tip_index == crate::onboarding::FIRST_ONBOARDING_TIP_INDEX {
+            Page::tip_inbox_keys()
+        } else if tip_index == crate::onboarding::FIRST_ONBOARDING_TIP_INDEX + 1 {
+            Page::tip_pane_controls()
+        } else if tip_index == crate::onboarding::FIRST_ONBOARDING_TIP_INDEX + 2 {
             Page::tip_run_notify()
-        } else if tip_index == crate::onboarding::DESKTOP_TIP_INDEX + 4 {
-            Page::tip_session_history(base_mode)
+        } else if tip_index == crate::onboarding::FIRST_ONBOARDING_TIP_INDEX + 3 {
+            Page::tip_session_history()
         } else {
             Page::tip_1(link_executable)
         }
@@ -96,7 +90,7 @@ impl Page {
                 tips_help_text(hovering_over_link)
             }))
     }
-    pub fn tip_2(link_executable: Rc<RefCell<String>>, base_mode: Rc<RefCell<InputMode>>) -> Self {
+    pub fn tip_2(link_executable: Rc<RefCell<String>>) -> Self {
         Page::new()
             .main_screen()
             .with_title(Text::from("Tessera Tip #2").color_range(0, ..))
@@ -114,22 +108,10 @@ impl Page {
                 ])
             ])
             .with_paragraph(vec![ComponentLine::new(vec![
-                match *base_mode.borrow() {
-                    InputMode::Locked => {
-                        ActiveComponent::new(TextOrCustomRender::Text(
-                            Text::from("While focused on a terminal pane: Ctrl g + s + e")
-                                .color_range(0, 34..=39)
-                                .color_indices(0, vec![43, 47])
-                        ))
-                    },
-                    _ => {
-                        ActiveComponent::new(TextOrCustomRender::Text(
-                            Text::from("While focused on a terminal pane: Ctrl s + e")
-                                .color_range(0, 34..=39)
-                                .color_indices(0, vec![43])
-                        ))
-                    }
-                }
+                ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("While focused on a terminal pane, press Ctrl+Space, then e.")
+                        .color_substring(3, "Ctrl+Space, then e"),
+                )),
             ])])
             .with_paragraph(vec![ComponentLine::new(vec![
                 ActiveComponent::new(TextOrCustomRender::Text(support_the_developer_text())),
@@ -156,11 +138,9 @@ impl Page {
                     Text::from("Want to make your floating pane bigger?"),
                 ))]),
                 ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
-                    Text::from(
-                        "You can switch to the ENLARGED layout with Alt ] while focused on it.",
-                    )
-                    .color_range(2, 22..=29)
-                    .color_range(0, 43..=47),
+                    Text::from("Switch to the ENLARGED layout with Ctrl+Space, then Space.")
+                        .color_substring(2, "ENLARGED")
+                        .color_substring(3, "Ctrl+Space, then Space"),
                 ))]),
             ])
             .with_paragraph(vec![ComponentLine::new(vec![
@@ -179,7 +159,7 @@ impl Page {
                 tips_help_text(hovering_over_link)
             }))
     }
-    fn tip_4(link_executable: Rc<RefCell<String>>, base_mode: Rc<RefCell<InputMode>>) -> Page {
+    fn tip_4(link_executable: Rc<RefCell<String>>) -> Page {
         Page::new()
             .main_screen()
             .with_title(Text::from("Tessera tip #4").color_range(0, ..))
@@ -200,15 +180,10 @@ impl Page {
                         Text::from("With a mouse click on their top right corner")
                             .color_range(3, 7..=17),
                     )),
-                    ActiveComponent::new(TextOrCustomRender::Text(match *base_mode.borrow() {
-                        InputMode::Locked => Text::from("With Ctrl g + p + i")
-                            .color_range(3, 5..=10)
-                            .color_range(3, 14..15)
-                            .color_range(3, 18..19),
-                        _ => Text::from("With Ctrl p + i")
-                            .color_range(3, 5..=10)
-                            .color_range(3, 14..15),
-                    })),
+                    ActiveComponent::new(TextOrCustomRender::Text(
+                        Text::from("With Ctrl+Space, then Shift+i")
+                            .color_substring(3, "Ctrl+Space, then Shift+i"),
+                    )),
                 ]),
             )
             .with_paragraph(vec![
@@ -247,26 +222,21 @@ impl Page {
             .with_bulletin_list(BulletinList::new(Text::from("To try it out:").color_range(2, ..))
                 .with_items(vec![
                     ActiveComponent::new(TextOrCustomRender::Text(
-                            Text::from("Hide this pane with Alt f (you can bring it back with Alt f again)")
-                                .color_range(3, 20..=24)
-                                .color_range(3, 54..=58)
+                            Text::from("Hide or show floating panes with Ctrl+Space, then f.")
+                                .color_substring(3, "Ctrl+Space, then f")
                     )),
                     ActiveComponent::new(TextOrCustomRender::Text(
-                            Text::from("Open 4-5 panes with Alt n")
-                                .color_range(3, 20..=24)
+                            Text::from("Open more tiled panes with Ctrl+Space, then Alt+n.")
+                                .color_substring(3, "Ctrl+Space, then Alt+n")
                     )),
                     ActiveComponent::new(TextOrCustomRender::Text(
-                            Text::from("Press Alt + until you reach full screen")
-                                .color_range(3, 6..=10)
+                            Text::from("Press Ctrl+Space, then r to resize. Use + or - to resize, then Esc.")
+                                .color_substring(3, "Ctrl+Space, then r")
+                                .color_substring(3, "Esc")
                     )),
                     ActiveComponent::new(TextOrCustomRender::Text(
-                            Text::from("Press Alt - until you are back at the original state")
-                                .color_range(3, 6..=10)
-                    )),
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                            Text::from("You can always snap back to the built-in swap layouts with Alt <[]>")
-                                .color_range(3, 59..=61)
-                                .color_range(3, 64..=65)
+                            Text::from("Return to swap layouts with Ctrl+Space, then Space.")
+                                .color_substring(3, "Ctrl+Space, then Space")
                     )),
                 ])
             )
@@ -305,52 +275,23 @@ impl Page {
                 tips_help_text(hovering_over_link)
             }))
     }
-    pub fn tip_6(link_executable: Rc<RefCell<String>>, base_mode: Rc<RefCell<InputMode>>) -> Page {
+    pub fn tip_6(link_executable: Rc<RefCell<String>>) -> Page {
         Page::new()
             .main_screen()
             .with_title(Text::from("Tessera Tip #6").color_range(0, ..))
             .with_paragraph(vec![
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(Text::from("Are the Tessera keybindings colliding with other applications for you?")))
-                ]),
-            ])
-            .with_bulletin_list(BulletinList::new(Text::from("Check out the non-colliding keybindings preset:"))
-                .with_items(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                            match *base_mode.borrow() {
-                                InputMode::Locked => {
-                                    Text::from("Open the Tessera configuration with Ctrl g + o + c")
-                                        .color_range(3, 35..=40)
-                                        .color_indices(3, vec![44, 48])
-                                },
-                                _ => {
-                                    Text::from("Open the Tessera configuration with Ctrl o + c")
-                                        .color_range(3, 35..=40)
-                                        .color_indices(3, vec![44])
-                                }
-                            }
-                    )),
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                            Text::from("Press TAB to go to Change Mode Behavior")
-                                .color_range(3, 6..=9)
-                    )),
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                            Text::from("Select non-colliding temporarily with ENTER or permanently with Ctrl a")
-                                .color_range(3, 38..=42)
-                                .color_range(3, 64..=69)
-                    )),
-                ])
-            )
-            .with_paragraph(vec![
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("For more details, see: ")
-                            .color_range(2, ..)
-                    )),
-                    ActiveComponent::new(TextOrCustomRender::Text(Text::from("https://zellij.dev/tutorials/colliding-keybindings")))
-                        .with_hover(TextOrCustomRender::CustomRender(Box::new(colliding_keybindings_link_selected), Box::new(colliding_keybindings_link_selected_len)))
-                        .with_left_click_action(ClickAction::new_open_link("https://zellij.dev/tutorials/colliding-keybindings".to_owned(), link_executable.clone()))
-                ])
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("Tessera’s bundled shortcuts start with Ctrl+Space.")
+                        .color_substring(3, "Ctrl+Space"),
+                ))]),
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("Press Ctrl+Space twice to send it to the focused pane.")
+                        .color_substring(3, "Ctrl+Space"),
+                ))]),
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("To edit shortcuts, open settings with Ctrl+Space, then Alt+c.")
+                        .color_substring(3, "Ctrl+Space, then Alt+c"),
+                ))]),
             ])
             .with_paragraph(vec![ComponentLine::new(vec![
                 ActiveComponent::new(TextOrCustomRender::Text(support_the_developer_text())),
@@ -432,18 +373,13 @@ impl Page {
             .main_screen()
             .with_title(Text::from("Tessera Tip #8").color_range(0, ..))
             .with_paragraph(vec![
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("If you change the pane focus with Alt + <←↓↑→> or Alt + <hjkl> beyond the")
-                            .color_range(0, 34..=36)
-                            .color_range(2, 40..=45)
-                            .color_range(0, 50..=52)
-                            .color_range(2, 56..=61)
-                    ))
-                ]),
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(Text::from("right or left side of the screen, the next or previous tab will be focused.")))
-                ]),
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("Use Ctrl+Space, then Alt+h or Alt+l to move focus left or right.")
+                        .color_substring(3, "Ctrl+Space, then Alt+h or Alt+l"),
+                ))]),
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("Moving past the edge goes to the previous or next tab."),
+                ))]),
             ])
             .with_paragraph(vec![ComponentLine::new(vec![
                 ActiveComponent::new(TextOrCustomRender::Text(support_the_developer_text())),
@@ -535,7 +471,7 @@ impl Page {
                 tips_help_text(hovering_over_link)
             }))
     }
-    pub fn tip_10(link_executable: Rc<RefCell<String>>, base_mode: Rc<RefCell<InputMode>>) -> Page {
+    pub fn tip_10(link_executable: Rc<RefCell<String>>) -> Page {
         Page::new()
             .main_screen()
             .with_title(Text::from("Tessera Tip #10").color_range(0, ..))
@@ -562,15 +498,10 @@ impl Page {
                 ]),
             )
             .with_paragraph(vec![ComponentLine::new(vec![ActiveComponent::new(
-                TextOrCustomRender::Text(match *base_mode.borrow() {
-                    InputMode::Locked => Text::from("Check it out with: Ctrl g + o + w")
-                        .color_substring(3, "Ctrl g")
-                        .color_nth_substring(3, "o", 1)
-                        .color_last_substring(3, "w"),
-                    _ => Text::from("Check it out with: Ctrl o + w")
-                        .color_substring(3, "Ctrl o")
-                        .color_last_substring(3, "w"),
-                }),
+                TextOrCustomRender::Text(
+                    Text::from("Open it with Ctrl+Space, then o.")
+                        .color_substring(3, "Ctrl+Space, then o"),
+                ),
             )])])
             .with_paragraph(vec![ComponentLine::new(vec![ActiveComponent::new(
                 TextOrCustomRender::Text(
@@ -599,37 +530,25 @@ impl Page {
             .main_screen()
             .with_title(Text::from("Tessera Tip #11").color_range(0, ..))
             .with_paragraph(vec![
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("You can change the arrangement of panes on screen with Alt + []")
-                            .color_range(0, 55..=57)
-                            .color_range(2, 61..=62)
-                    )),
-                ]),
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("This works with tiled or floating panes, depending which is visible.")
-                    ))
-                ])
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from(
+                        "Press Ctrl+Space, then Space or Shift+Space to cycle pane layouts.",
+                    )
+                    .color_substring(3, "Ctrl+Space, then Space or Shift+Space"),
+                ))]),
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from(
+                        "This works with tiled or floating panes, depending which is visible.",
+                    ),
+                ))]),
             ])
             .with_paragraph(vec![
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("Resizing or splitting a pane breaks out of this arrangement. It is then possible")
-                    )),
-                ]),
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("to snap back by pressing Alt + [] once more. This status can be seen")
-                            .color_range(0, 25..=27)
-                            .color_range(2, 31..=32)
-                    )),
-                ]),
-                ComponentLine::new(vec![
-                    ActiveComponent::new(TextOrCustomRender::Text(
-                        Text::from("on the top right corner of the screen.")
-                    )),
-                ]),
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("Resizing or splitting a pane changes the arrangement."),
+                ))]),
+                ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
+                    Text::from("Use the same shortcut to return to a swap layout."),
+                ))]),
             ])
             .with_paragraph(vec![ComponentLine::new(vec![
                 ActiveComponent::new(TextOrCustomRender::Text(support_the_developer_text())),
@@ -647,7 +566,7 @@ impl Page {
                 tips_help_text(hovering_over_link)
             }))
     }
-    pub fn tip_12(link_executable: Rc<RefCell<String>>, base_mode: Rc<RefCell<InputMode>>) -> Page {
+    pub fn tip_12(link_executable: Rc<RefCell<String>>) -> Page {
         Page::new()
             .main_screen()
             .with_title(Text::from("Tessera Tip #12").color_range(0, ..))
@@ -659,19 +578,8 @@ impl Page {
                 ]),
                 ComponentLine::new(vec![
                     ActiveComponent::new(TextOrCustomRender::Text(
-                            match *base_mode.borrow() {
-                                InputMode::Locked => {
-                                    Text::from("Check it out with: Ctrl g + o + p")
-                                        .color_substring(3, "Ctrl g")
-                                        .color_nth_substring(3, "o", 1)
-                                        .color_last_substring(3, "p")
-                                },
-                                _ => {
-                                    Text::from("Check it out with: Ctrl o + p")
-                                        .color_substring(3, "Ctrl o")
-                                        .color_last_substring(3, "p")
-                                }
-                            }
+                        Text::from("Open it with Ctrl+Space, then Shift+p.")
+                            .color_substring(3, "Ctrl+Space, then Shift+p"),
                     )),
                 ]),
             ])
@@ -787,19 +695,6 @@ fn stacked_resize_screencast_link_selected_len() -> usize {
     45
 }
 
-fn colliding_keybindings_link_selected(x: usize, y: usize) -> usize {
-    zellij_tile::component_print!(
-        "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://zellij.dev/tutorials/colliding-keybindings",
-        y + 1,
-        x + 1
-    );
-    51
-}
-
-fn colliding_keybindings_link_selected_len() -> usize {
-    51
-}
-
 fn theme_link_selected(x: usize, y: usize) -> usize {
     zellij_tile::component_print!(
         "\u{1b}[{};{}H\u{1b}[m\u{1b}[1;4mhttps://zellij.dev/documentation/themes",
@@ -858,5 +753,31 @@ fn tips_help_text(hovering_over_link: bool) -> Text {
             .color_range(1, 6..=10)
             .color_range(1, 23..=26)
             .color_range(1, 43..=50)
+    }
+}
+
+#[cfg(test)]
+mod stock_tmux_tip_tests {
+    use super::*;
+
+    #[test]
+    fn usage_tips_describe_the_bundled_prefix_and_commands() {
+        let onboarding = crate::onboarding::FIRST_ONBOARDING_TIP_INDEX;
+        for (tip, chord) in [
+            (1, "Ctrl+Space, then e"),
+            (3, "Ctrl+Space, then Shift+i"),
+            (5, "Ctrl+Space, then Alt+c"),
+            (9, "Ctrl+Space, then o"),
+            (11, "Ctrl+Space, then Shift+p"),
+            (onboarding, "Ctrl+Space, then i"),
+            (onboarding + 1, "Ctrl+Space, then Shift+v"),
+            (onboarding + 3, "Ctrl+Space, then Shift+Tab"),
+        ] {
+            let page = Page::new_tip_screen(Rc::new(RefCell::new(String::new())), tip);
+            assert!(
+                format!("{page:?}").contains(chord),
+                "tip {tip} must show {chord}"
+            );
+        }
     }
 }

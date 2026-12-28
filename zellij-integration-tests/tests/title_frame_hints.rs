@@ -15,6 +15,7 @@ fn start_zellij_with_mouse() -> TestSession {
         cols: 120,
         rows: 24,
     })
+    .with_top_bar()
     .with_config("mouse_mode true\nadvanced_mouse_actions true\nmouse_hover_effects true")
     .start()
 }
@@ -33,12 +34,13 @@ fn two_pane_session_with_config(config: &str) -> (TestSession, FakePtyHandle, Fa
         cols: 120,
         rows: 24,
     })
+    .with_top_bar()
     .with_config(config)
     .start();
     let left_terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     let right_terminal = split_right_and_wait_for_prompt(&zellij);
     zellij.wait_until("two panes settled in locked base mode", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.tab_bar_appears()
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.tab_bar_appears()
     });
     (zellij, left_terminal, right_terminal)
 }
@@ -48,23 +50,23 @@ fn full_frame_two_pane_session_with_handles(
     config: &str,
 ) -> (TestSession, FakePtyHandle, FakePtyHandle) {
     let zellij = TestRunner::new(Size { cols, rows: 24 })
+        .with_top_bar()
         .with_config(config)
         .start();
     let left_terminal = zellij.expect_pty_spawn();
     left_terminal.output(PROMPT);
     zellij.wait_until("first full-frame pane rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot.contains("┌")
             && grid_snapshot.contains("$ ")
     });
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let right_terminal = zellij.expect_pty_spawn();
     right_terminal.output(PROMPT);
     zellij.wait_until("two full-frame panes rendered", |grid_snapshot| {
         grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains("Pane #2")
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.workspace_interface_appears()
     });
     (zellij, left_terminal, right_terminal)
 }
@@ -82,7 +84,7 @@ fn two_pane_session_with_handles() -> (TestSession, FakePtyHandle, FakePtyHandle
     let left_terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     let right_terminal = split_right_and_wait_for_prompt(&zellij);
     zellij.wait_until("two panes settled in locked base mode", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.tab_bar_appears()
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.tab_bar_appears()
     });
     (zellij, left_terminal, right_terminal)
 }
@@ -145,7 +147,7 @@ fn hint_only_re_fires_when_entering_a_different_pane() {
     zellij.send_stdin(&sgr_motion(ALTERNATE_FOCUSED_PANE_COLUMN, HOVER_LINE));
     let after_within_pane_motion = zellij.wait_until(
         "a render settles after within-pane motion",
-        |grid_snapshot| grid_snapshot.status_bar_appears(),
+        |grid_snapshot| grid_snapshot.workspace_interface_appears(),
     );
     assert!(
         !after_within_pane_motion.contains("resize"),
@@ -182,12 +184,6 @@ fn full_frame_help_renders_on_the_pane_not_the_tab_bar() {
         "in full-frame mode the resize help belongs on the pane frame, not the tab bar:\n{}",
         grid_snapshot.text
     );
-    let status_bar = grid_snapshot.lines().last().cloned().unwrap();
-    assert!(
-        !status_bar.contains("resize"),
-        "in full-frame mode the resize help belongs on the pane frame, not the status bar:\n{}",
-        grid_snapshot.text
-    );
 
     zellij.quit();
 }
@@ -211,7 +207,7 @@ fn resize_hint_absent_with_a_single_pane() {
         "resize hint cleared once a single pane remains",
         |grid_snapshot| {
             !grid_snapshot.contains("LEFT_PANE_MARKER")
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.workspace_interface_appears()
                 && !grid_snapshot.contains("resize")
         },
     );
@@ -325,17 +321,17 @@ fn resize_hint_absent_in_fullscreen() {
     let (mut zellij, _left_terminal, _right_terminal) =
         full_frame_two_pane_session_with_handles(120, FULL_FRAME_CONFIG);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'z']);
     zellij.wait_until("focused pane entered fullscreen", |grid_snapshot| {
-        grid_snapshot.contains("(FULLSCREEN)") && grid_snapshot.contains("LOCK")
+        grid_snapshot.contains("(FULLSCREEN)") && grid_snapshot.lines()[0].contains(" NORMAL ")
     });
 
     zellij.send_stdin(&sgr_motion(FOCUSED_PANE_COLUMN, HOVER_LINE));
     zellij.send_stdin(&sgr_motion(ALTERNATE_FOCUSED_PANE_COLUMN, HOVER_LINE));
-    let grid_snapshot = zellij
-        .wait_until("fullscreen stays settled after hovering", |grid_snapshot| {
-            grid_snapshot.contains("(FULLSCREEN)") && grid_snapshot.contains("LOCK")
+    let grid_snapshot =
+        zellij.wait_until("fullscreen stays settled after hovering", |grid_snapshot| {
+            grid_snapshot.contains("(FULLSCREEN)")
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
         });
     assert!(
         !grid_snapshot.contains("resize"),

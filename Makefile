@@ -16,8 +16,8 @@ EXEEXT ?= $(if $(filter Windows_NT,$(OS)),.exe,)
 TESSERA_BIN = $(CARGO_TARGET_DIR)/debug/tessera$(EXEEXT)
 XTASK = $(CARGO) run $(CARGO_FLAGS) --package xtask --
 
-.PHONY: help build build-release build-cli build-check build-e2e run \
-	test test-unit test-integration test-integration-debug test-desktop test-e2e \
+.PHONY: help build build-release build-check build-e2e run \
+	test test-unit test-integration test-integration-debug test-e2e \
 	test-smoke test-packaging test-fish _require-nextest \
 	lint lint-format lint-clippy format \
 	dependencies dependencies-tools dependencies-test \
@@ -30,14 +30,11 @@ help: ## Show target families and descriptions (default)
 		END { print "\nSee CONTRIBUTING.md for prerequisites, arguments and examples." }' $(MAKEFILE_LIST)
 
 ## Build and run
-build: ## Build both default binaries and their native components in debug mode
-	$(CARGO) build $(CARGO_FLAGS) --bins $(ARGS)
+build: ## Build Tessera and its bundled components in debug mode
+	$(CARGO) build $(CARGO_FLAGS) --bin tessera $(ARGS)
 
-build-release: ## Build both default binaries with the release profile
-	$(CARGO) build $(CARGO_FLAGS) --release --bins $(ARGS)
-
-build-cli: ## Build the CLI without the desktop terminal (keep vendored curl)
-	$(CARGO) build $(CARGO_FLAGS) --bin tessera --no-default-features --features vendored_curl $(ARGS)
+build-release: ## Build Tessera with the release profile
+	$(CARGO) build $(CARGO_FLAGS) --release --bin tessera $(ARGS)
 
 build-check: ## Check all workspace targets without producing executables
 	$(CARGO) check $(CARGO_FLAGS) --workspace --all-targets $(ARGS)
@@ -60,16 +57,13 @@ test-integration: _require-nextest ## Run whole-app integration tests with proce
 test-integration-debug: _require-nextest ## Run integration tests without optimizing dependencies
 	$(XTASK) integration-test --no-opt -- $(ARGS)
 
-test-desktop: _require-nextest ## Run Linux desktop tests; require Xvfb and desktop libraries
-	ZELLIJ_REQUIRE_DESKTOP_TESTS=1 $(XTASK) integration-test -- --test desktop_app $(ARGS)
-
 test-e2e: build-e2e ## Run the five active root SSH cases; requires the disposable SSH container
 	$(CARGO) test $(CARGO_FLAGS) -p tessera --lib --no-default-features $(ARGS) tests::e2e::cases:: -- --ignored --nocapture --test-threads=1 $(TEST_ARGS)
 
 test-smoke: build ## Run the real PTY launch, pane, detach/reattach and isolation smoke test
 	$(PYTHON) tests/tessera_smoke.py "$(TESSERA_BIN)"
 
-test-packaging: build ## Check desktop metadata and stage/extract a Debian package (Linux)
+test-packaging: build ## Check installer inputs and verify a Debian package round trip (Linux)
 	$(PYTHON) tests/tessera_packaging.py "$(TESSERA_BIN)"
 
 test-fish: build ## Check Fish completion coexistence with upstream in both load orders
@@ -110,7 +104,7 @@ generate-proto: ## Regenerate checked-in protobuf bindings (requires protoc)
 generate-manpages: ## Generate man pages under the Cargo target directory
 	$(XTASK) manpage
 
-generate-icons: ## Regenerate application icons and installer artwork from logo.svg
+generate-icons: ## Regenerate the project logo and Windows installer artwork from logo.svg
 	$(PYTHON) assets/generate-icons.py
 
 ## Clean

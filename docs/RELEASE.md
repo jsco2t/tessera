@@ -14,7 +14,7 @@ From the repository root, use the pinned Rust toolchain and build the intended
 features and target:
 
 ```sh
-cargo build --locked --release --bin tessera --bin tessera-terminal
+cargo build --locked --release --bin tessera
 cargo fmt --all -- --check
 cargo xtask test
 target/release/tessera --version
@@ -33,8 +33,8 @@ target/release/tessera setup --generate-man-pages /tmp/tessera-man
 Review `.github/workflows/release.yml`, installer metadata and archive contents
 for the chosen target. `cargo xtask ci build-release` builds a native release;
 `cargo xtask ci cross <target-triple>` is available for configured cross targets.
-Linux desktop assets and validation tools are documented in
-[PACKAGING_DESKTOP.md](PACKAGING_DESKTOP.md).
+On Linux, run `make test-packaging` to verify the CLI package stages and
+extracts with the expected files and license notice.
 
 ## Publishing requires separate maintainer work
 
@@ -48,6 +48,6 @@ before using any publishing workflow. Review the actual `cargo xtask publish
 Repository renaming and redirects, release hosting, package recipes, installer
 feeds, signing/notarization, and fork-specific screenshots or documentation all
 need separate maintainer coordination. The migration guide lists those
-[external follow-ups](MIGRATION.md#desktop-identity-and-external-follow-ups).
+[external follow-ups](MIGRATION.md#external-follow-ups).
 Upstream releases and package recipes remain upstream references rather than
 Tessera downloads.

@@ -715,7 +715,7 @@ pub fn poll_server(server: SavedRemoteServer) -> PolledServer {
         },
         Err(RemoteError::Status(404)) => {
             polled.read_only = sessions.read_only;
-            polled.last_error = Some("This server is too old to share its inbox".to_owned());
+            polled.last_error = Some("This server is too old to share its Status items".to_owned());
         },
         Err(e) => {
             polled.status = status_of(&e);

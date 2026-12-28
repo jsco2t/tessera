@@ -8,7 +8,7 @@ pub struct EventNameList {
 pub struct Event {
     #[prost(enumeration = "EventType", tag = "1")]
     pub name: i32,
-    #[prost(oneof = "event::Payload", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 63, 64, 65, 66, 67, 68, 69")]
+    #[prost(oneof = "event::Payload", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 63, 64, 65, 66, 67, 68, 69")]
     pub payload: ::core::option::Option<event::Payload>,
 }
 /// Nested message and enum types in `Event`.
@@ -125,8 +125,6 @@ pub mod event {
         GlobalAttentionUpdatePayload(super::GlobalAttentionUpdatePayload),
         #[prost(message, tag = "60")]
         SessionHistoryUpdatePayload(super::SessionHistoryUpdatePayload),
-        #[prost(string, tag = "61")]
-        DesktopIntegrationPayload(::prost::alloc::string::String),
         #[prost(message, tag = "63")]
         LiveViewStateChangedPayload(super::LiveViewStateChangedPayload),
         #[prost(message, tag = "64")]
@@ -566,8 +564,6 @@ pub struct ContextMenuPayload {
     pub client_id: u32,
     #[prost(message, repeated, tag = "10")]
     pub entries: ::prost::alloc::vec::Vec<ContextMenuEntry>,
-    #[prost(string, optional, tag = "11")]
-    pub paste_shortcut: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NestedSessionEndedPayload {
@@ -1300,10 +1296,6 @@ pub struct SessionSuggestionsPayload {
     pub command_submitted: bool,
     #[prost(bool, tag = "6")]
     pub from_script: bool,
-    #[prost(bool, tag = "7")]
-    pub desktop_app_running: bool,
-    #[prost(string, repeated, tag = "8")]
-    pub desktop_window_sessions: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SessionCountsUpdatePayload {
@@ -1531,7 +1523,6 @@ pub enum EventType {
     CommandFinished = 66,
     GlobalAttentionUpdate = 67,
     SessionHistoryUpdate = 68,
-    DesktopIntegration = 69,
     LiveViewStateChanged = 71,
     PluginSettingsEntries = 72,
     RemoteConnectionsUpdate = 73,
@@ -1611,7 +1602,6 @@ impl EventType {
             Self::CommandFinished => "CommandFinished",
             Self::GlobalAttentionUpdate => "GlobalAttentionUpdate",
             Self::SessionHistoryUpdate => "SessionHistoryUpdate",
-            Self::DesktopIntegration => "DesktopIntegration",
             Self::LiveViewStateChanged => "LiveViewStateChanged",
             Self::PluginSettingsEntries => "PluginSettingsEntries",
             Self::RemoteConnectionsUpdate => "RemoteConnectionsUpdate",
@@ -1688,7 +1678,6 @@ impl EventType {
             "CommandFinished" => Some(Self::CommandFinished),
             "GlobalAttentionUpdate" => Some(Self::GlobalAttentionUpdate),
             "SessionHistoryUpdate" => Some(Self::SessionHistoryUpdate),
-            "DesktopIntegration" => Some(Self::DesktopIntegration),
             "LiveViewStateChanged" => Some(Self::LiveViewStateChanged),
             "PluginSettingsEntries" => Some(Self::PluginSettingsEntries),
             "RemoteConnectionsUpdate" => Some(Self::RemoteConnectionsUpdate),
@@ -1800,7 +1789,6 @@ pub enum ClickedPaneAction {
     ToggleIgnoreOutput = 7,
     ToggleWatch = 8,
     HideBar = 9,
-    PasteFromClipboard = 10,
     ToggleStackListOrientation = 11,
 }
 impl ClickedPaneAction {
@@ -1820,7 +1808,6 @@ impl ClickedPaneAction {
             Self::ToggleIgnoreOutput => "ClickedPaneActionToggleIgnoreOutput",
             Self::ToggleWatch => "ClickedPaneActionToggleWatch",
             Self::HideBar => "ClickedPaneActionHideBar",
-            Self::PasteFromClipboard => "ClickedPaneActionPasteFromClipboard",
             Self::ToggleStackListOrientation => "ClickedPaneActionToggleStackListOrientation",
         }
     }
@@ -1837,7 +1824,6 @@ impl ClickedPaneAction {
             "ClickedPaneActionToggleIgnoreOutput" => Some(Self::ToggleIgnoreOutput),
             "ClickedPaneActionToggleWatch" => Some(Self::ToggleWatch),
             "ClickedPaneActionHideBar" => Some(Self::HideBar),
-            "ClickedPaneActionPasteFromClipboard" => Some(Self::PasteFromClipboard),
             "ClickedPaneActionToggleStackListOrientation" => Some(Self::ToggleStackListOrientation),
             _ => None,
         }

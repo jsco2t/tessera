@@ -12,12 +12,17 @@ compare version numbers and will not offer 0.1.0 over 0.47.0.
 
 ## Install and switch commands
 
-Build from this checkout with `cargo install --path . --locked`. The application
-is `tessera`; the desktop terminal command is `tessera terminal` and its separate
-launcher is `tessera-terminal`. No `zellij` executable alias is installed.
-Update shell aliases, launchers, scripts, editor integrations and command panes
+Build from this checkout with `cargo install --path . --locked`. Run `tessera`
+in your terminal.
+Update shell aliases, scripts, editor integrations and command panes
 that call `zellij` to call `tessera` when you want this fork. Upstream package
 names and download scripts still select upstream Zellij.
+
+If you used an earlier Tessera launcher, run `tessera` from a terminal instead.
+Existing configuration files can still contain settings and shortcuts for the
+retired app. Tessera skips those entries and applies the remaining terminal
+settings and actions. The `badge_colors` block under `attention` controls
+Status indicator colors.
 
 A running server continues to use the executable and native components it started
 with. Detaching and starting a new client does not upgrade that server. Quit old
@@ -70,10 +75,12 @@ can change them.
 
 On macOS, the Unix home configuration directory is checked before the platform
 Application Support directory. On Linux, runtime sockets normally live below
-`$XDG_RUNTIME_DIR/tessera/contract_version_1`, falling back to
-`<temporary-directory>/tessera-<uid>/contract_version_1`. macOS uses that temporary
-fallback. Windows uses its temporary `tessera/contract_version_1` namespace with
-named-pipe transport. The old namespaces use `zellij` in place of `tessera`.
+`$XDG_RUNTIME_DIR/tessera/contract_version_2`, falling back to
+`<temporary-directory>/tessera-<uid>/contract_version_2`. macOS uses that temporary
+fallback. Windows uses its temporary `tessera/contract_version_2` namespace with
+named-pipe transport. Earlier Tessera builds used `contract_version_1`. Zellij uses separate `zellij`
+roots with its own contract version. Retain old directories for the matching
+binary.
 Unix logs are under `<temporary-directory>/tessera-<uid>/tessera-log/tessera.log`;
 Windows logs use `<temporary-directory>/tessera/tessera-log/tessera.log`.
 
@@ -90,8 +97,8 @@ tessera setup --check
 
 Use your platform's copy tool for the paths in the table. Copy `config.kdl`,
 `layouts/`, `themes/` and keybinding presets as needed. Review embedded absolute
-paths and command lines after copying. Existing KDL option names, session names,
-layout syntax, aliases and `zellij:` component URLs are retained. A copied option
+paths and command lines after copying. Existing session names, pane layout syntax
+and the `zellij:` URL prefix are retained. A copied option
 such as `hide_zellij` keeps that spelling while controlling Tessera's branding.
 
 Alternatively, `tessera --config-dir /path/to/old/config setup --check` deliberately
@@ -99,17 +106,40 @@ uses the old settings without moving them. A shared configuration can be rewritt
 by configuration UI actions; use separate copies if both applications remain in
 use. This flag does not migrate runtime sockets or attach to an old server.
 
+## Shortcuts and interface layout
+
+The stock shortcut model uses **Ctrl+Space** as the TMUX leader. Press it once
+to select a command and twice to send Ctrl+Space to the application. Resize,
+move, scroll, search, and rename states remain available from command mode.
+Review explicit `keybinds` overrides, especially configurations that set
+`clear-defaults=true`. See [contextual help](contextual-keybinding-help.md).
+The former built-in `unlock-first` preset falls back to the stock TMUX
+shortcuts and reports that it could not load the preset. Remove the
+`preset="unlock-first"` setting or use `preset="default"` to select TMUX
+explicitly.
+
+Use `default_layout "sidebar"` for the default interface, or choose `"tab-bar"`
+for a powerline-inspired top bar or `"tab-bar-simple"` for a simple top bar.
+The `default` layout name also selects the sidebar. Change any setting that
+selects a retired bundled layout, including `classic`, `compact`, or
+`sidebar-with-bars`.
+
+Remove old `status-bar` and `compact-bar` panes from custom layouts and swap
+layouts. Loading older layouts drops those panes and retains their content
+siblings. Use the sidebar or the top tab bar for contextual help and
+`MessagePlugin "zellij:bars"` for manual help messages. Existing pane splits,
+floating panes, stacks, and tabs still work.
+
 ## Sessions and saved state
 
 Live processes and their PTYs cannot transfer from a running Zellij server to
 Tessera. Save work and quit the old sessions; then start new Tessera sessions.
-Session names remain arbitrary user text. This fork retains short session IDs,
-cache filenames and the client/server contract format, but puts them under the
-Tessera cache/runtime roots. Normal Tessera detach/reattach preserves the session's
-identity. Matching format numbers do not establish compatibility with every
-upstream release.
+Normal Tessera detach and reattach preserve the session's identity. Short
+session IDs and cache filenames remain the same. This release uses client/server
+contract version 2 and stores its sockets and saved sessions under
+`contract_version_2` within Tessera's runtime and cache directories.
 
-For users of an earlier build of **this fork** with the same persisted format,
+For users of an earlier build of **this fork** with the same contract version,
 optional saved-layout migration is possible after all old and new servers have
 stopped. Back up both caches. The contract directory under the cache contains
 `session_info/<session-id>/session-layout.kdl`, metadata, and
@@ -139,13 +169,13 @@ file and downloaded plugin execution is unsupported. The upstream plugin API
 and plugin catalogue therefore do not guarantee that an upstream plugin runs
 here; port a required plugin to a native component and rebuild the distribution.
 
-The compatibility URL prefix is still `zellij:`. For example,
-`plugin location="zellij:bars"` and aliases for `tab-bar`, `status-bar` and
-`compact-bar` still select bundled components. Do not mechanically rewrite these
-to `tessera:`. Existing aliases and native component names retain their spelling.
+The component URL prefix is still `zellij:`. For example,
+`plugin location="zellij:bars"` and the `sidebar` and `tab-bar` aliases select
+bundled components. Launching the retired `status-bar` or `compact-bar` roles
+returns an error.
 
 Internal workspace crates and source directories remain named `zellij-client`,
-`zellij-server`, `zellij-utils`, `zellij-tile`, `zellij-terminal` and
+`zellij-server`, `zellij-utils`, `zellij-tile` and
 `zellij-integration-tests`. The root package is `tessera`; its Rust library is
 still `zellij`, including `run_zellij` and `Distribution::zellij` compatibility
 entry points. A custom distribution can keep its source imports with a Cargo
@@ -164,7 +194,7 @@ Review and rebuild native components against this checkout when upgrading.
 The application deliberately retains the `ZELLIJ*` environment namespace,
 including `ZELLIJ`, `ZELLIJ_SESSION_NAME`, `ZELLIJ_SESSION_ID`, `ZELLIJ_PANE_ID`,
 `ZELLIJ_SOCKET_DIR`, `ZELLIJ_CONFIG_FILE`, `ZELLIJ_CONFIG_DIR`,
-`ZELLIJ_LAYOUT_DIR` and `ZELLIJ_DESKTOP_INTEGRATION`. Existing scripts and native
+`ZELLIJ_LAYOUT_DIR`. Existing scripts and native
 component interfaces rely on these values. No automatic `TESSERA_*` aliases are
 introduced. The values identify the current Tessera process/session when set by
 Tessera; their legacy spelling does not mean an upstream server owns them.
@@ -180,17 +210,7 @@ Install each generated script in the appropriate location for your shell and
 remove or disable old `zellij` auto-start hooks. Commands emitted by Tessera use
 `tessera`, while environment and component URL compatibility names stay stable.
 
-## Desktop identity and external follow-ups
-
-The new application ID is `org.tessera.Tessera`, used by the Linux desktop entry,
-Wayland app ID, X11 class and icons, and by the macOS bundle and notifications.
-Windows shortcuts and notification registration use the AppUserModelID
-`tessera.terminal`. The desktop names
-are Tessera and Tessera.app. Existing default-terminal selections, pinned launchers,
-shortcuts and window rules can still refer to `dev.zellij.Zellij`, `Zellij.app`
-or the old executable; update them explicitly. Upstream and Tessera launchers
-can coexist because the identities differ. Do not delete an upstream launcher
-as part of installing Tessera. See [desktop packaging](PACKAGING_DESKTOP.md).
+## External follow-ups
 
 The current fork repository is [jsco2t/zellij](https://github.com/jsco2t/zellij).
 External actions remain separate maintainer work:
@@ -239,8 +259,18 @@ from a matched variant. Prefer the existing configuration error constructors or
 protobuf field numbers, KDL syntax and session metadata text retain their existing
 formats; the boxed payload contracts have regression tests.
 
-Builder and conversion names follow Rust conventions: `into_setup_step`,
+Builder and conversion names follow Rust conventions.
 `entry_from_values` and the pane-frame builder's `with_pinned` replace their old
 spellings. `SessionInfo` implements `Display`, so `.to_string()` continues to work.
 The Rust parser variants `SyncOutput::Dcs` and `SyncOutput::Csi` retain the serialized
 names `DCS` and `CSI` and the same terminal escape sequences.
+
+### Worktree reconnect contract
+
+The local client/server contract is version2; the application version remains
+0.1.0. Managed worktree switches carry an exact immutable session ID, which must
+never degrade to ordinary name-based session creation. Contract1 clients could
+ignore that new intent, so their socket namespace remains separate. Existing
+contract1 sessions and data are preserved and remain usable with the matching
+older binary. New clients use contract2, including custom socket-directory roots.
+Worktree working copies and custody live in non-versioned durable user data.

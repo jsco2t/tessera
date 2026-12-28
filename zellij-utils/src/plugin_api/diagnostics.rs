@@ -256,7 +256,6 @@ impl From<PluginDiagnostics> for ProtobufPluginDiagnostics {
 fn decode_client_kind(value: i32) -> ClientKind {
     match ProtobufClientKind::try_from(value) {
         Ok(ProtobufClientKind::Terminal) => ClientKind::Terminal,
-        Ok(ProtobufClientKind::DesktopWindow) => ClientKind::DesktopWindow,
         Ok(ProtobufClientKind::Watcher) => ClientKind::Watcher,
         Ok(ProtobufClientKind::Cli) => ClientKind::Cli,
         Err(_) => ClientKind::Unknown(value),
@@ -266,7 +265,6 @@ fn decode_client_kind(value: i32) -> ClientKind {
 fn encode_client_kind(kind: ClientKind) -> i32 {
     match kind {
         ClientKind::Terminal => ProtobufClientKind::Terminal as i32,
-        ClientKind::DesktopWindow => ProtobufClientKind::DesktopWindow as i32,
         ClientKind::Watcher => ProtobufClientKind::Watcher as i32,
         ClientKind::Cli => ProtobufClientKind::Cli as i32,
         ClientKind::Unknown(value) => value,
@@ -279,11 +277,8 @@ impl From<ProtobufClientDiagnostics> for ClientDiagnostics {
             client_id: client.client_id,
             kind: decode_client_kind(client.kind),
             watching: client.watching,
-            structured_frames: client.structured_frames,
             output_backlog: client.output_backlog,
             output_backlog_limit: client.output_backlog_limit,
-            last_frame_ack_us: client.last_frame_ack_us,
-            frame_awaiting_ack_us: client.frame_awaiting_ack_us,
         }
     }
 }
@@ -294,11 +289,8 @@ impl From<ClientDiagnostics> for ProtobufClientDiagnostics {
             client_id: client.client_id,
             kind: encode_client_kind(client.kind),
             watching: client.watching,
-            structured_frames: client.structured_frames,
             output_backlog: client.output_backlog,
             output_backlog_limit: client.output_backlog_limit,
-            last_frame_ack_us: client.last_frame_ack_us,
-            frame_awaiting_ack_us: client.frame_awaiting_ack_us,
         }
     }
 }
@@ -608,13 +600,10 @@ mod tests {
             clients: vec![
                 ClientDiagnostics {
                     client_id: 1,
-                    kind: ClientKind::DesktopWindow,
+                    kind: ClientKind::Terminal,
                     watching: None,
-                    structured_frames: true,
                     output_backlog: Some(3),
                     output_backlog_limit: 5_000,
-                    last_frame_ack_us: Some(1_850),
-                    frame_awaiting_ack_us: None,
                 },
                 ClientDiagnostics {
                     client_id: 3,
@@ -622,7 +611,6 @@ mod tests {
                     watching: Some(1),
                     output_backlog: Some(0),
                     output_backlog_limit: 5_000,
-                    ..Default::default()
                 },
                 ClientDiagnostics {
                     client_id: 4,
@@ -768,6 +756,18 @@ mod tests {
             ProtobufClientDiagnostics::from(decoded).kind,
             FUTURE_SECTION
         );
+    }
+
+    #[test]
+    fn the_retired_client_kind_keeps_its_wire_number_as_an_unknown_value() {
+        let retired_kind = 1;
+        let decoded = ClientDiagnostics::from(ProtobufClientDiagnostics {
+            client_id: 2,
+            kind: retired_kind,
+            ..Default::default()
+        });
+        assert_eq!(decoded.kind, ClientKind::Unknown(retired_kind));
+        assert_eq!(ProtobufClientDiagnostics::from(decoded).kind, retired_kind);
     }
 
     #[test]

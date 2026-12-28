@@ -10,7 +10,7 @@ pub const GO_KEY: &str = "<ENTER> go";
 pub const TYPE_INTO_IT: &str = "<Alt ENTER> type";
 pub const TYPE_INTO_IT_HINT: &str = "<Alt ENTER> type into it";
 pub const TYPING_INTO: &str = "typing into";
-pub const RELEASE_KEY_HINT: &str = "<Ctrl o> <i>";
+pub const RELEASE_KEY_HINT: &str = "<Ctrl SPACE> <i>";
 pub const SESSIONS_HELP: &str = "<F1> all keys";
 pub const ATTENTION_CONFIG: &str = "session_indicator true\nmouse_mode true";
 
@@ -103,12 +103,12 @@ pub fn inbox_view_area(grid_snapshot: &GridSnapshot) -> Option<(usize, usize, us
     let is_separator = |c: Option<char>| matches!(c, Some('│') | Some('┃'));
     let tab_row = lines
         .iter()
-        .position(|line| line.contains("Inbox (") && line.contains("Sessions ("))?;
+        .position(|line| line.contains("Status (") && line.contains("Sessions ("))?;
     let tab_line: Vec<char> = lines[tab_row].chars().collect();
     let column_of = |text: &str| -> Option<usize> {
         Some(lines[tab_row][..lines[tab_row].find(text)?].chars().count())
     };
-    let inbox_column = column_of("Inbox (")?;
+    let inbox_column = column_of("Status (")?;
     let sessions_column = column_of("Sessions (")?;
     let right = (sessions_column..tab_line.len())
         .find(|x| tab_line[*x] == '│')

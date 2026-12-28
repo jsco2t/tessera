@@ -17,7 +17,10 @@ const TALL: Size = Size {
 };
 
 fn main_session_sized(size: Size) -> (TestSession, FakePtyHandle) {
-    let zellij = TestRunner::new(size).with_config(ATTENTION_CONFIG).start();
+    let zellij = TestRunner::new(size)
+        .with_top_bar()
+        .with_config(ATTENTION_CONFIG)
+        .start();
     let terminal = zellij.expect_pty_spawn();
     terminal.disable_echo();
     terminal.output(b"$ ");

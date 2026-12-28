@@ -6,6 +6,7 @@ use zellij_utils::cli::CliAction;
 #[test]
 fn native_plugins_load_in_background_on_startup_without_a_permission_prompt() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(
             r#"
             plugins { background-fixture location="zellij:fixture-plugin-for-tests"; }
@@ -16,7 +17,7 @@ fn native_plugins_load_in_background_on_startup_without_a_permission_prompt() {
     let terminal = zellij.expect_pty_spawn();
     terminal.output(b"$ ");
     let grid = zellij.wait_until("background native component loaded", |grid| {
-        grid.tab_bar_appears() && grid.status_bar_appears()
+        grid.tab_bar_appears()
     });
     assert!(!grid.contains("Allow? (y/n)"));
     let args = format!(

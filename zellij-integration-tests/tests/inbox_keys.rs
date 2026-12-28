@@ -22,7 +22,10 @@ const HIDDEN_LINE: &str = "more item";
 const SHOWN_LINE: &str = "<a> hide items";
 
 fn main_session_sized(size: Size) -> (TestSession, FakePtyHandle) {
-    let zellij = TestRunner::new(size).with_config(ATTENTION_CONFIG).start();
+    let zellij = TestRunner::new(size)
+        .with_top_bar()
+        .with_config(ATTENTION_CONFIG)
+        .start();
     let terminal = zellij.expect_pty_spawn();
     terminal.disable_echo();
     terminal.output(b"$ ");
@@ -34,6 +37,7 @@ fn main_session_sized(size: Size) -> (TestSession, FakePtyHandle) {
 
 fn main_session() -> (TestSession, FakePtyHandle) {
     let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(ATTENTION_CONFIG)
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -385,7 +389,7 @@ fn clicking_the_go_there_action_switches_to_the_item() {
     let (switch, _previous) = zellij.follow_switch_into(other);
     assert_eq!(switch.pane_id, Some((terminal.terminal_id(), false)));
     zellij.wait_until("the switched client is attached", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }
@@ -414,7 +418,7 @@ fn clicking_the_tab_headers_switches_between_inbox_and_sessions() {
     let grid_snapshot = zellij.wait_until("the sessions tab is shown", |grid_snapshot| {
         grid_snapshot.contains(SESSIONS_HELP) && !grid_snapshot.contains(INBOX_HELP)
     });
-    click(&zellij, &grid_snapshot, "Inbox (");
+    click(&zellij, &grid_snapshot, "Status (");
     zellij.wait_until("the inbox is shown again", |grid_snapshot| {
         inbox_shows(grid_snapshot, "Tabs?")
     });

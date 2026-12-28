@@ -16,9 +16,6 @@ layout {
     pane size=10 borderless=true {
         plugin location="zellij:bundled-plugin"
     }
-    pane size=2 borderless=true {
-        plugin location="status-bar"
-    }
 }
 "#;
 
@@ -53,7 +50,7 @@ fn a_bundled_plugin_runs_without_asking_for_permissions() {
     terminal.output(b"$ ");
 
     let grid_snapshot = zellij.wait_until("bundled plugin rendered its own output", |grid| {
-        grid.contains("Received events:") && grid.tab_bar_appears() && grid.status_bar_appears()
+        grid.contains("Received events:") && grid.tab_bar_appears()
     });
     assert!(
         !grid_snapshot.contains(PERMISSION_PROMPT),
@@ -77,7 +74,12 @@ fn a_bundled_layout_is_used_to_lay_out_the_session() {
     terminal.output(b"$ ");
 
     let grid_snapshot = zellij.wait_until("bundled layout rendered", |grid| {
-        grid.contains("Received events:") && grid.tab_bar_appears() && grid.status_bar_appears()
+        grid.position_of("Received events:")
+            .is_some_and(|(_, row)| row == TERMINAL_SIZE.rows - 10)
+            && grid.tab_bar_appears()
+    });
+    terminal.wait_for_size("content reclaims the two retired bar rows", |cols, rows| {
+        usize::from(cols) == TERMINAL_SIZE.cols && usize::from(rows) == TERMINAL_SIZE.rows - 11
     });
     insta::assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -88,9 +90,7 @@ fn the_session_runs_under_the_distributions_own_directories() {
     let mut zellij = start_with_bundled_layout();
     let terminal = zellij.expect_pty_spawn();
     terminal.output(b"$ ");
-    zellij.wait_until("app loaded", |grid| {
-        grid.tab_bar_appears() && grid.status_bar_appears()
-    });
+    zellij.wait_until("app loaded", |grid| grid.tab_bar_appears());
 
     let cache_dir = zellij_utils::consts::ZELLIJ_CACHE_DIR.display().to_string();
     assert!(

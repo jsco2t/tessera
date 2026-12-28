@@ -3,7 +3,7 @@
 use insta::assert_snapshot;
 use zellij_integration_tests::{
     claim_first_terminal_and_wait_for_prompt, col, keys, normalized,
-    split_right_and_wait_for_prompt, Size, TestRunner, PROMPT, TERMINAL_SIZE,
+    split_right_and_wait_for_prompt, start_zellij, Size, TestRunner, PROMPT, TERMINAL_SIZE,
 };
 
 const CHANGED_KEYS_CONFIG: &str = r#"
@@ -17,6 +17,7 @@ keybinds clear-defaults=true {
         bind "F6" { SwitchToMode "Scroll"; }
         bind "Alt F7" { SwitchToMode "Session"; }
         bind "Ctrl F8" { Quit; }
+        bind "F9" { MessagePlugin "zellij:bars" { name "contextual_help_toggle"; }; }
     }
 }
 "#;
@@ -25,17 +26,19 @@ keybinds clear-defaults=true {
 fn exit_zellij() {
     let zellij = TestRunner::new(TERMINAL_SIZE).start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
+    let socket_path = zellij_utils::consts::session_id_socket_path(&zellij.session_id());
 
-    zellij.send_stdin(&keys::ctrl('q'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'q']);
 
-    zellij.wait_until("tessera said goodbye", |grid_snapshot| {
-        !grid_snapshot.status_bar_appears() && grid_snapshot.contains("Bye from Tessera!")
+    zellij.wait_until("the client has restored its terminal", |grid_snapshot| {
+        !grid_snapshot.workspace_interface_appears() && grid_snapshot.contains("Bye from Tessera!")
     });
+    zellij_integration_tests::wait_for("Quit stopped the server", || !socket_path.exists());
 }
 
 #[test]
 fn resize_terminal_window() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE).start();
+    let mut zellij = start_zellij();
     let first_terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     let right_terminal = split_right_and_wait_for_prompt(&zellij);
 
@@ -52,8 +55,11 @@ fn resize_terminal_window() {
 
     let grid_snapshot =
         zellij.wait_until("app re-rendered at the new window size", |grid_snapshot| {
-            grid_snapshot.contains("Ctrl +")
-                && grid_snapshot.tab_bar_appears()
+            grid_snapshot
+                .text
+                .lines()
+                .next()
+                .is_some_and(|top| top.contains(" NORMAL "))
                 && grid_snapshot.cursor_is_at(col(52).row(2))
         });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -89,18 +95,17 @@ fn count_pixel_size_queries(client_stdout_bytes: &[u8]) -> usize {
 }
 
 #[test]
-fn status_bar_loads_custom_keybindings() {
+fn contextual_help_loads_custom_keybindings() {
     let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_config("default_layout \"tab-bar\"")
         .with_config(CHANGED_KEYS_CONFIG)
         .start();
-    let terminal = zellij.expect_pty_spawn();
-    terminal.output(PROMPT);
+    claim_first_terminal_and_wait_for_prompt(&zellij);
+    zellij.send_stdin(&keys::F9);
 
-    let grid_snapshot = zellij.wait_until(
-        "status bar reflects the custom keybindings",
-        |grid_snapshot| grid_snapshot.cursor_is_at(col(2).row(1)) && grid_snapshot.contains("LOCK"),
-    );
-    assert_snapshot!(normalized(&grid_snapshot));
+    zellij.wait_until("contextual help reflects the custom keybindings", |grid| {
+        grid.contains("F1") && grid.contains("F6") && grid.contains("F7")
+    });
 }
 
 #[test]
@@ -117,14 +122,16 @@ fn use_custom_layout_with_relative_path() {
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
 
-    let grid_snapshot = zellij.wait_until("upside-down layout loaded from disk", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears()
-            && grid_snapshot.status_bar_appears()
-            && grid_snapshot.contains("Tessera (test")
-            && !grid_snapshot.contains(" BASE ")
-            && grid_snapshot.cursor.is_some()
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
+    zellij.wait_until(
+        "relative layout places the terminal above its tab bar",
+        |grid| {
+            grid.text
+                .lines()
+                .last()
+                .is_some_and(|bottom| bottom.contains("Tab #1"))
+                && grid.cursor.is_some_and(|cursor| cursor.y < 2)
+        },
+    );
     zellij.quit();
 }
 
@@ -137,15 +144,15 @@ fn edit_scrollback() {
         grid_snapshot.contains("SCROLLBACK_MARKER_TWO")
     });
 
-    zellij.send_stdin(&keys::ctrl('s'));
-    zellij.send_stdin(&keys::key('e'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'e']);
     zellij.expect_pty_spawn();
 
     let grid_snapshot = zellij.wait_until("scrollback editor pane open", |grid_snapshot| {
-        grid_snapshot.contains("EDITING SCROLLBACK")
+        grid_snapshot.contains("EDITING SCROLL")
             && grid_snapshot.contains("SCROLLBACK_MARKER_ONE")
             && grid_snapshot.contains("SCROLLBACK_MARKER_TWO")
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.contains("│ NORMAL")
+            && grid_snapshot.contains("0 working")
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();

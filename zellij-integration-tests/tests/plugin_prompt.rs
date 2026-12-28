@@ -26,9 +26,6 @@ fn start_with_the_fixture_plugin() -> TestSession {
                 plugin location="{}"
             }}
             pane
-            pane size=2 borderless=true {{
-                plugin location="status-bar"
-            }}
         }}
         "#,
         fixture_plugin_url()
@@ -41,7 +38,7 @@ fn start_with_the_fixture_plugin() -> TestSession {
     zellij.wait_until("the fixture plugin is running", |grid_snapshot| {
         !grid_snapshot.contains(PERMISSION_PROMPT)
             && grid_snapshot.contains("Rows:")
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.workspace_interface_appears()
     });
     zellij
 }
@@ -202,7 +199,7 @@ fn closing_the_calling_plugin_closes_its_prompt() {
     zellij.wait_until("the plugin and its prompt are gone", |grid_snapshot| {
         !grid_snapshot.contains(PROMPT_MARKER)
             && !grid_snapshot.contains("Delete branch?")
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }
@@ -212,12 +209,12 @@ fn a_second_attached_user_does_not_see_the_prompt() {
     let mut zellij = start_with_the_fixture_plugin();
     let second_client = zellij.attach_client(TERMINAL_SIZE);
     second_client.wait_until("second client loaded", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
+        grid_snapshot.tab_bar_appears()
     });
     send_to_the_fixture(&zellij, "prompt_confirm", &[("only_client", FIRST_CLIENT)]);
     wait_for_prompt_showing(&zellij, "Delete branch?");
     let second_grid = second_client.wait_until("second client rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     assert!(!second_grid.contains("Delete branch?"));
     assert!(!second_grid.contains(PROMPT_MARKER));

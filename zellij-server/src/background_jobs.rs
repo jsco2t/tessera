@@ -1299,7 +1299,7 @@ fn find_resurrectable_sessions(
             files_that_are_folders
                 .filter_map(|folder_name| {
                     let id = folder_name.file_name()?.to_str()?.to_owned();
-                    if zellij_utils::consts::is_app_socket_name(&id) {
+                    if zellij_utils::consts::is_internal_session_name(&id) {
                         return None;
                     }
                     let session_name = names_by_id.get(&id).cloned().unwrap_or_else(|| id.clone());
@@ -1444,10 +1444,10 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_app_sessions_are_neither_live_nor_resurrectable() {
+    fn legacy_internal_sessions_are_neither_live_nor_resurrectable() {
         let sock_dir = tempdir().unwrap();
         let info_dir = tempdir().unwrap();
-        let panel = zellij_utils::consts::APP_PANEL_SESSION;
+        let panel = ".zj-panel";
         let _panel = make_socket(sock_dir.path(), panel);
         write_metadata(info_dir.path(), panel, &SessionInfo::new(panel.to_string()));
         write_layout(info_dir.path(), panel);

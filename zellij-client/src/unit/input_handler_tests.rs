@@ -48,13 +48,6 @@ impl ClientOsApi for RecordingOsApi {
     fn recv_from_server(&self) -> Option<(ServerToClientMsg, ErrorContext)> {
         None
     }
-    fn handle_signals(
-        &self,
-        _sigwinch_cb: Box<dyn Fn()>,
-        _quit_cb: Box<dyn Fn()>,
-        _resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
-    ) {
-    }
     fn connect_to_server(&self, _path: &std::path::Path) -> std::io::Result<()> {
         Ok(())
     }
@@ -89,6 +82,7 @@ fn close_host_terminal(options: Options) -> (Vec<Action>, Vec<ClientInstruction>
             input_loop(
                 os_api,
                 crate::input_handler::InputHandlerSettings {
+                    exit_intent: Default::default(),
                     config: Config::default(),
                     options,
                     mode: InputMode::Normal,

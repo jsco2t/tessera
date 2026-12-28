@@ -12,7 +12,7 @@ fn quit_with_keybinding() {
     let zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('q'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'q']);
 
     zellij.wait_until(
         "tessera exited after the quit keybinding",
@@ -25,15 +25,14 @@ fn write_byte_to_focused_pane_via_tmux_mode() {
     let mut zellij = start_zellij();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('b'));
-    zellij.send_stdin(&keys::ctrl('b'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, keys::ctrl('b')[0]]);
 
     let stdin_bytes = terminal.wait_for_stdin("ctrl-b byte reached the pane", |stdin_bytes| {
         stdin_bytes.contains(&0x02)
     });
     assert!(stdin_bytes.contains(&0x02));
     let grid_snapshot = zellij.wait_until("mode settled back to normal", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -45,46 +44,10 @@ fn focus_next_pane_via_tmux_mode() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('b'));
-    zellij.send_stdin(&keys::key('o'));
-    zellij.send_stdin(&keys::ENTER);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'w']);
 
     let grid_snapshot = zellij.wait_until("focus cycled to the other pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
-    zellij.quit();
-}
-
-#[test]
-fn toggle_group_marking() {
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    split_right_and_wait_for_prompt(&zellij);
-
-    zellij.send_stdin(&keys::alt('P'));
-
-    let grid_snapshot = zellij.wait_until("group marking engaged", |grid_snapshot| {
-        grid_snapshot.contains("GROUP ACTIONS")
-            && grid_snapshot.contains("SELECTED PANE")
-            && grid_snapshot.contains("Follow Focus")
-    });
-    assert_snapshot!(normalized(&grid_snapshot));
-    zellij.quit();
-}
-
-#[test]
-fn toggle_pane_in_group() {
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    split_right_and_wait_for_prompt(&zellij);
-
-    zellij.send_stdin(&keys::alt('p'));
-
-    let grid_snapshot = zellij.wait_until("pane added to group", |grid_snapshot| {
-        grid_snapshot.contains("GROUP ACTIONS")
-            && grid_snapshot.contains("SELECTED PANE")
-            && grid_snapshot.contains("Follow Focus")
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -92,6 +55,7 @@ fn toggle_pane_in_group() {
 
 fn start_zellij_with_layout_notifications() -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("swap_layout_notification true")
         .start()
 }
@@ -129,7 +93,7 @@ fn wait_for_notifications_to_close(zellij: &TestSession) -> GridSnapshot {
         if text_gone && border_left {
             broken_frames.borrow_mut().push(grid_snapshot.text.clone());
         }
-        grid_snapshot.status_bar_appears() && text_gone && !border_left
+        grid_snapshot.workspace_interface_appears() && text_gone && !border_left
     });
     let broken_frames = broken_frames.into_inner();
     assert!(
@@ -146,9 +110,9 @@ fn next_swap_layout() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::alt(']'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b' ']);
     wait_for_layout_notification(&zellij, "vertical");
-    zellij.send_stdin(&keys::alt(']'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b' ']);
     wait_for_layout_notification(&zellij, "horizontal");
     let grid_snapshot = wait_for_notifications_to_close(&zellij);
     assert_snapshot!(normalized(&grid_snapshot));
@@ -161,7 +125,7 @@ fn previous_swap_layout() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::alt('['));
+    zellij.send_stdin(b"\x00\x1b[32;2u");
     wait_for_layout_notification(&zellij, "stacked");
     let grid_snapshot = wait_for_notifications_to_close(&zellij);
     assert_snapshot!(normalized(&grid_snapshot));

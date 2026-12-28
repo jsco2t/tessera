@@ -214,11 +214,12 @@ fn a_bundled_layout_is_addressable_by_name() {
 }
 
 #[test]
-fn zellijs_own_layouts_are_still_addressable() {
+fn supported_stock_layouts_are_still_addressable() {
     install();
-    let (_, layout, _) = Layout::stringified_from_default_assets(Path::new("compact"))
-        .expect("Zellij's compact layout should still be found");
-    assert!(layout.contains("compact-bar"));
+    let (_, layout, _) = Layout::stringified_from_default_assets(Path::new("tab-bar"))
+        .expect("the stock top tab bar layout should still be found");
+    assert!(layout.contains("location=\"tab-bar\""));
+    assert!(Layout::stringified_from_default_assets(Path::new("compact")).is_err());
 }
 
 #[cfg(unix)]

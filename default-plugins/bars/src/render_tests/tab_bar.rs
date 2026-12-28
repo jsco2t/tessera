@@ -6,6 +6,19 @@ use zellij_tile::prelude::*;
 
 const THEMES: [Theme; 3] = [Theme::Rgb, Theme::EightBit, Theme::RgbWithHover];
 
+#[test]
+fn supported_tab_styles_render_independently_from_the_global_simplified_ui() {
+    let _host = crate::test_host::bind();
+    for (style, simplified_ui, has_separators) in
+        [("powerline", true, true), ("simple", false, false)]
+    {
+        let scene = Scene::default().with(|scene| scene.simplified_ui = simplified_ui);
+        let mut bar = Bar::new(&[("role", "tab-bar"), ("tab_style", style)], scene);
+        let row = bar.text_rows(1, 100).remove(0);
+        assert_eq!(row.contains(''), has_separators, "{style} tabs: {row}");
+    }
+}
+
 fn looks() -> Vec<(String, Theme, bool)> {
     let mut looks = vec![];
     for theme in THEMES {

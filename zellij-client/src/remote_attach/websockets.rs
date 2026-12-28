@@ -179,8 +179,6 @@ pub struct WebSocketConnections {
 #[derive(Debug, Clone, Default)]
 pub struct ClientDeclaration {
     pub size: Option<zellij_utils::pane_size::Size>,
-    pub cell: Option<zellij_utils::pane_size::SizeInPixels>,
-    pub structured: bool,
     pub focus: Option<(u32, bool)>,
     pub came_from: Option<String>,
 }
@@ -202,15 +200,6 @@ impl ClientDeclaration {
             .size
             .unwrap_or_else(crate::os_input_output::get_terminal_size);
         let mut query = format!("&rows={}&cols={}", size.rows, size.cols);
-        if let Some(cell) = self.cell {
-            query.push_str(&format!(
-                "&cell_width={}&cell_height={}",
-                cell.width, cell.height
-            ));
-        }
-        if self.structured {
-            query.push_str("&structured=true");
-        }
         if let Some((pane_id, is_plugin)) = self.focus {
             query.push_str(&format!(
                 "&pane_id={}&pane_is_plugin={}",
@@ -384,7 +373,7 @@ async fn establish_with_tls(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zellij_utils::pane_size::{Size, SizeInPixels};
+    use zellij_utils::pane_size::Size;
 
     #[test]
     fn a_terminal_client_declares_only_the_size_it_always_declared() {
@@ -425,42 +414,18 @@ mod tests {
     }
 
     #[test]
-    fn a_window_declares_its_own_grid_its_measured_cell_and_that_it_is_structured() {
+    fn a_switching_terminal_declares_its_grid_pane_and_previous_session() {
         let declaration = ClientDeclaration {
             size: Some(Size {
                 rows: 40,
                 cols: 120,
             }),
-            cell: Some(SizeInPixels {
-                width: 7,
-                height: 18,
-            }),
-            structured: true,
-            focus: None,
-            came_from: None,
+            focus: Some((4, false)),
+            came_from: Some("A-laptop on laptop".to_owned()),
         };
         assert_eq!(
             declaration.query(),
-            "&rows=40&cols=120&cell_width=7&cell_height=18&structured=true"
-        );
-        let from_afar = ClientDeclaration {
-            came_from: Some("A-laptop on laptop".to_owned()),
-            ..declaration.clone()
-        };
-        assert!(
-            from_afar
-                .query()
-                .ends_with("&came_from=A-laptop%20on%20laptop"),
-            "{}",
-            from_afar.query()
-        );
-        let focused = ClientDeclaration {
-            focus: Some((4, false)),
-            ..declaration
-        };
-        assert_eq!(
-            focused.query(),
-            "&rows=40&cols=120&cell_width=7&cell_height=18&structured=true&pane_id=4&pane_is_plugin=false"
+            "&rows=40&cols=120&pane_id=4&pane_is_plugin=false&came_from=A-laptop%20on%20laptop"
         );
     }
 }

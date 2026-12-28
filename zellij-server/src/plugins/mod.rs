@@ -40,17 +40,20 @@ pub use prompt_requests::{PopupRequest, PromptCaller, SERVER_NOTICE_CALLER_ID};
 use crate::tab::{PopupBehavior, PopupPlacement};
 use zellij_utils::{
     data::{
-        ClientInfo, CommandOrPlugin, Event, EventType, FloatingPaneCoordinates, InputMode,
-        KeybindPresetInfo, KeybindPresetWithError, LayoutInfo, LayoutWithError, MessageToPlugin,
-        OutsideClick, PermissionStatus, PermissionType, PipeMessage, PipePopupPlacement,
-        PipeSource, SettingKey,
+        bar_role_label, ClientInfo, CommandOrPlugin, Event, EventType, FloatingPaneCoordinates,
+        InputMode, KeybindPresetInfo, KeybindPresetWithError, LayoutInfo, LayoutWithError,
+        MessageToPlugin, OutsideClick, PermissionStatus, PermissionType, PipeMessage,
+        PipePopupPlacement, PipeSource, SettingKey,
     },
     errors::{prelude::*, ContextType, PluginContext},
     input::{
         actions::Action,
         command::TerminalAction,
-        layout::{FloatingPaneLayout, Layout, Run, RunPlugin, RunPluginOrAlias, TiledPaneLayout},
-        plugins::PluginAliases,
+        layout::{
+            FloatingPaneLayout, Layout, Run, RunPlugin, RunPluginLocation, RunPluginOrAlias,
+            TiledPaneLayout,
+        },
+        plugins::{canonical_run_plugin, PluginAliases, BARS_PLUGIN_NAME},
     },
     pane_size::Size,
     prompt::{PromptRequest, PromptResult},
@@ -58,6 +61,7 @@ use zellij_utils::{
 };
 
 pub type PluginId = u32;
+const RETIRED_BAR_MESSAGE: &str = "This bottom bar was retired. Use sidebar or tab-bar instead.";
 
 #[derive(Clone, Debug)]
 pub struct DumpSessionLayoutResponse {
@@ -508,8 +512,15 @@ pub(crate) fn plugin_thread_main(
                 skip_cache,
                 should_focus_plugin,
                 floating_pane_coordinates,
-                completion_tx,
+                mut completion_tx,
             ) => {
+                if run_plugin_or_alias.is_retired_bar(&plugin_aliases) {
+                    if let Some(completion) = completion_tx.as_mut() {
+                        completion.set_exit_status(1);
+                        completion.set_error_message(RETIRED_BAR_MESSAGE.to_owned());
+                    }
+                    continue;
+                }
                 run_plugin_or_alias.populate_run_plugin_if_needed(&plugin_aliases);
                 let cwd = run_plugin_or_alias.get_initial_cwd().or(cwd).or_else(|| {
                     if let Some(plugin_id) = focused_plugin_id {
@@ -689,8 +700,15 @@ pub(crate) fn plugin_thread_main(
                 mut run_plugin_or_alias,
                 tab_index,
                 size,
-                completion_tx,
+                mut completion_tx,
             ) => {
+                if run_plugin_or_alias.is_retired_bar(&plugin_aliases) {
+                    if let Some(completion) = completion_tx.as_mut() {
+                        completion.set_exit_status(1);
+                        completion.set_error_message(RETIRED_BAR_MESSAGE.to_owned());
+                    }
+                    continue;
+                }
                 run_plugin_or_alias.populate_run_plugin_if_needed(&plugin_aliases);
                 match run_plugin_or_alias.get_run_plugin() {
                     Some(run_plugin) => {
@@ -779,8 +797,8 @@ pub(crate) fn plugin_thread_main(
             PluginInstruction::NewTab(
                 cwd,
                 terminal_action,
-                mut tab_layout,
-                mut floating_panes_layout,
+                tab_layout,
+                floating_panes_layout,
                 tab_id,
                 initial_panes,
                 block_on_first_terminal,
@@ -798,49 +816,48 @@ pub(crate) fn plugin_thread_main(
                     client_id
                 };
 
-                let mut plugin_ids: HashMap<RunPluginOrAlias, Vec<PluginId>> = HashMap::new();
-                tab_layout = tab_layout.or_else(|| Some(layout.new_tab().0));
+                let mut tab_layout = tab_layout.unwrap_or_else(|| layout.new_tab().0);
+                let mut floating_panes_layout = if floating_panes_layout.is_empty() {
+                    layout.new_tab().1
+                } else {
+                    floating_panes_layout
+                };
+                Layout::remove_retired_tab_bars(
+                    &mut tab_layout,
+                    &mut floating_panes_layout,
+                    &plugin_aliases,
+                );
 
                 // Match initial_panes plugins to empty slots in the layout
                 if let Some(ref initial_panes_vec) = initial_panes {
-                    if let Some(ref mut tiled_layout) = tab_layout {
-                        for initial_pane in initial_panes_vec.iter() {
-                            if let CommandOrPlugin::Plugin(run_plugin_or_alias) = initial_pane {
-                                if !tiled_layout.replace_next_empty_slot_with_run(Run::Plugin(
-                                    run_plugin_or_alias.clone(),
-                                )) {
-                                    log::warn!(
-                                        "More initial_panes provided than empty slots available"
-                                    );
-                                    break;
-                                }
+                    for initial_pane in initial_panes_vec {
+                        if let CommandOrPlugin::Plugin(run_plugin_or_alias) = initial_pane {
+                            if run_plugin_or_alias.is_retired_bar(&plugin_aliases) {
+                                continue;
                             }
-                            // Skip CommandOrPlugin::Command entries (handled by pty thread)
+                            if !tab_layout.replace_next_empty_slot_with_run(Run::Plugin(
+                                run_plugin_or_alias.clone(),
+                            )) {
+                                log::warn!(
+                                    "More initial_panes provided than empty slots available"
+                                );
+                                break;
+                            }
                         }
                     }
                 }
 
-                if let Some(t) = tab_layout.as_mut() {
-                    t.populate_plugin_aliases_in_layout(&plugin_aliases);
-                    if let Some(cwd) = cwd.as_ref() {
-                        t.add_cwd_to_layout(cwd);
-                    }
+                tab_layout.populate_plugin_aliases_in_layout(&plugin_aliases);
+                if let Some(cwd) = cwd.as_ref() {
+                    tab_layout.add_cwd_to_layout(cwd);
                 }
                 floating_panes_layout.iter_mut().for_each(|f| {
                     if let Some(f) = f.run.as_mut() {
                         f.populate_run_plugin_if_needed(&plugin_aliases);
                     };
                 });
-                let extracted_run_instructions = tab_layout
-                    .clone()
-                    .unwrap_or_else(|| layout.new_tab().0)
-                    .extract_run_instructions();
+                let extracted_run_instructions = tab_layout.extract_run_instructions();
                 let size = Size::default();
-                let floating_panes_layout = if floating_panes_layout.is_empty() {
-                    layout.new_tab().1
-                } else {
-                    floating_panes_layout
-                };
                 let mut extracted_floating_plugins: Vec<Option<Run>> = floating_panes_layout
                     .iter()
                     .filter(|f| !f.already_running)
@@ -849,6 +866,7 @@ pub(crate) fn plugin_thread_main(
                 let mut all_run_instructions = extracted_run_instructions;
                 all_run_instructions.append(&mut extracted_floating_plugins);
 
+                let mut plugin_ids: HashMap<RunPluginOrAlias, Vec<PluginId>> = HashMap::new();
                 for run_instruction in all_run_instructions {
                     if let Some(Run::Plugin(run_plugin_or_alias)) = run_instruction {
                         let run_plugin = run_plugin_or_alias.get_run_plugin();
@@ -886,7 +904,7 @@ pub(crate) fn plugin_thread_main(
                 drop(bus.senders.send_to_pty(PtyInstruction::NewTab(
                     cwd,
                     terminal_action,
-                    (tab_layout).map(Box::new),
+                    Some(Box::new(tab_layout)),
                     floating_panes_layout,
                     tab_id,
                     plugin_ids,
@@ -1947,6 +1965,36 @@ fn pipe_to_specific_plugins(
     let size = Size::default();
     match RunPluginOrAlias::from_url(plugin_url, configuration, Some(plugin_aliases), cwd.clone()) {
         Ok(run_plugin_or_alias) => {
+            if matches!(pipe_source, PipeSource::Keybind)
+                && matches!(
+                    name,
+                    "contextual_help_toggle" | "contextual_help_next" | "contextual_help_previous"
+                )
+            {
+                let run = run_plugin_or_alias
+                    .get_run_plugin()
+                    .map(|run| canonical_run_plugin(&run));
+                if let Some(run) = run.filter(|run| {
+                    matches!(&run.location, RunPluginLocation::Zellij(tag)
+                        if tag.to_string() == BARS_PLUGIN_NAME)
+                        && run
+                            .configuration
+                            .inner()
+                            .get("role")
+                            .is_none_or(|role| bar_role_label(role).is_some())
+                }) {
+                    // These messages control the existing bars instance. A help key
+                    // never opens another bar pane to satisfy per-slot options.
+                    if let Some(instance_id) = native_bridge.shared_instance_id(&run) {
+                        pipe_messages.push((
+                            Some(instance_id),
+                            cli_client_id,
+                            PipeMessage::new(pipe_source, name, payload, args, is_private),
+                        ));
+                    }
+                    return;
+                }
+            }
             let initial_cwd = run_plugin_or_alias.get_initial_cwd();
             let all_plugin_ids = native_bridge.get_or_load_plugins(
                 run_plugin_or_alias,

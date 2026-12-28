@@ -32,7 +32,9 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
 const NO_STARTUP_CARD: &str = "attention {\n    startup_card \"never\"\n}";
 
 fn runner() -> TestRunner {
-    TestRunner::new(TERMINAL_SIZE).with_config(NO_STARTUP_CARD)
+    TestRunner::new(TERMINAL_SIZE)
+        .with_config(NO_STARTUP_CARD)
+        .with_config("default_layout \"tab-bar\"")
 }
 
 fn start_with_two_panes(runner: TestRunner) -> (TestSession, FakePtyHandle, FakePtyHandle) {
@@ -45,11 +47,9 @@ fn start_with_two_panes(runner: TestRunner) -> (TestSession, FakePtyHandle, Fake
 }
 
 fn focus_left_pane(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('h'));
-    zellij.send_stdin(&keys::ENTER);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'h']);
     zellij.wait_until("focus moved to the left pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot
                 .cursor
                 .map(|cursor| cursor.x < 60)
@@ -58,11 +58,9 @@ fn focus_left_pane(zellij: &TestSession) {
 }
 
 fn focus_right_pane(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('l'));
-    zellij.send_stdin(&keys::ENTER);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'l']);
     zellij.wait_until("focus moved to the right pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot
                 .cursor
                 .map(|cursor| cursor.x >= 60)
@@ -110,15 +108,15 @@ fn produce_steady_output(terminals: &[&FakePtyHandle], duration: Duration) {
 }
 
 fn split_right_pane_down(zellij: &TestSession) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('d'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b's']);
     let terminal = zellij.expect_pty_spawn();
     terminal.disable_echo();
     terminal.output(b"$ ");
     zellij.wait_until(
         "the lower right terminal prompt rendered",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(13))
+            grid_snapshot.workspace_interface_appears()
+                && grid_snapshot.cursor_is_at(col(62).row(14))
         },
     );
     terminal
@@ -268,7 +266,7 @@ fn watching_a_pane_notifies_every_time_until_the_watch_is_turned_off() {
 #[test]
 fn a_watch_alert_of_a_pane_in_another_tab_clears_once_that_pane_is_focused() {
     let (mut zellij, left, _right) =
-        start_with_two_panes(TestRunner::new(TERMINAL_SIZE).with_config(SESSION_INDICATOR_ON));
+        start_with_two_panes(runner().with_config(SESSION_INDICATOR_ON));
     focus_left_pane(&zellij);
     watch(&zellij, &left);
     let _other_tab = open_second_tab(&zellij);
@@ -425,7 +423,7 @@ fn plain_output_from_an_unwatched_pane_never_needs_you_while_the_window_is_unfoc
     let inbox = zellij.wait_until("the new output waits behind the line", |grid_snapshot| {
         grid_snapshot.contains("1 more item with")
     });
-    assert!(inbox.contains("Inbox (0)"), "{}", inbox.text);
+    assert!(inbox.contains("Status (0)"), "{}", inbox.text);
     zellij.quit();
 }
 
@@ -530,29 +528,21 @@ fn pane_id(terminal: &FakePtyHandle) -> Option<String> {
     Some(format!("terminal_{}", terminal.terminal_id()))
 }
 
-fn status_bar(zellij: &TestSession) -> String {
-    let lines = zellij.snapshot().lines();
-    lines[lines.len().saturating_sub(2)..].join("\n")
-}
-
 fn open_second_tab(zellij: &TestSession) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let terminal = zellij.expect_pty_spawn();
     terminal.disable_echo();
     terminal.output(b"$ ");
     zellij.wait_until("the second tab is open", |grid_snapshot| {
-        grid_snapshot.lines()[0].contains("Tab #2") && grid_snapshot.status_bar_appears()
+        grid_snapshot.lines()[0].contains("Tab #2") && grid_snapshot.workspace_interface_appears()
     });
     terminal
 }
 
 fn go_to_tab(zellij: &TestSession, number: char) {
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key(number));
-    zellij.send_stdin(&keys::ENTER);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, number as u8]);
     zellij.wait_until("the tab is shown", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
 }
 
@@ -579,7 +569,6 @@ fn muting_the_session_hides_every_marker_and_the_indicator_count() {
 }
 
 #[test]
-#[ignore = "dismissing a working item with c in the Inbox removes it from the list but the session still counts it as working, which contradicts the handoff decision that marking seen clears working; listed under Questions for the operator"]
 fn focusing_a_working_pane_keeps_it_working_but_dismissing_it_clears_it() {
     let (mut zellij, _left, right) =
         start_with_two_panes(runner().with_config(SESSION_INDICATOR_ON));
@@ -587,15 +576,28 @@ fn focusing_a_working_pane_keeps_it_working_but_dismissing_it_clears_it() {
     wait_for_markers(&zellij, "◐");
     focus_right_pane(&zellij);
     focus_left_pane(&zellij);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(markers_on_screen(&zellij.snapshot().text), "◐");
+    wait_for_markers(&zellij, "◐");
     open_inbox(&zellij);
+    let working_pane = "◐ here  Pane #2";
     zellij.wait_until("the working item is listed", |grid_snapshot| {
-        grid_snapshot.contains("WORKING") && grid_snapshot.contains("<c> dismiss")
+        grid_snapshot.contains(working_pane) && grid_snapshot.contains("<c> dismiss")
     });
     zellij.send_stdin(&keys::key('c'));
-    zellij.wait_until("the working item is dismissed", |grid_snapshot| {
-        !grid_snapshot.contains("WORKING")
+    zellij.wait_until(
+        "the dismissed item remains available to forget",
+        |grid_snapshot| {
+            grid_snapshot.contains("Status (0)")
+                && grid_snapshot.contains(working_pane)
+                && grid_snapshot.contains("<c> forget")
+        },
+    );
+    wait_for_session_attention(&zellij, "the working count clears", |attention| {
+        attention.counts.working == 0
+    });
+    zellij.send_stdin(&keys::key('c'));
+    zellij.wait_until("the recalled item can be forgotten", |grid_snapshot| {
+        zellij_integration_tests::inbox::shows_inbox(grid_snapshot)
+            && !grid_snapshot.contains(working_pane)
     });
     zellij.send_stdin(&keys::ESC);
     wait_for_markers(&zellij, "");
@@ -647,7 +649,7 @@ fn mute_ignore_and_tab_mute_are_restored_after_resurrection() {
         terminal.output(b"$ ");
     }
     zellij.wait_until("the restored tab is still muted", |grid_snapshot| {
-        grid_snapshot.lines()[0].contains("Tab #2 ⊘") && grid_snapshot.status_bar_appears()
+        grid_snapshot.lines()[0].contains("Tab #2 ⊘") && grid_snapshot.workspace_interface_appears()
     });
     restored_third.output(&program_status("state=blocked:kind=question"));
     go_to_tab(&zellij, '1');
@@ -682,7 +684,7 @@ fn a_muted_session_stays_muted_after_resurrection() {
     restored.disable_echo();
     restored.output(b"$ ");
     zellij.wait_until("the session is restored", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     wait_for_session_attention(&zellij, "the restored session is muted", |attention| {
         attention.muted
@@ -705,15 +707,9 @@ fn a_watch_is_not_restored_after_resurrection() {
         terminal.output(b"$ ");
     }
     zellij.wait_until("the session is restored", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     focus_left_pane(&zellij);
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        !status_bar(&zellij).contains("watching this pane"),
-        "{}",
-        status_bar(&zellij)
-    );
     focus_right_pane(&zellij);
     shell_command(&restored_left, "A", "make", "D;0");
     restored_left.output(b"\x1b]133;A\x1b\\$ after\r\n");
@@ -768,23 +764,15 @@ fn muting_a_tab_hides_its_panes_and_marks_the_tab() {
     zellij.quit();
 }
 
-fn press_in_mode(zellij: &TestSession, mode: char, key: char) {
-    zellij.send_stdin(&keys::ctrl(mode));
-    zellij.send_stdin(&keys::key(key));
-    zellij.wait_until("back in normal mode", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
-    });
-}
-
 #[test]
-fn the_pane_tab_and_session_mode_keys_mute_ignore_and_watch() {
+fn the_tmux_keys_mute_ignore_and_watch() {
     let (mut zellij, _left, right) =
         start_with_two_panes(runner().with_config(SESSION_INDICATOR_ON));
-    press_in_mode(&zellij, 'p', 'u');
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'u']);
     wait_for_markers(&zellij, "⊘");
-    press_in_mode(&zellij, 'p', 'u');
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'u']);
     wait_for_markers(&zellij, "");
-    press_in_mode(&zellij, 'p', 'g');
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'g']);
     let_the_startup_grace_pass();
     focus_left_pane(&zellij);
     unfocus_the_host_window(&zellij);
@@ -792,44 +780,55 @@ fn the_pane_tab_and_session_mode_keys_mute_ignore_and_watch() {
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(session_attention(&zellij).counts.new_output, 0);
     zellij.send_stdin(b"\x1b[I");
-    press_in_mode(&zellij, 'p', 'v');
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'V']);
     wait_for_session_attention(&zellij, "the focused pane is watched", |attention| {
         attention.items.iter().any(|item| item.attention.watched)
     });
-    press_in_mode(&zellij, 't', 'u');
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'U']);
     zellij.wait_until("the tab is muted", |grid_snapshot| {
         grid_snapshot.lines()[0].contains("Tab #1 ⊘")
     });
-    press_in_mode(&zellij, 'o', 'u');
+    zellij.send_stdin(b"\x00\x1bu");
     wait_for_session_attention(&zellij, "the session is muted", |attention| attention.muted);
     zellij.quit();
 }
 
 #[test]
-fn the_unlock_first_preset_mutes_the_pane_from_pane_mode() {
+fn a_custom_binding_can_mute_the_pane_from_locked_mode() {
     let mut zellij = runner()
         .with_config(SESSION_INDICATOR_ON)
-        .with_cli_options(zellij_utils::input::options::Options {
-            keybinds_preset: Some("unlock-first".to_owned()),
-            ..Default::default()
-        })
+        .with_config(
+            r#"
+                default_mode "locked"
+                keybinds {
+                    locked { bind "Ctrl u" { MutePane; }; }
+                }
+            "#,
+        )
+        .with_layout(zellij_utils::data::LayoutInfo::Stringified(
+            r#"
+                layout {
+                    pane size=1 borderless=true {
+                        plugin location="tab-bar" { mode_indicator true; }
+                    }
+                    pane split_direction="vertical" {
+                        pane focus=true
+                        pane
+                    }
+                }
+            "#
+            .into(),
+        ))
         .start();
-    let terminal = zellij.expect_pty_spawn();
-    terminal.disable_echo();
-    terminal.output(b"$ ");
+    for terminal in [zellij.expect_pty_spawn(), zellij.expect_pty_spawn()] {
+        terminal.disable_echo();
+        terminal.output(b"$ ");
+    }
     zellij.wait_until("the session starts locked", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.contains("UNLOCK")
+        grid_snapshot.tab_bar_appears() && grid_snapshot.contains("LOCKED")
     });
-    zellij.send_stdin(&keys::ctrl('g'));
-    zellij.send_stdin(&keys::key('p'));
-    zellij.send_stdin(&keys::key('u'));
-    zellij.wait_until("the status bar says the pane is muted", |grid_snapshot| {
-        grid_snapshot
-            .lines()
-            .last()
-            .map(|line| line.contains("pane muted"))
-            .unwrap_or(false)
-    });
+    zellij.send_stdin(&keys::ctrl('u'));
+    wait_for_markers(&zellij, "⊘");
     zellij.quit();
 }
 
@@ -1128,9 +1127,6 @@ layout {
         pane size=6
         pane focus=true
     }
-    pane size=2 borderless=true {
-        plugin location="status-bar"
-    }
 }
 "#;
 
@@ -1148,7 +1144,7 @@ fn the_marker_is_dropped_on_a_very_narrow_pane_title() {
         terminal.output(b"$ ");
     }
     zellij.wait_until("both panes are drawn", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     let before = zellij.snapshot().lines()[1].clone();
     narrow.output(&program_status("state=blocked:kind=question"));
@@ -1343,9 +1339,9 @@ fn a_seen_agent_stays_in_the_inbox_until_its_shell_prompt_returns() {
         zellij.wait_until(
             &format!("the {} opening lists the agent under done", opening),
             |grid_snapshot| {
-                zellij_integration_tests::inbox::inbox_shows(grid_snapshot, "Inbox (0)")
+                zellij_integration_tests::inbox::inbox_shows(grid_snapshot, "Status (0)")
                     && grid_snapshot.contains("Done")
-                    && !grid_snapshot.contains("Nothing in the inbox")
+                    && !grid_snapshot.contains("Nothing in Status")
             },
         );
         zellij.send_stdin(&keys::ESC_KEY);
@@ -1361,9 +1357,9 @@ fn a_seen_agent_stays_in_the_inbox_until_its_shell_prompt_returns() {
     zellij.wait_until(
         "the browser opens without the agent on either tab",
         |grid_snapshot| {
-            grid_snapshot.contains("Inbox (0)")
+            grid_snapshot.contains("Status (0)")
                 && !grid_snapshot.contains("Done")
-                && (grid_snapshot.contains("Nothing in the inbox")
+                && (grid_snapshot.contains("Nothing in Status")
                     || grid_snapshot.contains(zellij_integration_tests::inbox::SESSIONS_HELP))
         },
     );

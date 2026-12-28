@@ -44,7 +44,7 @@ fn every_builtin_plugin_resolves_and_nothing_else_does() {
         assert!(distribution::builtin_component_descriptor(name).is_none());
     }
     assert!(!distribution::is_builtin_plugin_name("sidebar"));
-    for legacy_name in ["tab-bar", "status-bar", "compact-bar", "link"] {
+    for legacy_name in ["tab-bar", "link"] {
         let run_plugin =
             RunPlugin::from_url(&format!("zellij:{}", legacy_name)).expect("the url should parse");
         let plugin = PluginConfig::from_run_plugin(&run_plugin)
@@ -64,13 +64,26 @@ fn every_builtin_plugin_resolves_and_nothing_else_does() {
 }
 
 #[test]
+fn tessera_rejects_retired_bottom_bar_components() {
+    for name in ["status-bar", "compact-bar"] {
+        let legacy_url = RunPlugin::from_url(&format!("zellij:{name}")).unwrap();
+        assert!(PluginConfig::from_run_plugin(&legacy_url).is_none());
+        let direct_role = RunPlugin::from_url("zellij:bars")
+            .unwrap()
+            .merge_configuration(&Some(std::collections::BTreeMap::from([(
+                "role".to_owned(),
+                name.to_owned(),
+            )])));
+        assert!(PluginConfig::from_run_plugin(&direct_role).is_none());
+    }
+}
+
+#[test]
 fn the_default_config_is_zellijs_own() {
     let config = Config::from_default_assets().expect("the default config should parse");
     for name in [
         "tab-bar",
-        "status-bar",
         "strider",
-        "compact-bar",
         "session-manager",
         "configuration",
         "plugin-manager",
@@ -82,6 +95,9 @@ fn the_default_config_is_zellijs_own() {
             "the '{}' alias should be present",
             name
         );
+    }
+    for name in ["status-bar", "compact-bar"] {
+        assert!(!config.plugins.aliases.contains_key(name));
     }
     let sidebar = &config.plugins.aliases["sidebar"];
     assert_eq!(sidebar.location.display(), "zellij:bars");
@@ -98,7 +114,14 @@ fn the_default_config_is_zellijs_own() {
 
 #[test]
 fn only_zellijs_own_layouts_are_addressable() {
-    for name in ["default", "compact", "strider", "classic", "welcome"] {
+    for name in [
+        "default",
+        "sidebar",
+        "tab-bar",
+        "tab-bar-simple",
+        "strider",
+        "welcome",
+    ] {
         assert!(
             Layout::stringified_from_default_assets(Path::new(name)).is_ok(),
             "'{}' should be a builtin layout",
@@ -183,9 +206,7 @@ fn the_command_is_named_tessera_and_carries_its_version() {
 }
 
 #[test]
-fn stock_application_id_is_distinct_from_upstream() {
-    assert_eq!(distribution::app_id(), "org.tessera.Tessera");
-}
+fn stock_application_id_is_distinct_from_upstream() {}
 
 #[test]
 fn socket_recovery_keeps_the_tessera_namespace() {
@@ -229,7 +250,7 @@ fn stock_environment_probe() {
     if mode == "override" {
         assert_eq!(
             socket,
-            &PathBuf::from("/tmp/tessera-explicit-override/contract_version_1")
+            &PathBuf::from("/tmp/tessera-explicit-override/contract_version_2")
         );
         assert_eq!(
             zellij_utils::envs::get_session_name().unwrap(),

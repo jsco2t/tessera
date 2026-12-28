@@ -36,26 +36,6 @@ impl Bar {
         Bar::new(&[("role", "tab-bar")], scene)
     }
 
-    pub fn status_bar(scene: Scene) -> Bar {
-        Bar::new(&[("role", "status-bar")], scene)
-    }
-
-    pub fn classic_status_bar(scene: Scene) -> Bar {
-        Bar::new(&[("role", "status-bar"), ("classic", "true")], scene)
-    }
-
-    pub fn compact_bar(scene: Scene) -> Bar {
-        Bar::new(&[("role", "compact-bar")], scene)
-    }
-
-    pub fn compact_bar_with_tooltip_key(scene: Scene) -> Bar {
-        Bar::new(&[("role", "compact-bar"), ("tooltip", "Ctrl y")], scene)
-    }
-
-    pub fn compact_tooltip(scene: Scene) -> Bar {
-        Bar::new(&[("role", "compact-bar"), ("is_tooltip", "true")], scene)
-    }
-
     pub fn mode_hints(scene: Scene) -> Bar {
         Bar::new(&[("role", "mode-hints")], scene)
     }
@@ -65,10 +45,6 @@ impl Bar {
         let tabs = self.scene.tabs.clone();
         self.send(Event::ModeUpdate(mode_info));
         self.send(Event::TabUpdate(tabs));
-    }
-
-    pub fn tip(&mut self, tip_name: &str) {
-        self.state.status_bar.set_tip_name(tip_name);
     }
 
     pub fn send(&mut self, event: Event) -> RenderResponse {
@@ -203,8 +179,6 @@ impl Bar {
     pub fn column_map(&self) -> String {
         match self.state.slots.get(&SLOT) {
             Some(crate::Role::TabBar) => self.state.tab_bar.column_map(SLOT, CLIENT),
-            Some(crate::Role::StatusBar) => self.state.status_bar.column_map(SLOT, CLIENT),
-            Some(crate::Role::CompactBar) => self.state.compact_bar.column_map(SLOT, CLIENT),
             _ => String::new(),
         }
     }

@@ -53,7 +53,7 @@ fn lone_pane_title_becomes_the_tab_name() {
 
     terminal.output(b"\x1b]0;my-title\x07");
     let grid_snapshot = zellij.wait_until("tab borrows the pane title", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains("my-title")
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.contains("my-title")
     });
     assert!(
         !grid_snapshot.contains("Tab #1"),
@@ -70,7 +70,7 @@ fn lone_default_pane_keeps_the_default_tab_name() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
     let grid_snapshot = zellij.wait_until("default tab name is shown", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains("Tab #1")
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.contains("Tab #1")
     });
     assert!(
         !grid_snapshot.contains("Pane #1"),
@@ -119,7 +119,7 @@ fn lone_held_pane_tab_name_shows_exit_status() {
     let command_terminal =
         replace_pane_in_place_with_held_command(&zellij, &command_pane_id, "held-command");
     zellij.wait_until("command pane took over the lone tab", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.tab_bar_appears()
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.tab_bar_appears()
     });
 
     command_terminal.exit(Some(0));

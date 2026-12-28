@@ -45,6 +45,7 @@ fn tab_bar(grid_snapshot: &GridSnapshot) -> String {
 
 fn background_session(config: &str) -> (BackgroundTestSession, FakePtyHandle) {
     let background = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(config)
         .skip_concurrency_slot()
         .start_in_background();
@@ -55,7 +56,10 @@ fn background_session(config: &str) -> (BackgroundTestSession, FakePtyHandle) {
 }
 
 fn start_main_session(config: &str) -> (TestSession, FakePtyHandle) {
-    let zellij = TestRunner::new(TERMINAL_SIZE).with_config(config).start();
+    let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
+        .with_config(config)
+        .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     (zellij, terminal)
@@ -78,7 +82,7 @@ fn follow(
 ) -> (zellij_utils::data::ConnectToSession, BackgroundTestSession) {
     let followed = zellij.follow_switch_into(target);
     zellij.wait_until("the switched client is attached", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
+        grid_snapshot.tab_bar_appears()
     });
     followed
 }
@@ -111,14 +115,14 @@ fn attention_from_another_session_reaches_the_indicator_and_the_inbox() {
     zellij.send_stdin(&keys::INBOX_KEY);
     let place = format!("{} ", background.session_name());
     zellij.wait_until("the inbox opens on the item's row", |grid_snapshot| {
-        grid_snapshot.contains("Inbox (1)")
+        grid_snapshot.contains("Status (1)")
             && grid_snapshot.contains(&place)
             && grid_snapshot.contains("Which branch")
     });
     zellij.send_stdin(&keys::DOWN);
     let place = format!("{} ", background.session_name());
     zellij.wait_until("the inbox lists the item", |grid_snapshot| {
-        grid_snapshot.contains("Inbox (1)")
+        grid_snapshot.contains("Status (1)")
             && grid_snapshot.contains(&place)
             && grid_snapshot.contains("Which branch")
     });
@@ -151,7 +155,7 @@ fn typing_into_the_live_view_writes_into_a_pane_of_another_session_and_keeps_its
     wait_for_indicator(&zellij, "the item arrived", "● 1");
     zellij.send_stdin(&keys::INBOX_KEY);
     zellij.wait_until("the inbox shows the item's row", |grid_snapshot| {
-        grid_snapshot.contains("Inbox (1)") && grid_snapshot.contains("Allow edit?")
+        grid_snapshot.contains("Status (1)") && grid_snapshot.contains("Allow edit?")
     });
     zellij.send_stdin(&keys::ALT_ENTER);
     zellij.wait_until("typing started", |grid_snapshot| {
@@ -190,12 +194,6 @@ fn toggle_back_and_forward_follow_the_client_history() {
     assert_eq!(context.from_session.as_deref(), Some(first.as_str()));
     assert_eq!(context.history.back, vec![first.clone()]);
     assert_eq!(context.arrival, Some(SessionArrival::Switch));
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.wait_until("session mode offers the way back", |grid_snapshot| {
-        let status_bar = grid_snapshot.lines().last().cloned().unwrap_or_default();
-        status_bar.contains("Back") && status_bar.contains("History")
-    });
-    zellij.send_stdin(&keys::ESC);
 
     zellij.main_client().send_action(Action::ToggleSession);
     let (switch, second_session) = follow(&mut zellij, first_session);
@@ -267,7 +265,7 @@ fn the_startup_card_opens_when_another_session_needs_you() {
     let (mut zellij, _) = start_main_session(CARD_RULE_ON);
     let place = format!("{} ", background.session_name());
     zellij.wait_until("the card lists what needs you", |grid_snapshot| {
-        grid_snapshot.contains("Inbox (1)") && grid_snapshot.contains(&place)
+        grid_snapshot.contains("Status (1)") && grid_snapshot.contains(&place)
     });
     zellij.quit();
 }
@@ -277,8 +275,7 @@ fn the_startup_card_stays_closed_when_nothing_needs_you() {
     let (_background, _terminal) = background_session(ATTENTION_ON);
     let (mut zellij, _) = start_main_session(CARD_RULE_ON);
     wait_for_indicator(&zellij, "the calm indicator", "2 running");
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'o']);
     zellij.wait_until("the session manager opened", |grid_snapshot| {
         grid_snapshot.contains("Session: ")
     });
@@ -288,7 +285,7 @@ fn the_startup_card_stays_closed_when_nothing_needs_you() {
     });
     let grid_snapshot = zellij.snapshot();
     assert!(
-        !grid_snapshot.contains("Inbox ("),
+        !grid_snapshot.contains("Status ("),
         "the card opened although nothing needs you:\n{}",
         grid_snapshot.text
     );
@@ -298,8 +295,7 @@ fn the_startup_card_stays_closed_when_nothing_needs_you() {
 #[test]
 fn tabs_show_the_status_symbol_instead_of_an_exclamation_mark() {
     let (mut zellij, first_terminal) = start_main_session(ATTENTION_ON);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(b"$ ");
     zellij.wait_until("the second tab is open", |grid_snapshot| {
@@ -324,6 +320,7 @@ fn leaked_since(terminal: &FakePtyHandle, before: usize) -> String {
 #[test]
 fn keys_and_wheel_in_the_inbox_opened_from_the_indicator_stay_out_of_the_pane() {
     let background = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(ATTENTION_ON)
         .skip_concurrency_slot()
         .start_in_background();
@@ -344,7 +341,7 @@ fn keys_and_wheel_in_the_inbox_opened_from_the_indicator_stay_out_of_the_pane() 
     zellij.send_stdin(&sgr(0, column, 1, 'M'));
     zellij.send_stdin(&sgr(0, column, 1, 'm'));
     zellij.wait_until("the inbox opens focused", |grid_snapshot| {
-        grid_snapshot.contains("Inbox (")
+        grid_snapshot.contains("Status (")
             && grid_snapshot.contains(ITEM_ACTIONS)
             && grid_snapshot.cursor.is_none()
     });
@@ -451,7 +448,7 @@ fn after_any_input_the_dropdown_stays_where_the_user_left_it() {
     });
     terminal.output(&needs_you("Arrived later?"));
     zellij.wait_until("the item is counted", |grid_snapshot| {
-        grid_snapshot.contains("Inbox (1)")
+        grid_snapshot.contains("Status (1)")
     });
     std::thread::sleep(Duration::from_millis(500));
     let grid_snapshot = zellij.snapshot();
@@ -468,8 +465,7 @@ fn showing_a_hidden_session_manager_again_selects_the_newest_item() {
     let (background, terminal) = background_session(ATTENTION_ON);
     let (mut zellij, _) = start_main_session(ATTENTION_ON);
     wait_for_indicator(&zellij, "the calm indicator", "2 running");
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'o']);
     zellij.wait_until(
         "the session manager opens on the sessions",
         |grid_snapshot| {
@@ -477,13 +473,13 @@ fn showing_a_hidden_session_manager_again_selects_the_newest_item() {
                 && grid_snapshot.contains(background.session_name())
         },
     );
-    zellij.send_stdin(&keys::alt('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     zellij.wait_until("the session manager is hidden", |grid_snapshot| {
-        !grid_snapshot.contains(SESSIONS_HELP) && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains(SESSIONS_HELP) && grid_snapshot.workspace_interface_appears()
     });
     terminal.output(&needs_you("While hidden?"));
     wait_for_indicator(&zellij, "the item is counted", "● 1");
-    zellij.send_stdin(&keys::alt('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     zellij.wait_until(
         "the session manager shows the newest item",
         |grid_snapshot| {
@@ -495,17 +491,6 @@ fn showing_a_hidden_session_manager_again_selects_the_newest_item() {
     zellij.send_stdin(&keys::ENTER);
     let _previous = follow(&mut zellij, background);
     zellij.quit();
-}
-
-fn status_bar(grid_snapshot: &GridSnapshot) -> String {
-    grid_snapshot
-        .lines()
-        .iter()
-        .rev()
-        .take(2)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn press_a_key_in(zellij: &TestSession, terminal: &FakePtyHandle) {
@@ -597,120 +582,32 @@ fn the_inbox_live_view_shows_the_items_pane_and_follows_its_output() {
     zellij.quit();
 }
 
-const WIDE: zellij_integration_tests::Size = zellij_integration_tests::Size {
-    cols: 220,
-    rows: 24,
-};
-
-fn start_wide_main_session() -> TestSession {
-    let zellij = TestRunner::new(WIDE).with_config(ATTENTION_ON).start();
-    let terminal = zellij.expect_pty_spawn();
-    terminal.disable_echo();
-    terminal.output(b"$ ");
-    zellij.wait_until("the session is drawn", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
-    });
-    zellij
-}
-
 #[test]
-fn switching_sessions_shows_switched_from_for_a_few_seconds() {
-    let (background, _) = background_session(ATTENTION_ON);
-    let mut zellij = start_wide_main_session();
-    let first = zellij.session_name().to_owned();
-    wait_for_indicator(&zellij, "both sessions are known", "2 running");
-    zellij.main_client().send_action(Action::ToggleSession);
-    let _previous = follow(&mut zellij, background);
-    let expected = format!("Switched from {}", first);
-    zellij.wait_until(
-        "the status bar says where the client came from",
-        |grid_snapshot| status_bar(grid_snapshot).contains(&expected),
-    );
-    let shown_at = Instant::now();
-    zellij.wait_until("the hint goes away", |grid_snapshot| {
-        !status_bar(grid_snapshot).contains(&expected)
-    });
-    assert!(
-        shown_at.elapsed() > Duration::from_secs(2),
-        "the hint went away after {:?}",
-        shown_at.elapsed()
-    );
-    zellij.quit();
-}
-
-#[test]
-fn going_to_an_item_shows_done_and_the_way_back_for_a_few_seconds_once_it_clears() {
-    let (background, terminal) = background_session(ATTENTION_ON);
-    let mut zellij = start_wide_main_session();
-    let first = zellij.session_name().to_owned();
-    terminal.output(&needs_you("Go there?"));
-    wait_for_indicator(&zellij, "the item is counted", "● 1");
-    zellij.send_stdin(&keys::INBOX_KEY);
-    zellij.wait_until("the inbox selects the item", |grid_snapshot| {
-        grid_snapshot.contains("Go there?") && grid_snapshot.contains("<ENTER> go")
-    });
-    zellij.send_stdin(&keys::ENTER);
-    let _previous = follow(&mut zellij, background);
-    terminal.output(&program_status("state=clear"));
-    let expected = format!("back to {}", first);
-    zellij.wait_until("the status bar offers the way back", |grid_snapshot| {
-        let bar = status_bar(grid_snapshot);
-        bar.contains("Done ·") && bar.contains(&expected)
-    });
-    let shown_at = Instant::now();
-    zellij.wait_until("the done hint goes away", |grid_snapshot| {
-        !status_bar(grid_snapshot).contains("Done ·")
-    });
-    assert!(
-        shown_at.elapsed() > Duration::from_secs(2),
-        "the done hint went away after {:?}",
-        shown_at.elapsed()
-    );
-    zellij.quit();
-}
-
-#[test]
-fn session_mode_shows_the_next_item_hint() {
-    let (_background, terminal) = background_session(ATTENTION_ON);
-    let (mut zellij, _) = start_main_session(ATTENTION_ON);
-    terminal.output(&needs_you("Next?"));
-    wait_for_indicator(&zellij, "the item is counted", "● 1");
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.wait_until("session mode offers the next item", |grid_snapshot| {
-        let bar = status_bar(grid_snapshot);
-        bar.contains("next item") || bar.contains("Next")
-    });
-    zellij.send_stdin(&keys::ESC);
-    zellij.quit();
-}
-
-#[test]
-fn the_compact_bar_shows_tab_status_symbols() {
+fn the_simple_top_bar_shows_tab_status_symbols() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
         .with_config(ATTENTION_ON)
         .with_layout(zellij_utils::data::LayoutInfo::BuiltIn(
-            "compact".to_owned(),
+            "tab-bar-simple".to_owned(),
         ))
         .start();
     let first_terminal = zellij.expect_pty_spawn();
     first_terminal.output(b"$ ");
-    zellij.wait_until("the compact bar is drawn", |grid_snapshot| {
+    zellij.wait_until("the simple top bar is drawn", |grid_snapshot| {
         grid_snapshot.contains("Tab #1")
     });
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(b"$ ");
     zellij.send_stdin(&keys::ESC);
     zellij.wait_until("the second tab is open", |grid_snapshot| {
         grid_snapshot.contains("Tab #2")
     });
-    first_terminal.output(&needs_you("Compact?"));
+    first_terminal.output(&needs_you("Top bar?"));
     zellij.wait_until("the first tab shows needs you", |grid_snapshot| {
         grid_snapshot
             .lines()
             .iter()
-            .any(|line| line.contains("Tab #1 ●"))
+            .any(|line| line.contains("Tab #1 !"))
     });
     zellij.quit();
 }
@@ -718,8 +615,7 @@ fn the_compact_bar_shows_tab_status_symbols() {
 #[test]
 fn a_muted_tab_shows_a_dim_mute_mark() {
     let (mut zellij, _first_terminal) = start_main_session(ATTENTION_ON);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(b"$ ");
     zellij.wait_until("the second tab is open", |grid_snapshot| {
@@ -744,7 +640,10 @@ fn the_indicator_shortens_on_a_narrow_terminal() {
     let (background, terminal) = background_session(ATTENTION_ON);
     terminal.output(&needs_you("Narrow?"));
     wait_for_counted(background.session_name(), 1);
-    let mut zellij = TestRunner::new(narrow).with_config(ATTENTION_ON).start();
+    let mut zellij = TestRunner::new(narrow)
+        .with_top_bar()
+        .with_config(ATTENTION_ON)
+        .start();
     let _ = zellij.expect_pty_spawn();
     let grid_snapshot = zellij.wait_until("the indicator counts the item", |grid_snapshot| {
         tab_bar(grid_snapshot).contains("● 1")
@@ -756,12 +655,16 @@ fn the_indicator_shortens_on_a_narrow_terminal() {
     );
     zellij.quit();
     let mut simplified = TestRunner::new(narrow)
-        .with_config(&format!("{}\nsimplified_ui true", ATTENTION_ON))
+        .with_config(ATTENTION_ON)
+        .with_layout(zellij_utils::data::LayoutInfo::BuiltIn(
+            "tab-bar-simple".to_owned(),
+        ))
         .start();
     let _ = simplified.expect_pty_spawn();
-    simplified.wait_until("the simplified indicator uses letters", |grid_snapshot| {
-        tab_bar(grid_snapshot).contains("! 1")
-    });
+    simplified.wait_until(
+        "the simple tab bar uses its ASCII indicator",
+        |grid_snapshot| tab_bar(grid_snapshot).contains("! 1"),
+    );
     simplified.quit();
 }
 
@@ -827,19 +730,19 @@ fn a_remembered_agent_of_another_session_is_listed_and_c_forgets_it() {
     zellij.wait_until(
         "the agent is seen in the live view and offered to be forgotten",
         |grid_snapshot| {
-            inbox_shows(grid_snapshot, "Inbox (0)")
+            inbox_shows(grid_snapshot, "Status (0)")
                 && grid_snapshot.contains(&place)
                 && grid_snapshot.contains("<c> forget")
         },
     );
     zellij.send_stdin(&keys::key('c'));
     zellij.wait_until("the forgotten agent left the list", |grid_snapshot| {
-        grid_snapshot.contains("Nothing in the inbox")
+        grid_snapshot.contains("Nothing in Status")
     });
     std::thread::sleep(Duration::from_millis(1500));
     let grid_snapshot = zellij.snapshot();
     assert!(
-        grid_snapshot.contains("Nothing in the inbox") && !grid_snapshot.contains(&place),
+        grid_snapshot.contains("Nothing in Status") && !grid_snapshot.contains(&place),
         "the forgotten agent came back:\n{}",
         grid_snapshot.text
     );

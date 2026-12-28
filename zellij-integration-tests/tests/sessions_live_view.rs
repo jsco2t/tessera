@@ -33,6 +33,7 @@ impl Area {
 
 fn main_session() -> (TestSession, FakePtyHandle) {
     let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(ATTENTION_CONFIG)
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -67,7 +68,7 @@ fn source_session_with_layout(
 
 fn layout_size_of(terminal: &FakePtyHandle) -> (u16, u16) {
     terminal.wait_for_size("the source pane has its layout size", |cols, rows| {
-        cols > 40 && rows > 10
+        cols > 0 && rows > 0
     })
 }
 
@@ -366,7 +367,7 @@ fn clicking_a_session_and_clicking_it_again_attaches_instead_of_typing() {
     zellij.send_stdin(&keys::sgr_click(column + 1, row));
     let (_switch, _previous) = zellij.follow_switch_into(second);
     zellij.wait_until("the switched client is attached", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }
@@ -433,6 +434,7 @@ fn browsing_sessions_with_resizing_on_resizes_each_pane_once_it_settles_going_ba
         view_size = Some(wait_for_the_settled_view(&zellij, session, terminal, text));
     }
     let view_size = view_size.unwrap();
+    assert!(!layouts.contains(&view_size));
     for (_, terminal, _) in &sources {
         assert_eq!(terminal.size(), Some(view_size));
     }
@@ -477,6 +479,7 @@ fn switching_between_the_inbox_and_the_sessions_keeps_the_browsed_panes_until_th
         shown_inside_the_view(grid_snapshot, item.session_name(), "the inbox item pane")
     });
     let inbox_view_size = view_size_of(&inbox_view, item.session_name());
+    assert_ne!(inbox_view_size, item_layout);
     turn_browse_resizing_on(&zellij);
     item_terminal.wait_for_size("the item pane is resized", |cols, rows| {
         (cols, rows) == inbox_view_size
@@ -486,6 +489,7 @@ fn switching_between_the_inbox_and_the_sessions_keeps_the_browsed_panes_until_th
     select_session(&zellij, plain.session_name());
     let sessions_view_size =
         wait_for_the_settled_view(&zellij, &plain, &plain_terminal, "the plain session pane");
+    assert_ne!(sessions_view_size, plain_layout);
     zellij.send_stdin(&keys::TAB);
     zellij.wait_until("the inbox shows the item again", |grid_snapshot| {
         shown_inside_the_view(grid_snapshot, item.session_name(), "the inbox item pane")
@@ -528,7 +532,7 @@ fn a_nested_session_does_not_show_or_resize_the_pane_of_its_parent_that_runs_it(
     nested
         .guest
         .wait_until("the guest is ready for keys", |grid_snapshot| {
-            grid_snapshot.contains("Descend:") && grid_snapshot.contains(" running ")
+            grid_snapshot.tab_bar_appears() && grid_snapshot.contains(" running ")
         });
     let host_name = nested.host.session_name().to_owned();
     let host_pane_sizes = nested.host_pane.size_history();

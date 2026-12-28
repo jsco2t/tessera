@@ -53,11 +53,10 @@ fn echo_and_wait(zellij: &TestSession, terminal: &FakePtyHandle, sentinel: &str)
 }
 
 fn focus_upper_pane(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("focus moved to the upper pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
     });
 }
 

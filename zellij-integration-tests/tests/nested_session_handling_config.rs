@@ -37,7 +37,7 @@ fn descend_mode_auto_descends_without_modal() {
         });
 
     nested.guest.wait_for_app_load();
-    nested.host.send_stdin(&keys::alt('n'));
+    nested.host.send_stdin(b"\x00\x1bn");
     let guest_new_pane = nested.guest.expect_pty_spawn();
     guest_new_pane.output(PROMPT);
     nested.guest.wait_until(
@@ -64,7 +64,7 @@ fn fullscreen_mode_auto_zooms_without_modal() {
         });
 
     nested.guest.wait_for_app_load();
-    nested.host.send_stdin(&keys::alt('n'));
+    nested.host.send_stdin(b"\x00\x1bn");
     let guest_new_pane = nested.guest.expect_pty_spawn();
     guest_new_pane.output(PROMPT);
     nested.guest.wait_until(
@@ -113,7 +113,7 @@ fn never_mode_allows_manual_descend() {
     nested.host.send_stdin(&keys::ctrl('y'));
     nested.wait_for_host_to_descend_into_guest_after(descended);
 
-    nested.host.send_stdin(&keys::alt('n'));
+    nested.host.send_stdin(b"\x00\x1bn");
     let guest_new_pane = nested.guest.expect_pty_spawn();
     guest_new_pane.output(PROMPT);
     nested.guest.wait_until(

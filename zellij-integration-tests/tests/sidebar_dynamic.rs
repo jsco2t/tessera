@@ -85,7 +85,7 @@ fn start_view(layout: &str, size: Size) -> (TestSession, FakePtyHandle) {
     terminal.disable_echo();
     terminal.output(b"$ ");
     zellij.wait_until("validated sidebar fixture is actually visible", |grid| {
-        text(grid).contains("NORMAL") && text(grid).contains("Inbox:") && grid.contains("$ ")
+        text(grid).contains("NORMAL") && text(grid).contains("Status:") && grid.contains("$ ")
     });
     (zellij, terminal)
 }
@@ -122,7 +122,7 @@ fn background_working_tree_markers_animate_without_agent_title_updates() {
         peer_frames.borrow().len() >= 3
     });
     focus_sidebar(&viewer);
-    viewer.send_stdin(&keys::TAB);
+    viewer.send_stdin(&keys::SHIFT_TAB);
     let compact_frames = std::cell::RefCell::new(BTreeSet::new());
     viewer.wait_until(
         "collapsed rail animates a working session without new metadata",
@@ -143,7 +143,7 @@ fn background_working_tree_markers_animate_without_agent_title_updates() {
             compact_frames.borrow().len() >= 3
         },
     );
-    viewer.send_stdin(&keys::TAB);
+    viewer.send_stdin(&keys::SHIFT_TAB);
     viewer.wait_until("expanded tree returns", |grid| {
         text(grid).contains("agent-pane")
     });
@@ -327,7 +327,7 @@ fn measure_client_navigation(client: &TestClient, size: Size, label: &str, phase
 
     client.wait_until(
         "client has rendered its sidebar before receiving input",
-        |grid| text(grid).contains("Inbox:") && marker(grid, label).is_some(),
+        |grid| text(grid).contains("Status:") && marker(grid, label).is_some(),
     );
     client.send_action(Action::SwitchToMode {
         input_mode: InputMode::Normal,

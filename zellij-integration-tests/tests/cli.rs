@@ -3,24 +3,26 @@
 use insta::assert_snapshot;
 use zellij_integration_tests::{
     claim_first_terminal_and_wait_for_prompt, col, keys, normalized, start_zellij, GridSnapshot,
-    Size, PROMPT, TERMINAL_SIZE,
+    Size, TestRunner, PROMPT, TERMINAL_SIZE,
 };
 
 #[test]
-fn override_layout_from_default_to_compact() {
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
+fn override_layout_from_sidebar_to_simple_tab_bar() {
+    let mut zellij = TestRunner::new(TERMINAL_SIZE).start();
+    let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
+    zellij.wait_until("default sidebar rendered", |grid| {
+        grid.contains("Sessions (")
+    });
 
-    zellij.override_layout("compact");
+    zellij.override_layout("tab-bar-simple");
+    terminal.output(b"existing pane retained");
 
-    let grid_snapshot =
-        zellij.wait_until("compact bar rendered with session name", |grid_snapshot| {
-            grid_snapshot.contains("Tessera (test")
-                && grid_snapshot.contains("NORMAL")
-                && grid_snapshot.contains("Tab #1")
-                && !grid_snapshot.status_bar_appears()
-        });
-    assert_snapshot!(normalized(&grid_snapshot));
+    zellij.wait_until("simple top bar and existing terminal rendered", |grid| {
+        grid.lines().first().is_some_and(|line| {
+            line.contains("Tessera") && line.contains("Tab #1") && !line.contains('\u{e0b0}')
+        }) && grid.contains("existing pane retained")
+            && !grid.contains("Sessions (")
+    });
     zellij.quit();
 }
 
@@ -107,18 +109,17 @@ fn watcher_client_functionality() {
 
     let watcher = zellij.attach_watcher(TERMINAL_SIZE);
     watcher.wait_until("watcher connected and sees the output", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains("WATCHER_OUTPUT_1")
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.contains("WATCHER_OUTPUT_1")
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let right_terminal = zellij.expect_pty_spawn();
     right_terminal.output(PROMPT);
     watcher.wait_until("watcher sees the split", |grid_snapshot| {
         grid_snapshot.contains("│")
     });
 
-    let ignored_new_tab_from_watcher = [keys::ctrl('t'), keys::key('n')].concat();
+    let ignored_new_tab_from_watcher = [keys::TMUX_PREFIX, b'c'];
     watcher.send_stdin(&ignored_new_tab_from_watcher);
 
     zellij.detach_main_client();
@@ -136,7 +137,7 @@ fn watcher_client_functionality() {
     let main_snapshot = main.wait_until(
         "re-attached main converges on the same state",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.workspace_interface_appears()
                 && grid_snapshot.contains("WATCHER_DONE")
                 && grid_snapshot.contains("│")
         },
@@ -145,7 +146,7 @@ fn watcher_client_functionality() {
 
     let watcher_snapshot =
         watcher.wait_until("watcher mirrors the re-attached session", |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.workspace_interface_appears()
                 && grid_snapshot.contains("WATCHER_DONE")
                 && grid_snapshot.contains("│")
                 && !grid_snapshot.contains("Tab #2")
@@ -183,7 +184,7 @@ fn watcher_larger_than_the_followed_content_is_padded_to_its_own_size() {
         rows: TERMINAL_SIZE.rows + 6,
     });
     watcher.wait_until("watcher connected and sees the output", |grid_snapshot| {
-        grid_snapshot.contains("Ctrl +") && grid_snapshot.contains("WATCHER_PADDING")
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.contains("WATCHER_PADDING")
     });
 
     let clear_below_content = format!("\u{1b}[{};1H\u{1b}[m\u{1b}[J", followed_size.rows + 1);

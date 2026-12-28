@@ -3,9 +3,10 @@
 use insta::assert_snapshot;
 use zellij_integration_tests::{
     claim_first_terminal_and_wait_for_prompt, col, keys, normalized,
-    split_down_and_wait_for_prompt, start_zellij, FakePtyHandle, GridSnapshot, LayoutInfo, Size,
-    TestRunner, TestSession, PROMPT, TERMINAL_SIZE,
+    split_down_and_wait_for_prompt, start_zellij, wait_for, FakePtyHandle, GridSnapshot,
+    LayoutInfo, Size, TestRunner, TestSession, PROMPT, TERMINAL_SIZE,
 };
+use zellij_utils::input::actions::Action;
 use zellij_utils::input::command::TerminalAction;
 
 const STACKED_LAYOUT: &str = r#"
@@ -15,9 +16,6 @@ layout {
             plugin location="tab-bar"
         }
         children
-        pane size=1 borderless=true {
-            plugin location="status-bar"
-        }
     }
     tab {
         pane stacked=true {
@@ -36,9 +34,6 @@ layout {
             plugin location="tab-bar"
         }
         children
-        pane size=1 borderless=true {
-            plugin location="status-bar"
-        }
     }
     tab {
         pane stacked=true {
@@ -57,13 +52,12 @@ fn add_stacked_pane_and_wait_for_selected_entry(
     zellij: &TestSession,
     selected_entry_title: &str,
 ) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'S']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     let selected_marker = selected_entry(selected_entry_title);
     zellij.wait_until("stacked pane added and selected", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains(&selected_marker)
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0) && grid_snapshot.contains(&selected_marker)
     });
     terminal
 }
@@ -125,7 +119,7 @@ fn stack_renders_as_title_list_above_the_visible_pane() {
     build_three_member_stack(&zellij);
 
     let grid_snapshot = zellij.wait_until("stack list settled", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains("Pane #2")
             && grid_snapshot.contains(&selected_entry("Pane #3"))
@@ -146,7 +140,7 @@ fn a_layout_stack_renders_as_a_title_list() {
     }
 
     let grid_snapshot = zellij.wait_until("layout stack rendered as a list", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot.contains(&selected_entry("Pane #1"))
             && grid_snapshot.contains("Pane #2")
             && grid_snapshot.contains("Pane #3")
@@ -159,18 +153,18 @@ fn a_layout_stack_renders_as_a_title_list() {
 #[test]
 fn disabling_stacked_pane_list_restores_the_classic_stack() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("stacked_pane_list false")
         .start();
     let first_member = claim_first_terminal_and_wait_for_prompt(&zellij);
     first_member.output(b"first-member\r\n$ ");
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'S']);
     let second_member = zellij.expect_pty_spawn();
     second_member.output(PROMPT);
 
     let grid_snapshot = zellij.wait_until("classic stack rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains("Pane #2")
             && !grid_snapshot.contains(&selected_entry("Pane #2"))
@@ -185,21 +179,21 @@ fn up_and_down_move_the_selection_through_the_list() {
     let mut zellij = start_zellij();
     build_three_member_stack(&zellij);
 
-    zellij.send_stdin(&keys::alt('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     let middle_member_selected = zellij.wait_until("middle member swapped in", |grid_snapshot| {
-        grid_snapshot.contains("<g> LOCK")
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains(&selected_entry("Pane #2"))
             && grid_snapshot.contains("second-member")
             && !grid_snapshot.contains(&selected_entry("Pane #3"))
     });
     assert_snapshot!(normalized(&middle_member_selected));
 
-    zellij.send_stdin(&keys::alt('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.wait_until("top member swapped in", |grid_snapshot| {
         grid_snapshot.contains(&selected_entry("Pane #1")) && grid_snapshot.contains("first-member")
     });
 
-    zellij.send_stdin(&keys::alt('j'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'j']);
     zellij.wait_until("selection moved back down", |grid_snapshot| {
         grid_snapshot.contains(&selected_entry("Pane #2"))
             && grid_snapshot.contains("second-member")
@@ -215,25 +209,25 @@ fn navigating_past_the_top_entry_leaves_the_stack() {
     add_stacked_pane_and_wait_for_selected_entry(&zellij, "Pane #3");
     add_stacked_pane_and_wait_for_selected_entry(&zellij, "Pane #4");
 
-    zellij.send_stdin(&keys::alt('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.wait_until("selection on the middle entry", |grid_snapshot| {
         grid_snapshot.contains(&selected_entry("Pane #3"))
     });
-    zellij.send_stdin(&keys::alt('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.wait_until("selection on the top entry", |grid_snapshot| {
         grid_snapshot.contains(&selected_entry("Pane #2"))
     });
 
-    zellij.send_stdin(&keys::alt('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.wait_until("focus left the stack to the pane above", |grid_snapshot| {
         grid_snapshot.contains(&selected_entry("Pane #2"))
             && grid_snapshot.cursor_is_at(col(2).row(2))
     });
 
-    zellij.send_stdin(&keys::alt('j'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'j']);
     zellij.wait_until("focus re-entered the stack", |grid_snapshot| {
         grid_snapshot.contains(&selected_entry("Pane #2"))
-            && grid_snapshot.cursor_is_at(col(2).row(16))
+            && grid_snapshot.cursor_is_at(col(2).row(17))
     });
     zellij.quit();
 }
@@ -243,12 +237,11 @@ fn closing_the_visible_member_promotes_its_neighbor() {
     let mut zellij = start_zellij();
     build_three_member_stack(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('x'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'x']);
 
     let grid_snapshot =
         zellij.wait_until("third member closed, second promoted", |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && !grid_snapshot.contains("Pane #3")
                 && grid_snapshot.contains(&selected_entry("Pane #2"))
                 && grid_snapshot.contains("second-member")
@@ -264,11 +257,10 @@ fn a_stack_list_dissolves_into_a_normal_pane_at_one_member() {
     first_member.output(b"first-member\r\n$ ");
     add_stacked_pane_and_wait_for_selected_entry(&zellij, "Pane #2");
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('x'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'x']);
 
     let grid_snapshot = zellij.wait_until("list dissolved to a single pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && !grid_snapshot.contains("Pane #2")
             && !grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains("first-member")
@@ -285,7 +277,7 @@ fn a_hidden_member_exiting_removes_its_entry() {
     second_member.exit(Some(0));
 
     let grid_snapshot = zellij.wait_until("hidden member removed from the list", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && !grid_snapshot.contains("Pane #2")
             && grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains(&selected_entry("Pane #3"))
@@ -299,18 +291,17 @@ fn breaking_the_visible_member_out_promotes_and_moves_it_to_a_new_tab() {
     let mut zellij = start_zellij();
     build_three_member_stack(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('b'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'b']);
     zellij.wait_until("visible member moved to a new tab", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("Tab #2")
             && grid_snapshot.contains("third-member")
             && !grid_snapshot.contains("Pane #1")
     });
 
-    zellij.send_stdin(&keys::alt('h'));
+    zellij.send_stdin(b"\x00\x1bh");
     let grid_snapshot = zellij.wait_until("stack shrank to two members", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("Tab #2")
             && grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains(&selected_entry("Pane #2"))
@@ -326,11 +317,10 @@ fn floating_the_visible_member_promotes_its_neighbor() {
     let mut zellij = start_zellij();
     build_three_member_stack(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('e'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'F']);
 
     let grid_snapshot = zellij.wait_until("member floated over the stack", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains(&selected_entry("Pane #2"))
             && grid_snapshot.contains("Pane #3")
             && grid_snapshot.contains("third-member")
@@ -344,17 +334,15 @@ fn fullscreen_suspends_the_list_and_restores_it() {
     let mut zellij = start_zellij();
     build_three_member_stack(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'z']);
     zellij.wait_until("stack member fullscreened", |grid_snapshot| {
         grid_snapshot.contains("(FULLSCREEN)")
             && !grid_snapshot.contains(&selected_entry("Pane #3"))
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'z']);
     let grid_snapshot = zellij.wait_until("list restored after fullscreen", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && !grid_snapshot.contains("(FULLSCREEN)")
             && grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains("Pane #2")
@@ -368,6 +356,7 @@ fn fullscreen_suspends_the_list_and_restores_it() {
 #[test]
 fn clicking_a_hidden_entry_swaps_it_in() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start();
     build_three_member_stack(&zellij);
@@ -379,7 +368,7 @@ fn clicking_a_hidden_entry_swaps_it_in() {
     zellij.send_stdin(&sgr_left_click(entry_column, entry_line));
 
     let swapped_in = zellij.wait_until("clicked member swapped in", |grid_snapshot| {
-        grid_snapshot.contains("<g> LOCK")
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains(&selected_entry("Pane #1"))
             && grid_snapshot.contains("first-member")
     });
@@ -390,23 +379,38 @@ fn clicking_a_hidden_entry_swaps_it_in() {
 #[test]
 fn alt_clicking_a_hidden_entry_marks_it_without_selecting() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true\nadvanced_mouse_actions true")
         .start();
-    build_three_member_stack(&zellij);
+    let [hidden_member, _, _] = build_three_member_stack(&zellij);
 
     let grid_snapshot = zellij.wait_until("stack list rendered", |grid_snapshot| {
         grid_snapshot.contains("Pane #1") && grid_snapshot.contains(&selected_entry("Pane #3"))
     });
     let (entry_column, entry_line) = entry_click_coordinates(&grid_snapshot, "Pane #1");
     zellij.send_stdin(&sgr_alt_left_click(entry_column, entry_line));
-
-    zellij.wait_until(
-        "hidden member marked, selection unchanged",
-        |grid_snapshot| {
-            grid_snapshot.contains("GROUP ACTIONS")
-                && grid_snapshot.contains(&selected_entry("Pane #3"))
-        },
-    );
+    wait_for("hidden member added to the pane group", || {
+        let output = zellij.query_cli(Action::ListPanes {
+            show_tab: false,
+            show_command: false,
+            show_state: false,
+            show_geometry: false,
+            show_all: true,
+            output_json: true,
+        });
+        if output.is_empty() {
+            return false;
+        }
+        let panes: Vec<serde_json::Value> = serde_json::from_str(&output).unwrap();
+        panes.iter().any(|pane| {
+            pane["is_plugin"] == false
+                && pane["id"] == hidden_member.terminal_id()
+                && pane["index_in_pane_group"]
+                    .as_object()
+                    .is_some_and(|group| !group.is_empty())
+        })
+    });
+    assert!(zellij.snapshot().contains(&selected_entry("Pane #3")));
     zellij.quit();
 }
 
@@ -415,10 +419,9 @@ fn synced_input_reaches_hidden_members() {
     let mut zellij = start_zellij();
     let members = build_three_member_stack(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'J']);
     zellij.wait_until("tab marked as syncing", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains("SYNC")
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0) && grid_snapshot.contains("SYNC")
     });
 
     zellij.send_stdin(&keys::ENTER);
@@ -444,7 +447,7 @@ fn entries_share_a_uniform_width_sized_by_the_widest_title() {
         member.output(PROMPT);
     }
     let grid_snapshot = zellij.wait_until("mixed-width entries rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot.tab_bar_appears()
             && grid_snapshot.contains("member-command")
             && grid_snapshot.contains(&selected_entry("Pane #1"))
@@ -492,7 +495,7 @@ fn a_hidden_held_members_exit_code_shows_on_its_entry() {
     zellij.wait_until(
         "stack list rendered with the command entry",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.workspace_interface_appears()
                 && grid_snapshot.contains("member-command")
                 && grid_snapshot.contains(&selected_entry("Pane #1"))
         },
@@ -523,14 +526,13 @@ fn the_visible_members_scroll_state_shows_on_its_entry() {
         grid_snapshot.contains("line39")
     });
 
-    zellij.send_stdin(&keys::ctrl('s'));
-    zellij.send_stdin(&keys::ctrl('b'));
+    zellij.send_stdin(b"\x00[\x02");
 
     let grid_snapshot = zellij.wait_until("scroll indicator on the entry row", |grid_snapshot| {
-        grid_snapshot.contains("SCROLL: ")
+        grid_snapshot.contains("[ SCROLL: ")
             && !grid_snapshot.contains("SCROLL: 0/")
             && grid_snapshot.contains(&selected_entry("Pane #2"))
-            && grid_snapshot.contains("PgDn|PgUp")
+            && grid_snapshot.lines()[0].contains(" SCROLL ")
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -558,6 +560,7 @@ fn hidden_members_follow_whole_tab_resizes() {
 
 fn build_two_member_stack_with_scrollback_editor() -> (TestSession, FakePtyHandle) {
     let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("scrollback_editor \"fake-editor\"")
         .start();
     let first_member = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -568,8 +571,7 @@ fn build_two_member_stack_with_scrollback_editor() -> (TestSession, FakePtyHandl
         grid_snapshot.contains("second-member")
     });
 
-    zellij.send_stdin(&keys::ctrl('s'));
-    zellij.send_stdin(&keys::key('e'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'e']);
     let editor = zellij.expect_pty_spawn();
     editor.output(b"editor-open");
     zellij.wait_until(
@@ -583,12 +585,12 @@ fn build_two_member_stack_with_scrollback_editor() -> (TestSession, FakePtyHandl
 fn a_scrollback_editor_follows_its_member_through_selection_changes() {
     let (mut zellij, editor) = build_two_member_stack_with_scrollback_editor();
 
-    zellij.send_stdin(&keys::alt('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.wait_until("editor member swapped out", |grid_snapshot| {
         grid_snapshot.contains("first-member") && !grid_snapshot.contains("editor-open")
     });
 
-    zellij.send_stdin(&keys::alt('j'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'j']);
     zellij.wait_until("editor member swapped back in", |grid_snapshot| {
         grid_snapshot.contains("editor-open")
     });
@@ -606,23 +608,21 @@ fn a_scrollback_editor_follows_its_member_through_selection_changes() {
 fn a_hidden_scrollback_editor_pair_survives_fullscreen() {
     let (mut zellij, editor) = build_two_member_stack_with_scrollback_editor();
 
-    zellij.send_stdin(&keys::alt('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.wait_until("editor member swapped out", |grid_snapshot| {
         grid_snapshot.contains("first-member") && !grid_snapshot.contains("editor-open")
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'z']);
     zellij.wait_until("member fullscreened over the list", |grid_snapshot| {
         grid_snapshot.contains("(FULLSCREEN)")
     });
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'z']);
     zellij.wait_until("list re-formed after fullscreen", |grid_snapshot| {
         grid_snapshot.contains(&selected_entry("Pane #1")) && grid_snapshot.contains("first-member")
     });
 
-    zellij.send_stdin(&keys::alt('j'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'j']);
     zellij.wait_until("editor member swapped back in", |grid_snapshot| {
         grid_snapshot.contains("editor-open")
     });
@@ -639,7 +639,7 @@ fn a_hidden_scrollback_editor_pair_survives_fullscreen() {
 fn closing_a_hidden_editor_member_substitutes_its_parked_pane() {
     let (mut zellij, editor) = build_two_member_stack_with_scrollback_editor();
 
-    zellij.send_stdin(&keys::alt('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.wait_until("editor member swapped out", |grid_snapshot| {
         grid_snapshot.contains("first-member") && !grid_snapshot.contains("editor-open")
     });
@@ -649,7 +649,7 @@ fn closing_a_hidden_editor_member_substitutes_its_parked_pane() {
         grid_snapshot.contains("Pane #2") && !grid_snapshot.contains("fake-editor")
     });
 
-    zellij.send_stdin(&keys::alt('j'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'j']);
     zellij.wait_until("substituted member swapped in", |grid_snapshot| {
         grid_snapshot.contains(&selected_entry("Pane #2"))
             && grid_snapshot.contains("second-member")
@@ -662,18 +662,17 @@ fn splitting_a_new_pane_reforms_the_list_around_it() {
     let mut zellij = start_zellij();
     build_three_member_stack(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('d'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b's']);
     let new_pane = zellij.expect_pty_spawn();
     new_pane.output(PROMPT);
 
     let grid_snapshot = zellij.wait_until("list re-formed above the new pane", |grid_snapshot| {
-        grid_snapshot.contains("<g> LOCK")
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains("Pane #2")
             && grid_snapshot.contains(&selected_entry("Pane #3"))
             && grid_snapshot.contains("Pane #4")
-            && grid_snapshot.cursor_is_at(col(2).row(13))
+            && grid_snapshot.cursor_is_at(col(2).row(14))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -687,7 +686,8 @@ fn resizing_the_visible_member_keeps_the_list() {
     let _lower_terminal = split_down_and_wait_for_prompt(&zellij);
     add_stacked_pane_and_wait_for_selected_entry(&zellij, "Pane #3");
     let before_resize = zellij.wait_until("list settled before resize", |grid_snapshot| {
-        grid_snapshot.contains("<g> LOCK") && grid_snapshot.contains(&selected_entry("Pane #3"))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.contains(&selected_entry("Pane #3"))
     });
     let entry_row_before = before_resize
         .lines()
@@ -695,12 +695,11 @@ fn resizing_the_visible_member_keeps_the_list() {
         .position(|line| line.contains(&selected_entry("Pane #3")))
         .expect("selected entry is on a header row");
 
-    zellij.send_stdin(&keys::ctrl('n'));
-    zellij.send_stdin(&keys::key('k'));
-    zellij.send_stdin(&keys::ctrl('n'));
+    zellij.send_stdin(b"\x00rk");
+    zellij.send_stdin(&keys::ESC);
 
     let grid_snapshot = zellij.wait_until("stack region grew upward", move |grid_snapshot| {
-        grid_snapshot.contains("<g> LOCK")
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("Pane #2")
             && grid_snapshot
                 .lines()
@@ -724,15 +723,14 @@ fn moving_the_visible_member_reorders_the_list() {
         grid_snapshot.contains("third-member")
     });
 
-    zellij.send_stdin(&keys::ctrl('h'));
-    zellij.send_stdin(&keys::key('k'));
-    zellij.send_stdin(&keys::ctrl('h'));
+    zellij.send_stdin(b"\x00mk");
+    zellij.send_stdin(&keys::ESC);
 
     let grid_snapshot =
         zellij.wait_until("visible member moved above its neighbor", |grid_snapshot| {
             let lines = grid_snapshot.lines();
             let row_of = |needle: &str| lines.iter().position(|line| line.contains(needle));
-            grid_snapshot.contains("<g> LOCK")
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("third-member")
                 && matches!(
                     (row_of(&selected_entry("Pane #3")), row_of("Pane #2")),
@@ -746,6 +744,7 @@ fn moving_the_visible_member_reorders_the_list() {
 #[test]
 fn a_stack_list_survives_session_resurrection() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("session_serialization true")
         .start();
     build_three_member_stack(&zellij);
@@ -761,7 +760,7 @@ fn a_stack_list_survives_session_resurrection() {
     }
 
     let grid_snapshot = zellij.wait_until("stack list resurrected", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains("Pane #2")
             && grid_snapshot.contains(&selected_entry("Pane #3"))

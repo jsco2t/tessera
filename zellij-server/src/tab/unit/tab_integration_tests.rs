@@ -1158,7 +1158,7 @@ fn increase_tiled_pane_sizes_with_stacked_resizes() {
             .unwrap();
         tab.render(&mut output, None).unwrap();
         let snapshot = take_snapshot(
-            output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+            output.serialize().unwrap().get(&client_id).unwrap(),
             size.rows,
             size.cols,
             Palette::default(),
@@ -1172,7 +1172,7 @@ fn increase_tiled_pane_sizes_with_stacked_resizes() {
             .unwrap();
         tab.render(&mut output, None).unwrap();
         let snapshot = take_snapshot(
-            output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+            output.serialize().unwrap().get(&client_id).unwrap(),
             size.rows,
             size.cols,
             Palette::default(),
@@ -1222,7 +1222,7 @@ fn increase_tiled_pane_sizes_with_stacked_resizes_into_uneven_panes() {
             .unwrap();
         tab.render(&mut output, None).unwrap();
         let snapshot = take_snapshot(
-            output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+            output.serialize().unwrap().get(&client_id).unwrap(),
             size.rows,
             size.cols,
             Palette::default(),
@@ -1236,7 +1236,7 @@ fn increase_tiled_pane_sizes_with_stacked_resizes_into_uneven_panes() {
             .unwrap();
         tab.render(&mut output, None).unwrap();
         let snapshot = take_snapshot(
-            output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+            output.serialize().unwrap().get(&client_id).unwrap(),
             size.rows,
             size.cols,
             Palette::default(),
@@ -1280,7 +1280,7 @@ fn split_stack_vertically() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1323,7 +1323,7 @@ fn split_stack_horizontally() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1425,7 +1425,7 @@ fn render_stacks_without_pane_frames() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1544,7 +1544,7 @@ fn new_floating_pane() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1581,7 +1581,7 @@ fn new_stacked_pane() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1675,7 +1675,7 @@ fn floating_panes_persist_across_toggles() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1717,7 +1717,7 @@ fn toggle_floating_panes_off() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1761,7 +1761,7 @@ fn toggle_floating_panes_on() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1865,7 +1865,7 @@ fn five_new_floating_panes() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1907,7 +1907,7 @@ fn increase_floating_pane_size() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1949,7 +1949,7 @@ fn decrease_floating_pane_size() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -1994,7 +1994,7 @@ fn resize_floating_pane_left() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2039,7 +2039,7 @@ fn resize_floating_pane_right() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2084,7 +2084,7 @@ fn resize_floating_pane_up() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2129,7 +2129,7 @@ fn resize_floating_pane_down() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2234,7 +2234,7 @@ fn move_floating_pane_focus_left() {
     tab.move_focus_left(client_id).unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2346,7 +2346,7 @@ fn move_floating_pane_focus_right() {
     tab.move_focus_right(client_id).unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2457,7 +2457,7 @@ fn move_floating_pane_focus_up() {
     tab.move_focus_up(client_id).unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2569,7 +2569,7 @@ fn move_floating_pane_focus_down() {
     tab.move_focus_down(client_id).unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2689,7 +2689,7 @@ fn move_floating_pane_focus_with_mouse() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2801,7 +2801,7 @@ fn move_floating_pane_focus_to_last_pane() {
     tab.focus_last_pane(client_id);
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -2921,7 +2921,7 @@ fn move_pane_focus_with_mouse_to_non_floating_pane() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3046,7 +3046,7 @@ fn drag_pane_with_mouse() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, _cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3169,7 +3169,7 @@ fn mark_text_inside_floating_pane() {
     );
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3284,7 +3284,7 @@ fn resize_tab_with_floating_panes() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, _cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3390,7 +3390,7 @@ fn shrink_whole_tab_with_floating_panes_horizontally_and_vertically() {
     tab.resize_whole_tab(Size { cols: 50, rows: 10 }).unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, _cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3501,7 +3501,7 @@ fn shrink_whole_tab_with_floating_panes_horizontally_and_vertically_and_expand_b
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let (snapshot, _cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3543,7 +3543,7 @@ fn embed_floating_pane() {
     tab.toggle_pane_embed_or_floating(client_id).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3582,7 +3582,7 @@ fn float_embedded_pane() {
     tab.toggle_pane_embed_or_floating(client_id).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3624,7 +3624,7 @@ fn embed_floating_pane_without_pane_frames() {
     tab.toggle_pane_embed_or_floating(client_id).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3664,7 +3664,7 @@ fn float_embedded_pane_without_pane_frames() {
     tab.toggle_pane_embed_or_floating(client_id).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3714,7 +3714,7 @@ fn floating_fullscreen_full_frame_style() {
     tab.toggle_active_pane_fullscreen(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3734,7 +3734,7 @@ fn floating_fullscreen_titles_frame_style() {
     tab.toggle_active_pane_fullscreen(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3754,7 +3754,7 @@ fn floating_fullscreen_none_frame_style() {
     tab.toggle_active_pane_fullscreen(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3775,7 +3775,7 @@ fn changing_frame_style_while_floating_fullscreen_reflows_content() {
     tab.set_pane_frames(PaneFrameStyle::None);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3820,7 +3820,7 @@ fn exiting_floating_fullscreen_clears_background() {
     tab.toggle_active_pane_fullscreen(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3829,7 +3829,7 @@ fn exiting_floating_fullscreen_clears_background() {
 }
 
 #[test]
-fn floating_no_ui_fullscreen_covers_tab_and_status_bar() {
+fn floating_no_ui_fullscreen_covers_display() {
     let size = Size {
         cols: 121,
         rows: 20,
@@ -3840,7 +3840,7 @@ fn floating_no_ui_fullscreen_covers_tab_and_status_bar() {
     tab.toggle_active_pane_no_ui_fullscreen(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3894,7 +3894,7 @@ fn floating_fullscreen_hides_other_floating_and_pinned_panes() {
     tab.toggle_active_pane_fullscreen(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3919,7 +3919,7 @@ fn cannot_float_only_embedded_pane() {
     tab.toggle_pane_embed_or_floating(client_id).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3943,7 +3943,7 @@ fn replacing_existing_wide_characters() {
     tab.handle_pty_bytes(1, pane_content).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -3969,7 +3969,7 @@ fn rename_embedded_pane() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4010,7 +4010,7 @@ fn rename_floating_pane() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4032,7 +4032,7 @@ fn wide_characters_in_left_title_side() {
     tab.handle_pty_bytes(1, pane_content).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4053,7 +4053,7 @@ fn grapheme_clusters_in_left_title_side() {
     tab.handle_pty_bytes(1, pane_content).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4130,7 +4130,7 @@ fn save_cursor_position_across_resizes() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4160,10 +4160,8 @@ fn move_floating_pane_with_sixel_image() {
             character_cell_size,
             kitty_image_store: Rc::new(RefCell::new(KittyImageStore::default())),
             kitty_host_capabilities: Rc::new(RefCell::new(HashMap::new())),
-            kitty_local_media: Rc::new(RefCell::new(HashMap::new())),
             kitty_host_state: Rc::new(RefCell::new(HashMap::new())),
             sixel_host_capabilities,
-            structured_render_clients: Rc::new(RefCell::new(HashMap::new())),
         },
         crate::output::OutputCapabilities {
             styled_underlines: true,
@@ -4206,7 +4204,7 @@ fn move_floating_pane_with_sixel_image() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot_with_sixel(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4238,10 +4236,8 @@ fn floating_pane_above_sixel_image() {
             character_cell_size,
             kitty_image_store: Rc::new(RefCell::new(KittyImageStore::default())),
             kitty_host_capabilities: Rc::new(RefCell::new(HashMap::new())),
-            kitty_local_media: Rc::new(RefCell::new(HashMap::new())),
             kitty_host_state: Rc::new(RefCell::new(HashMap::new())),
             sixel_host_capabilities,
-            structured_render_clients: Rc::new(RefCell::new(HashMap::new())),
         },
         crate::output::OutputCapabilities {
             styled_underlines: true,
@@ -4284,7 +4280,7 @@ fn floating_pane_above_sixel_image() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot_with_sixel(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4310,7 +4306,7 @@ fn suppress_tiled_pane() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4351,7 +4347,7 @@ fn suppress_floating_pane() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4378,7 +4374,7 @@ fn close_suppressing_tiled_pane() {
     tab.close_pane(new_pane_id, false, None);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4422,7 +4418,7 @@ fn close_suppressing_floating_pane() {
     tab.close_pane(editor_pane_id, false, None);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4450,7 +4446,7 @@ fn suppress_tiled_pane_float_it_and_close() {
     tab.close_pane(new_pane_id, false, None);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4495,7 +4491,7 @@ fn suppress_floating_pane_embed_it_and_close_it() {
     tab.close_pane(editor_pane_id, false, None);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4524,7 +4520,7 @@ fn resize_whole_tab_while_tiled_pane_is_suppressed() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4570,7 +4566,7 @@ fn resize_whole_tab_while_floting_pane_is_suppressed() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4595,7 +4591,7 @@ fn enter_search_pane() {
     tab.handle_pty_bytes(1, pane_content).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4609,7 +4605,7 @@ fn enter_search_pane() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4622,7 +4618,7 @@ fn enter_search_pane() {
     tab.toggle_search_case_sensitivity(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4636,7 +4632,7 @@ fn enter_search_pane() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4678,7 +4674,7 @@ fn enter_search_floating_pane() {
     tab.handle_pty_bytes(2, pane_content).unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -4690,7 +4686,7 @@ fn enter_search_floating_pane() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -5278,7 +5274,7 @@ fn tab_with_basic_layout() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -5306,7 +5302,7 @@ fn tab_with_layout_that_has_floating_panes() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -5340,7 +5336,7 @@ fn titles_frame_style_with_fixed_size_pane() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -5389,7 +5385,7 @@ fn render_split_row_of_ui_panes_at_top(pane_frame_style: PaneFrameStyle) -> Stri
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -5485,7 +5481,7 @@ fn no_frame_style_with_stacked_ui_panes_at_bottom_after_resize() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         resized.rows,
         resized.cols,
         Palette::default(),
@@ -5525,7 +5521,7 @@ fn tab_with_nested_layout() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -5559,7 +5555,7 @@ fn tab_with_nested_uneven_layout() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6048,7 +6044,7 @@ fn can_swap_tiled_layout_at_runtime() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6312,7 +6308,7 @@ fn can_swap_floating_layout_at_runtime() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6379,7 +6375,7 @@ fn swapping_layouts_after_resize_snaps_to_current_layout() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6464,7 +6460,7 @@ fn swap_tiled_layout_with_stacked_children() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6548,7 +6544,7 @@ fn swap_tiled_layout_with_only_stacked_children() {
     assert_eq!(stack_order(&tab), expected_order);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6633,7 +6629,7 @@ fn swap_tiled_layout_with_stacked_children_and_no_pane_frames() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6720,7 +6716,7 @@ fn move_focus_up_with_stacked_panes() {
     let _ = tab.move_focus_up(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6808,7 +6804,7 @@ fn move_focus_down_with_stacked_panes() {
     let _ = tab.move_focus_down(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6876,7 +6872,7 @@ fn move_focus_right_into_stacked_panes() {
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -6950,7 +6946,7 @@ fn move_focus_left_into_stacked_panes() {
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7028,7 +7024,7 @@ fn move_focus_up_into_stacked_panes() {
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7103,7 +7099,7 @@ fn move_focus_down_into_stacked_panes() {
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7198,7 +7194,7 @@ fn focus_last_stacked_pane() {
     tab.focus_last_pane(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7284,7 +7280,7 @@ fn close_main_stacked_pane() {
     tab.close_pane(new_pane_id_2, false, None);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7401,7 +7397,7 @@ fn close_main_stacked_pane_in_mid_stack() {
     tab.close_pane(new_pane_id_3, false, None);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7519,7 +7515,7 @@ fn close_one_liner_stacked_pane_below_main_pane() {
     tab.close_pane(new_pane_id_2, false, None);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7636,7 +7632,7 @@ fn close_one_liner_stacked_pane_above_main_pane() {
     tab.close_pane(new_pane_id_2, false, None);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7755,7 +7751,7 @@ fn can_increase_size_of_main_pane_in_stack_horizontally() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7876,7 +7872,7 @@ fn can_increase_size_of_main_pane_in_stack_vertically() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -7994,7 +7990,7 @@ fn can_increase_size_of_main_pane_in_stack_non_directionally() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -8112,7 +8108,7 @@ fn can_increase_size_into_pane_stack_horizontally() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -8234,7 +8230,7 @@ fn can_increase_size_into_pane_stack_vertically() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -8352,7 +8348,7 @@ fn can_increase_size_into_pane_stack_non_directionally() {
         .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -8469,7 +8465,7 @@ fn decreasing_size_of_whole_tab_treats_stacked_panes_properly() {
     });
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -8590,7 +8586,7 @@ fn increasing_size_of_whole_tab_treats_stacked_panes_properly() {
     });
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -8712,7 +8708,7 @@ fn cannot_decrease_stack_size_beyond_minimum_height() {
     }
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -8836,7 +8832,7 @@ fn focus_stacked_pane_over_flexible_pane_with_the_mouse() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -8960,7 +8956,7 @@ fn focus_stacked_pane_under_flexible_pane_with_the_mouse() {
     .unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -9095,7 +9091,7 @@ fn close_stacked_pane_with_previously_focused_other_pane() {
     tab.close_pane(PaneId::Terminal(4), false, None);
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -9215,7 +9211,7 @@ fn close_pane_near_stacked_panes() {
     tab.close_pane(PaneId::Terminal(6), false, None);
     tab.render(&mut output, None).unwrap();
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -9337,7 +9333,7 @@ fn focus_next_pane_expands_stacked_panes() {
     tab.focus_next_pane(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -9454,7 +9450,7 @@ fn stacked_panes_can_become_fullscreen() {
     tab.toggle_active_pane_fullscreen(client_id);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -9560,7 +9556,7 @@ fn layout_with_plugins_and_commands_swaped_properly() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -9665,7 +9661,7 @@ fn base_layout_is_included_in_swap_layouts() {
     tab.previous_swap_layout().unwrap(); // move back to the base layout
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -9759,7 +9755,7 @@ fn swap_layouts_including_command_panes_absent_from_existing_layout() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -9863,7 +9859,7 @@ fn swap_layouts_not_including_command_panes_present_in_existing_layout() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -9943,7 +9939,7 @@ fn swap_layouts_including_plugin_panes_absent_from_existing_layout() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -10047,7 +10043,7 @@ fn swap_layouts_not_including_plugin_panes_present_in_existing_layout() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -10142,7 +10138,7 @@ fn new_pane_in_auto_layout() {
         tab.render(&mut output, None).unwrap();
 
         let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-            output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+            output.serialize().unwrap().get(&client_id).unwrap(),
             size.rows,
             size.cols,
             Palette::default(),
@@ -10215,7 +10211,7 @@ fn new_pane_in_stacked_resizes() {
         tab.render(&mut output, None).unwrap();
 
         let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-            output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+            output.serialize().unwrap().get(&client_id).unwrap(),
             size.rows,
             size.cols,
             Palette::default(),
@@ -10297,7 +10293,7 @@ fn when_swapping_tiled_layouts_in_a_damaged_state_layout_and_pane_focus_are_unch
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -10373,7 +10369,7 @@ fn when_swapping_tiled_layouts_in_an_undamaged_state_pane_focuses_on_focused_nod
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -10451,7 +10447,7 @@ fn when_swapping_tiled_layouts_in_an_undamaged_state_with_no_focus_node_pane_foc
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -10528,7 +10524,7 @@ fn when_closing_a_pane_in_auto_layout_the_focus_goes_to_last_focused_pane() {
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -10634,7 +10630,7 @@ fn floating_layout_with_plugins_and_commands_swaped_properly() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -10737,7 +10733,7 @@ fn base_floating_layout_is_included_in_swap_layouts() {
     tab.previous_swap_layout().unwrap(); // move back to the base layout
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -10831,7 +10827,7 @@ fn swap_floating_layouts_including_command_panes_absent_from_existing_layout() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -10935,7 +10931,7 @@ fn swap_floating_layouts_not_including_command_panes_present_in_existing_layout(
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11008,7 +11004,7 @@ fn swap_floating_layouts_including_plugin_panes_absent_from_existing_layout() {
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11104,7 +11100,7 @@ fn swap_floating_layouts_not_including_plugin_panes_present_in_existing_layout()
     tab.next_swap_layout().unwrap();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11191,7 +11187,7 @@ fn new_floating_pane_in_auto_layout() {
         tab.render(&mut output, None).unwrap();
 
         let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-            output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+            output.serialize().unwrap().get(&client_id).unwrap(),
             size.rows,
             size.cols,
             Palette::default(),
@@ -11272,7 +11268,7 @@ fn when_swapping_floating_layouts_in_a_damaged_state_layout_and_pane_focus_are_u
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11347,7 +11343,7 @@ fn when_swapping_floating_layouts_in_an_undamaged_state_pane_focuses_on_focused_
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11423,7 +11419,7 @@ fn when_swapping_floating_layouts_in_an_undamaged_state_with_no_focus_node_pane_
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11500,7 +11496,7 @@ fn when_closing_a_floating_pane_in_auto_layout_the_focus_goes_to_last_focused_pa
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11570,7 +11566,7 @@ fn when_resizing_whole_tab_with_auto_layout_and_floating_panes_the_layout_is_mai
     tab.render(&mut output, None).unwrap();
 
     let (snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         new_size.rows,
         new_size.cols,
         Palette::default(),
@@ -11609,7 +11605,7 @@ fn when_applying_a_truncated_swap_layout_child_attributes_are_not_ignored() {
     let _ = tab.resize_whole_tab(new_size);
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         new_size.rows,
         new_size.cols,
         Palette::default(),
@@ -11641,7 +11637,7 @@ fn can_define_expanded_pane_in_stack() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11692,7 +11688,7 @@ fn borderless_floating_pane() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11743,7 +11739,7 @@ fn borderless_pane_content_fills_edges() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11797,7 +11793,7 @@ fn borderless_pinned_floating_pane() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11877,7 +11873,7 @@ fn cursor_hidden_when_floating_pane_is_under_pinned_pane() {
     // Render
     tab.render(&mut output, None).unwrap();
     let (_snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -11960,7 +11956,7 @@ fn cursor_visible_when_pinned_pane_is_focused() {
     // Render
     tab.render(&mut output, None).unwrap();
     let (_snapshot, cursor_coordinates) = take_snapshot_and_cursor_position(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12156,7 +12152,7 @@ fn test_ctrl_drag_resizes_tiled_pane_horizontally() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12188,7 +12184,7 @@ fn test_ctrl_drag_resizes_tiled_pane_horizontally() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12219,7 +12215,7 @@ fn test_ctrl_drag_resizes_tiled_pane_vertically() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12251,7 +12247,7 @@ fn test_ctrl_drag_resizes_tiled_pane_vertically() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12282,7 +12278,7 @@ fn test_ctrl_drag_resizes_unfocused_tiled_pane_vertically() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12315,7 +12311,7 @@ fn test_ctrl_drag_resizes_unfocused_tiled_pane_vertically() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12419,7 +12415,7 @@ fn test_ctrl_drag_resizes_floating_pane_from_edge() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12451,7 +12447,7 @@ fn test_ctrl_drag_resizes_floating_pane_from_edge() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12503,7 +12499,7 @@ fn test_ctrl_drag_resizes_floating_pane_from_corner() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12535,7 +12531,7 @@ fn test_ctrl_drag_resizes_floating_pane_from_corner() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12585,7 +12581,7 @@ fn test_ctrl_drag_resizes_pinned_floating_pane_when_floating_panes_not_shown() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12618,7 +12614,7 @@ fn test_ctrl_drag_resizes_pinned_floating_pane_when_floating_panes_not_shown() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12682,7 +12678,7 @@ fn test_ctrl_click_on_floating_pin_button_toggles_pin() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12739,7 +12735,7 @@ fn test_ctrl_click_on_floating_frame_not_on_pin_starts_resize() {
 }
 
 #[test]
-fn a_pane_border_drag_reports_a_pane_resize() {
+fn a_pane_border_drag_resizes_the_pane() {
     let size = Size {
         cols: 121,
         rows: 20,
@@ -12748,40 +12744,48 @@ fn a_pane_border_drag_reports_a_pane_resize() {
     let mut tab = create_new_tab(size, ModeInfo::default());
     tab.vertical_split(PaneId::Terminal(2), None, client_id, None, None)
         .unwrap();
+    let pane_width = |tab: &Tab| {
+        tab.get_pane_with_id(PaneId::Terminal(1))
+            .unwrap()
+            .current_geom()
+            .cols
+            .as_usize()
+    };
+    let before = pane_width(&tab);
 
-    let border_position = Position::new(5, 60);
-    let press_effect = tab
-        .handle_mouse_event(
-            &MouseEvent::new_left_press_with_ctrl_event(border_position),
-            client_id,
-        )
-        .unwrap();
-    assert!(
-        !press_effect.pane_resized,
-        "taking hold of a border resizes nothing by itself"
+    let origin = Position::new(5, 60);
+    tab.handle_mouse_event(
+        &MouseEvent::new_left_press_with_ctrl_event(origin),
+        client_id,
+    )
+    .unwrap();
+    assert_eq!(
+        pane_width(&tab),
+        before,
+        "pressing the border keeps the width"
     );
 
-    let motion_position = Position::new(5, 70);
-    let motion_effect = tab
-        .handle_mouse_event(
-            &MouseEvent::new_left_motion_with_ctrl_event(motion_position),
-            client_id,
-        )
-        .unwrap();
+    let destination = Position::new(5, 70);
+    tab.handle_mouse_event(
+        &MouseEvent::new_left_motion_with_ctrl_event(destination),
+        client_id,
+    )
+    .unwrap();
+    let during = pane_width(&tab);
     assert!(
-        motion_effect.pane_resized,
-        "dragging a border must report a pane resize"
+        during > before,
+        "dragging the border to the right widens the pane"
     );
 
-    let release_effect = tab
-        .handle_mouse_event(
-            &MouseEvent::new_left_release_with_ctrl_event(motion_position),
-            client_id,
-        )
-        .unwrap();
-    assert!(
-        release_effect.pane_resized,
-        "releasing a border that moved must report a pane resize"
+    tab.handle_mouse_event(
+        &MouseEvent::new_left_release_with_ctrl_event(destination),
+        client_id,
+    )
+    .unwrap();
+    assert_eq!(
+        pane_width(&tab),
+        during,
+        "releasing the border keeps the new width"
     );
 }
 
@@ -12819,7 +12823,7 @@ fn test_left_drag_moves_floating_pane() {
     // Render before move
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -12853,7 +12857,7 @@ fn test_left_drag_moves_floating_pane() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -13025,7 +13029,7 @@ fn test_left_click_on_pinned_floating_pane() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -13596,7 +13600,7 @@ fn test_scroll_wheel_up_scrolls_pane() {
     // Render before scroll
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -13614,7 +13618,7 @@ fn test_scroll_wheel_up_scrolls_pane() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -13664,7 +13668,7 @@ fn test_scroll_wheel_down_scrolls_pane() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -13682,7 +13686,7 @@ fn test_scroll_wheel_down_scrolls_pane() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -13729,7 +13733,7 @@ fn test_scroll_on_inactive_pane_scrolls_that_pane() {
     // Render before scroll
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -13747,7 +13751,7 @@ fn test_scroll_on_inactive_pane_scrolls_that_pane() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14012,13 +14016,13 @@ fn popup_is_drawn_only_for_the_client_that_opened_it() {
     tab.render(&mut output, None).unwrap();
     let serialized = output.serialize().unwrap();
     let owner_snapshot = take_snapshot(
-        serialized.get(&client_id).unwrap().ansi(),
+        serialized.get(&client_id).unwrap().as_str(),
         size.rows,
         size.cols,
         Palette::default(),
     );
     let other_snapshot = take_snapshot(
-        serialized.get(&other_client_id).unwrap().ansi(),
+        serialized.get(&other_client_id).unwrap().as_str(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14323,7 +14327,7 @@ fn stacked_popups_hide_the_lower_popup_where_they_overlap() {
     tab.render(&mut output, None).unwrap();
     let serialized = output.serialize().unwrap();
     let snapshot = take_snapshot(
-        serialized.get(&client_id).unwrap().ansi(),
+        serialized.get(&client_id).unwrap().as_str(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14523,7 +14527,7 @@ fn test_resize_tiled_then_move_floating_sequence() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14638,7 +14642,7 @@ fn test_left_click_on_floating_frame_not_on_pin_moves_pane() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14667,7 +14671,7 @@ fn test_left_click_on_floating_frame_not_on_pin_moves_pane() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14698,7 +14702,7 @@ fn test_ctrl_scroll_up_on_active_tiled_pane_increases_pane_size() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14717,7 +14721,7 @@ fn test_ctrl_scroll_up_on_active_tiled_pane_increases_pane_size() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14748,7 +14752,7 @@ fn test_ctrl_scroll_down_on_active_tiled_pane_decreases_pane_size() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14767,7 +14771,7 @@ fn test_ctrl_scroll_down_on_active_tiled_pane_decreases_pane_size() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14798,7 +14802,7 @@ fn test_ctrl_scroll_up_on_inactive_tiled_pane_increases_active_tiled_pane_size()
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14817,7 +14821,7 @@ fn test_ctrl_scroll_up_on_inactive_tiled_pane_increases_active_tiled_pane_size()
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14848,7 +14852,7 @@ fn test_ctrl_scroll_down_on_inactive_tiled_pane_decreases_active_tiled_pane_size
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14867,7 +14871,7 @@ fn test_ctrl_scroll_down_on_inactive_tiled_pane_decreases_active_tiled_pane_size
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14911,7 +14915,7 @@ fn test_ctrl_scroll_up_increases_floating_pane_size() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14930,7 +14934,7 @@ fn test_ctrl_scroll_up_increases_floating_pane_size() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14974,7 +14978,7 @@ fn test_ctrl_scroll_down_decreases_floating_pane_size() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -14993,7 +14997,7 @@ fn test_ctrl_scroll_down_decreases_floating_pane_size() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -15045,7 +15049,7 @@ fn test_ctrl_scroll_up_increases_pinned_floating_pane_size_when_floating_panes_h
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -15064,7 +15068,7 @@ fn test_ctrl_scroll_up_increases_pinned_floating_pane_size_when_floating_panes_h
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -15116,7 +15120,7 @@ fn test_ctrl_scroll_down_decreases_pinned_floating_pane_size_when_floating_panes
 
     tab.render(&mut output, None).unwrap();
     let snapshot_before = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -15135,7 +15139,7 @@ fn test_ctrl_scroll_down_decreases_pinned_floating_pane_size_when_floating_panes
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot_after = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -15389,7 +15393,7 @@ fn two_singleton_stacks_render_and_resize_like_plain_panes() {
         let mut output = Output::default();
         tab.render(&mut output, None).unwrap();
         outputs.push(take_snapshot(
-            output.serialize().unwrap().get(&1).unwrap().ansi(),
+            output.serialize().unwrap().get(&1).unwrap(),
             size.rows,
             size.cols,
             Palette::default(),
@@ -15648,12 +15652,12 @@ fn horizontal_stack_list_member_at_point_follows_entry_widths() {
         .unwrap()
         .get(&1)
         .unwrap()
-        .ansi()
+        .as_str()
         .to_owned();
     let mut redraw = Output::default();
     tab.render(&mut redraw, None).unwrap();
     if let Some(payload) = redraw.serialize().unwrap().get(&1) {
-        instructions.push_str(payload.ansi());
+        instructions.push_str(payload.as_str());
     }
     let rendered = take_snapshot(&instructions, size.rows, size.cols, Palette::default());
     assert!(rendered.contains(" foo │ terminal │ 界"), "{}", rendered);
@@ -15682,7 +15686,7 @@ fn horizontal_stack_list_member_at_point_follows_entry_widths() {
     let mut resized = Output::default();
     tab.render(&mut resized, None).unwrap();
     let rendered = take_snapshot(
-        resized.serialize().unwrap().get(&1).unwrap().ansi(),
+        resized.serialize().unwrap().get(&1).unwrap(),
         20,
         20,
         Palette::default(),
@@ -16027,7 +16031,7 @@ fn test_ctrl_scroll_up_merging_stacks_preserves_all_panes() {
     pane_ids_final.sort();
     assert_eq!(pane_ids_before, pane_ids_final);
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -16246,7 +16250,7 @@ fn plugin_hover_tooltip_still_renders_when_mouse_hover_tips_disabled() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -16317,7 +16321,7 @@ fn in_place_pane_with_close_replaced_pane_false_restores_original() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -16384,7 +16388,7 @@ fn in_place_pane_with_close_replaced_pane_true_closes_original() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -16652,7 +16656,7 @@ fn hover_over_highlight_shows_styling() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_with_hover = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -16668,7 +16672,7 @@ fn hover_over_highlight_shows_styling() {
 
     tab.render(&mut output2, None).unwrap();
     let snapshot_without_hover = take_snapshot(
-        output2.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output2.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -16724,7 +16728,7 @@ fn hover_on_unfocused_pane_no_highlight() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -16872,7 +16876,7 @@ fn set_and_clear_highlights_across_tiled_and_floating() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -17022,7 +17026,7 @@ fn hover_over_highlight_with_tooltip_caches_tooltip() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot_with_tooltip = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -17039,7 +17043,7 @@ fn hover_over_highlight_with_tooltip_caches_tooltip() {
 
     tab.render(&mut output2, None).unwrap();
     let snapshot_without_tooltip = take_snapshot(
-        output2.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output2.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -17093,7 +17097,7 @@ fn higher_layer_highlight_style_wins_in_rendered_output() {
 
     tab.render(&mut output, None).unwrap();
     let raw_output = output.serialize().unwrap();
-    let raw_str = raw_output.get(&client_id).unwrap().ansi();
+    let raw_str = raw_output.get(&client_id).unwrap().as_str();
 
     // The renderer emits a series of individual SGR codes before the
     // highlighted text.  Extract the full escape prefix preceding
@@ -17232,7 +17236,7 @@ fn hover_tooltip_shows_higher_layer_tooltip() {
 
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -17296,7 +17300,7 @@ fn non_overlapping_highlights_from_different_layers_coexist() {
 
     tab.render(&mut output, None).unwrap();
     let raw_output = output.serialize().unwrap();
-    let raw_str = raw_output.get(&client_id).unwrap().ansi();
+    let raw_str = raw_output.get(&client_id).unwrap().as_str();
 
     // The renderer emits individual SGR codes in sequence before each
     // highlighted word.  Extract the escape prefix block before each word
@@ -18881,7 +18885,7 @@ fn hidden_cursor_still_emits_cup_for_host_terminal_positioning() {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let serialized = output.serialize().unwrap();
-    let client_output = serialized.get(&client_id).unwrap().ansi();
+    let client_output = serialized.get(&client_id).unwrap().as_str();
 
     assert!(
         client_output.contains("\u{1b}[?25l"),
@@ -18954,7 +18958,7 @@ fn render_tab(tab: &mut Tab, size: Size, client_id: ClientId) -> String {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -19381,7 +19385,7 @@ fn render_snapshot_for_client(tab: &mut Tab, client_id: ClientId, size: Size) ->
     tab.render(&mut output, None).unwrap();
     let serialized = output.serialize().unwrap();
     take_snapshot(
-        serialized.get(&client_id).unwrap().ansi(),
+        serialized.get(&client_id).unwrap().as_str(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -20732,146 +20736,6 @@ fn a_plugin_pane_can_be_dumped_with_its_colours_for_previews() {
 }
 
 #[test]
-fn popups_are_described_to_the_client_above_its_panes() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let mut tab = create_new_tab(size, ModeInfo::default());
-    let (plugin_sender, _plugin_receiver) = channels::unbounded();
-    tab.senders
-        .replace_to_plugin(SenderWithContext::new(plugin_sender));
-    open_test_info_popup(
-        &mut tab,
-        client_id,
-        50,
-        zellij_utils::data::PopupCorner::TopRight,
-        4,
-    );
-    let mut output = Output::default();
-    tab.render(&mut output, None).unwrap();
-    let rects = output.pane_rects_for(client_id);
-    let info = *rects.last().expect("the popup must be described");
-    let info_geom = tab.info_popup_geoms(client_id)[0].1;
-    assert!(info.popup(), "{:?}", rects);
-    assert!(!info.focused(), "an information popup does not take focus");
-    assert_eq!(
-        (
-            info.x as usize,
-            info.y as usize,
-            info.cols as usize,
-            info.rows as usize
-        ),
-        (
-            info_geom.x,
-            info_geom.y,
-            info_geom.cols.as_usize(),
-            info_geom.rows.as_usize()
-        )
-    );
-    assert!(rects[..rects.len() - 1].iter().all(|rect| !rect.popup()));
-    let at = (info.x + 1, info.y + 1);
-    let geometry = zellij_utils::structured_render::GeometryRecord { panes: rects };
-    assert!(geometry.claims_the_click(at.0, at.1));
-
-    open_test_prompt_popup(&mut tab, client_id, 42, 8);
-    let mut output = Output::default();
-    tab.render(&mut output, None).unwrap();
-    let rects = output.pane_rects_for(client_id);
-    let popups: Vec<_> = rects.iter().filter(|rect| rect.popup()).collect();
-    assert_eq!(popups.len(), 2, "{:?}", rects);
-    assert!(
-        popups.last().unwrap().focused(),
-        "a prompt takes focus and is drawn last"
-    );
-    let geometry = zellij_utils::structured_render::GeometryRecord { panes: rects };
-    assert!(
-        geometry.claims_the_click(0, 19),
-        "while a prompt is open every click belongs to it"
-    );
-    assert_eq!(
-        geometry.pointer_at(0, 19, false),
-        zellij_utils::structured_render::PointerKind::Arrow
-    );
-}
-
-#[test]
-fn floating_panes_and_the_panes_under_them_are_told_apart() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let mut tab = create_new_tab(size, ModeInfo::default());
-    tab.toggle_floating_panes(Some(client_id), None, None)
-        .unwrap();
-    tab.new_pane(
-        crate::tab::PaneCreation {
-            pid: PaneId::Terminal(2),
-            initial_pane_title: None,
-            invoked_with: None,
-            blocking_notification: None,
-        },
-        false,
-        true,
-        NewPanePlacement::default(),
-        Some(client_id),
-    )
-    .unwrap();
-    let mut output = Output::default();
-    tab.render(&mut output, None).unwrap();
-    let rects = output.pane_rects_for(client_id);
-    let floating: Vec<_> = rects.iter().filter(|rect| rect.floating()).collect();
-    assert_eq!(floating.len(), 1, "{:?}", rects);
-    assert!(floating[0].focused() && floating[0].framed());
-    assert!(
-        rects
-            .iter()
-            .filter(|rect| !rect.floating())
-            .all(|rect| rect.under_floating()),
-        "{:?}",
-        rects
-    );
-
-    tab.toggle_floating_panes(Some(client_id), None, None)
-        .unwrap();
-    let mut output = Output::default();
-    tab.render(&mut output, None).unwrap();
-    let rects = output.pane_rects_for(client_id);
-    assert!(
-        rects
-            .iter()
-            .all(|rect| !rect.floating() && !rect.under_floating()),
-        "{:?}",
-        rects
-    );
-}
-
-#[test]
-fn a_plugin_drawn_in_a_popup_is_described_as_handling_its_own_clicks() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let mut tab = create_new_tab(size, ModeInfo::default());
-    let (plugin_sender, _plugin_receiver) = channels::unbounded();
-    tab.senders
-        .replace_to_plugin(SenderWithContext::new(plugin_sender));
-    open_test_prompt_popup(&mut tab, client_id, 42, 3);
-    let mut output = Output::default();
-    tab.render(&mut output, None).unwrap();
-    let rects = output.pane_rects_for(client_id);
-    let prompt = rects.iter().find(|rect| rect.popup()).unwrap();
-    assert!(prompt.plugin_ui());
-    assert!(rects
-        .iter()
-        .filter(|rect| !rect.popup())
-        .all(|rect| !rect.plugin_ui()));
-}
-
-#[test]
 fn a_popup_render_drawn_for_a_stale_size_is_dropped_and_the_size_is_sent_again() {
     let size = Size {
         cols: 121,
@@ -20915,7 +20779,7 @@ fn rendered_cell(
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
     let snapshot = take_snapshot(
-        output.serialize().unwrap().get(&client_id).unwrap().ansi(),
+        output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -21105,12 +20969,7 @@ fn a_ctrl_drag_shows_an_outline_until_it_is_released() {
     let mut watcher_output = Output::default();
     tab.render(&mut watcher_output, Some(client_id)).unwrap();
     let watcher_snapshot = take_snapshot(
-        watcher_output
-            .serialize()
-            .unwrap()
-            .get(&client_id)
-            .unwrap()
-            .ansi(),
+        watcher_output.serialize().unwrap().get(&client_id).unwrap(),
         size.rows,
         size.cols,
         Palette::default(),
@@ -21217,66 +21076,70 @@ fn a_ctrl_drag_over_a_tiled_pane_keeps_visible_floating_panes_on_screen() {
     );
 }
 
-fn bars_geometry_after_closing_a_pane(
-    base_layout: &str,
-    plugin_aliases: &zellij_utils::input::plugins::PluginAliases,
-) -> (
-    zellij_utils::pane_size::PaneGeom,
-    zellij_utils::pane_size::PaneGeom,
+fn assert_top_bar_stays_in_place_after_closing_a_pane(
+    base_tab_bar: &str,
+    retired_bottom_bar: &str,
+    plugin_aliases: zellij_utils::input::plugins::PluginAliases,
 ) {
     let size = Size {
         cols: 121,
         rows: 20,
     };
-    let swap_layouts = r#"
-        layout {
-            swap_tiled_layout {
-                tab {
-                    pane size=1 borderless=true {
+    let source = format!(
+        r#"
+        layout {{
+            pane size=1 borderless=true {{
+                {base_tab_bar}
+            }}
+            pane split_direction="vertical" {{
+                pane
+                pane
+                pane
+            }}
+            pane size=1 borderless=true {{
+                {retired_bottom_bar}
+            }}
+            swap_tiled_layout {{
+                tab {{
+                    pane size=1 borderless=true {{
                         plugin location="tab-bar"
-                    }
-                    pane split_direction="vertical" {
+                    }}
+                    pane split_direction="vertical" {{
                         pane
-                        pane {
-                            children
-                        }
-                    }
-                    pane size=1 borderless=true {
+                        pane {{ children; }}
+                    }}
+                    pane size=1 borderless=true {{
                         plugin location="status-bar"
-                    }
-                }
-            }
-        }
-    "#;
-    let (base_layout, base_floating_layout) =
-        Layout::from_kdl(base_layout, Some("file_name.kdl".into()), None, None)
-            .unwrap()
-            .template
-            .unwrap();
-    let mut new_plugin_ids = HashMap::new();
-    let mut next_plugin_id = 1;
-    for run in base_layout.extract_run_instructions() {
-        if let Some(zellij_utils::input::layout::Run::Plugin(run_plugin_or_alias)) = run {
-            new_plugin_ids.insert(run_plugin_or_alias, vec![next_plugin_id]);
-            next_plugin_id += 1;
-        }
-    }
-    let mut swap_layout =
-        Layout::from_kdl(swap_layouts, Some("file_name.kdl".into()), None, None).unwrap();
-    swap_layout.populate_plugin_aliases_in_swap_layouts(plugin_aliases);
+                    }}
+                }}
+            }}
+        }}
+    "#
+    );
+    let mut config = zellij_utils::input::config::Config::from_default_assets().unwrap();
+    config.plugins = plugin_aliases;
+    let (mut layout, config) = Layout::from_stringified_layout(&source, config).unwrap();
+    layout.populate_plugin_aliases_in_layout(&config.plugins);
+    let (base_layout, base_floating_layout) = layout.template.unwrap();
+    let mut plugins = base_layout
+        .extract_run_instructions()
+        .into_iter()
+        .filter_map(|run| match run {
+            Some(zellij_utils::input::layout::Run::Plugin(plugin)) => Some(plugin),
+            _ => None,
+        });
+    let tab_bar = plugins.next().expect("top tab bar was preserved");
+    assert!(plugins.next().is_none(), "retired bottom bar was removed");
     let mut tab = create_new_tab_with_swap_layouts(
         size,
         ModeInfo::default(),
-        (
-            swap_layout.swap_tiled_layouts.clone(),
-            swap_layout.swap_floating_layouts.clone(),
-        ),
+        (layout.swap_tiled_layouts, layout.swap_floating_layouts),
         Some((
             base_layout,
             base_floating_layout,
             vec![(1, None), (2, None), (3, None)],
             vec![],
-            new_plugin_ids,
+            HashMap::from([(tab_bar, vec![1])]),
         )),
         true,
         true,
@@ -21286,83 +21149,39 @@ fn bars_geometry_after_closing_a_pane(
         .get_pane_with_id(PaneId::Plugin(1))
         .unwrap()
         .position_and_size();
-    let status_bar = tab
-        .get_pane_with_id(PaneId::Plugin(2))
-        .unwrap()
-        .position_and_size();
-    (tab_bar, status_bar)
-}
-
-fn assert_bars_in_place(
-    tab_bar: zellij_utils::pane_size::PaneGeom,
-    status_bar: zellij_utils::pane_size::PaneGeom,
-) {
-    assert_eq!((tab_bar.y, tab_bar.rows.as_usize()), (0, 1), "tab bar");
-    assert_eq!(
-        (status_bar.y, status_bar.rows.as_usize()),
-        (19, 1),
-        "status bar"
-    );
+    assert_eq!((tab_bar.y, tab_bar.rows.as_usize()), (0, 1));
+    for id in [PaneId::Terminal(2), PaneId::Terminal(3)] {
+        let terminal = tab.get_pane_with_id(id).unwrap().position_and_size();
+        assert_eq!((terminal.y, terminal.rows.as_usize()), (1, 19));
+    }
 }
 
 #[test]
-fn closing_a_pane_keeps_aliased_bars_in_their_swap_layout_slots() {
+fn closing_a_pane_keeps_an_aliased_top_bar_in_its_swap_layout_slot() {
     let plugin_aliases = zellij_utils::input::config::Config::from_default_assets()
         .unwrap()
         .plugins;
-    let (tab_bar, status_bar) = bars_geometry_after_closing_a_pane(
-        r#"
-        layout {
-            pane size=1 borderless=true {
-                plugin location="tab-bar"
-            }
-            pane split_direction="vertical" {
-                pane
-                pane
-                pane
-            }
-            pane size=1 borderless=true {
-                plugin location="status-bar"
-            }
-        }
-    "#,
-        &plugin_aliases,
+    assert_top_bar_stays_in_place_after_closing_a_pane(
+        r#"plugin location="tab-bar""#,
+        r#"plugin location="status-bar""#,
+        plugin_aliases,
     );
-    assert_bars_in_place(tab_bar, status_bar);
 }
 
 #[test]
-fn closing_a_pane_keeps_resurrected_bars_in_their_swap_layout_slots() {
+fn closing_a_pane_keeps_a_resurrected_top_bar_in_its_swap_layout_slot() {
     let plugin_aliases = zellij_utils::input::config::Config::from_default_assets()
         .unwrap()
         .plugins;
-    let (tab_bar, status_bar) = bars_geometry_after_closing_a_pane(
-        r#"
-        layout {
-            pane size=1 borderless=true {
-                plugin location="zellij:bars" {
-                    role "tab-bar"
-                }
-            }
-            pane split_direction="vertical" {
-                pane
-                pane
-                pane
-            }
-            pane size=1 borderless=true {
-                plugin location="zellij:bars" {
-                    role "status-bar"
-                }
-            }
-        }
-    "#,
-        &plugin_aliases,
+    assert_top_bar_stays_in_place_after_closing_a_pane(
+        r#"plugin location="zellij:bars" { role "tab-bar"; }"#,
+        r#"plugin location="zellij:bars" { role "status-bar"; }"#,
+        plugin_aliases,
     );
-    assert_bars_in_place(tab_bar, status_bar);
 }
 
 #[test]
-fn closing_a_pane_keeps_resurrected_bars_in_place_with_pre_bars_plugin_aliases() {
+fn closing_a_pane_keeps_a_resurrected_top_bar_with_pre_bars_plugin_aliases() {
     let plugin_aliases = zellij_utils::input::plugins::PluginAliases::from_data(
         [
             ("tab-bar", "zellij:tab-bar"),
@@ -21377,29 +21196,11 @@ fn closing_a_pane_keeps_resurrected_bars_in_place_with_pre_bars_plugin_aliases()
         })
         .collect(),
     );
-    let (tab_bar, status_bar) = bars_geometry_after_closing_a_pane(
-        r#"
-        layout {
-            pane size=1 borderless=true {
-                plugin location="zellij:bars" {
-                    role "tab-bar"
-                }
-            }
-            pane split_direction="vertical" {
-                pane
-                pane
-                pane
-            }
-            pane size=1 borderless=true {
-                plugin location="zellij:bars" {
-                    role "status-bar"
-                }
-            }
-        }
-    "#,
-        &plugin_aliases,
+    assert_top_bar_stays_in_place_after_closing_a_pane(
+        r#"plugin location="zellij:bars" { role "tab-bar"; }"#,
+        r#"plugin location="zellij:status-bar""#,
+        plugin_aliases,
     );
-    assert_bars_in_place(tab_bar, status_bar);
 }
 
 fn three_pane_tab_for_junction_drag() -> (
@@ -21834,7 +21635,7 @@ fn sidebar_session_preview_excludes_chrome_but_keeps_application_plugins() {
     let source = r#"
 layout {
     pane size=1 borderless=true {
-        plugin location="zellij:status-bar"
+        plugin location="zellij:tab-bar"
     }
     pane split_direction="vertical" {
         pane size=22 borderless=true {
@@ -21858,7 +21659,7 @@ layout {
         None,
     )
     .unwrap();
-    let status = RunPluginOrAlias::from_url("zellij:status-bar", &None, None, None).unwrap();
+    let tab_bar = RunPluginOrAlias::from_url("zellij:tab-bar", &None, None, None).unwrap();
     let strider = RunPluginOrAlias::from_url("zellij:strider", &None, None, None).unwrap();
     let tab = create_new_tab_with_swap_layouts(
         Size {
@@ -21872,7 +21673,11 @@ layout {
             floating,
             vec![(1, None)],
             vec![],
-            HashMap::from([(sidebar, vec![42]), (strider, vec![43]), (status, vec![44])]),
+            HashMap::from([
+                (sidebar, vec![42]),
+                (strider, vec![43]),
+                (tab_bar, vec![44]),
+            ]),
         )),
         true,
         true,

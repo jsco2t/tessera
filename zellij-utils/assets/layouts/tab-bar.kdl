@@ -1,0 +1,15 @@
+layout {
+    default_tab_template {
+        pane size=1 borderless=true {
+            plugin location="tab-bar" {
+                tab_style "powerline"
+                mode_indicator true
+                contextual_help true
+            }
+        }
+        children
+    }
+    tab {
+        pane focus=true
+    }
+}

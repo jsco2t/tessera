@@ -10,11 +10,6 @@ type ShutdownFixture = (
     channels::Receiver<(ScreenInstruction, zellij_utils::errors::ErrorContext)>,
     channels::Receiver<(PluginInstruction, zellij_utils::errors::ErrorContext)>,
 );
-#[cfg(test)]
-type SessionServerFixture = (
-    Arc<RwLock<Option<SessionMetaData>>>,
-    zellij_utils::channels::Receiver<(ServerInstruction, zellij_utils::errors::ErrorContext)>,
-);
 #[cfg(not(windows))]
 #[path = "os_input_output_unix.rs"]
 mod os_input_output_unix;
@@ -31,9 +26,7 @@ pub mod vt_parser;
 
 pub mod attention;
 pub mod background_jobs;
-mod desktop_app;
 mod diagnostics;
-pub use desktop_app::{set_app_starter, AppStarter};
 mod global_async_runtime;
 pub mod nested_guest;
 pub mod notifications;
@@ -72,11 +65,9 @@ use zellij_utils::pane_size::Size;
 
 use zellij_utils::input::cli_assets::CliAssets;
 use zellij_utils::input::options::{PaneFrameStyle, DEFAULT_WORD_SEPARATORS};
-use zellij_utils::input::terminal::TerminalSettings;
 
 use crate::{
     os_input_output::{env_value, PaneEnv, ServerOsApi},
-    output::RenderPayload,
     panes::PaneId,
     plugins::{plugin_thread_main, PluginInstruction},
     pty::{get_default_shell, pty_thread_main, Pty, PtyInstruction},
@@ -91,9 +82,8 @@ use zellij_utils::{
         DEFAULT_SCROLL_BUFFER_SIZE, SCROLL_BUFFER_SIZE, ZELLIJ_SEEN_RELEASE_NOTES_CACHE_FILE,
     },
     data::{
-        ConfigSnapshot, ConnectToSession, Direction, HostTerminalThemeMode, InputMode,
-        KeyWithModifier, KeybindPresetSource, LayoutInfo, LayoutWithError, MouseTrigger,
-        SettingKey, Style, Styling,
+        ConfigSnapshot, ConnectToSession, Direction, InputMode, KeyWithModifier,
+        KeybindPresetSource, LayoutInfo, LayoutWithError, MouseTrigger, SettingKey, Style, Styling,
     },
     errors::{prelude::*, ContextType, ErrorInstruction, FatalError, ServerContext},
     home::{default_layout_dir, get_default_data_dir},
@@ -101,8 +91,8 @@ use zellij_utils::{
         actions::Action,
         command::{RunCommand, TerminalAction},
         config::{
-            load_config_file, watch_config_file_changes, watch_keybinds_dir_changes,
-            watch_layout_dir_changes, Config,
+            load_config_file, watch_config_file_changes, watch_config_file_changes_from_snapshot,
+            watch_keybinds_dir_changes, watch_layout_dir_changes, Config, ConfigFileSnapshot,
         },
         config_blocks,
         config_file_edit::{read_config_file, save_config_in_place, SaveOutcome},
@@ -137,12 +127,13 @@ const UNREADABLE_FIRST_MESSAGE_ERROR: &str = "This session could not read the re
 #[derive(Debug, Clone)]
 pub enum ServerInstruction {
     FirstClientConnected(CliAssets, ClientId),
-    Render(Option<HashMap<ClientId, RenderPayload>>),
+    Render(Option<HashMap<ClientId, String>>),
     UnblockInputThread,
     ClientExit(ClientId, Option<NotificationEnd>),
     RemoveClient(ClientId),
     Error(String),
     KillSession,
+    QuitSession(ClientId),
     DetachSession(Vec<ClientId>, Option<NotificationEnd>),
     AttachClient(
         CliAssets,
@@ -178,10 +169,7 @@ pub enum ServerInstruction {
         write_config_to_disk: bool,
     },
     ConfigWrittenToDisk(Box<Config>),
-    TerminalSettingsChanged(ClientId, Box<TerminalSettings>),
-    FontFamilies(ClientId, Vec<String>),
     AdoptSessionHistory(ClientId, zellij_utils::session_history::SessionHistory),
-    HostTerminalThemeModeChanged(Option<ClientId>, HostTerminalThemeMode),
     FailedToWriteConfigToDisk(ClientId, Option<PathBuf>), // Pathbuf - file we failed to write
     ReadConfig {
         client_id: ClientId,
@@ -267,7 +255,9 @@ impl From<&ServerInstruction> for ServerContext {
             ServerInstruction::ClientExit(..) => ServerContext::ClientExit,
             ServerInstruction::RemoveClient(..) => ServerContext::RemoveClient,
             ServerInstruction::Error(_) => ServerContext::Error,
-            ServerInstruction::KillSession => ServerContext::KillSession,
+            ServerInstruction::KillSession | ServerInstruction::QuitSession(_) => {
+                ServerContext::KillSession
+            },
             ServerInstruction::DetachSession(..) => ServerContext::DetachSession,
             ServerInstruction::AttachClient(..) => ServerContext::AttachClient,
             ServerInstruction::AttachWatcherClient(..) => ServerContext::AttachClient,
@@ -312,14 +302,7 @@ impl From<&ServerInstruction> for ServerContext {
             ServerInstruction::WriteThemeFile { .. } => ServerContext::WriteThemeFile,
             ServerInstruction::DeleteThemeFile { .. } => ServerContext::DeleteThemeFile,
             ServerInstruction::ConfigWrittenToDisk(..) => ServerContext::ConfigWrittenToDisk,
-            ServerInstruction::TerminalSettingsChanged(..) => {
-                ServerContext::TerminalSettingsChanged
-            },
-            ServerInstruction::FontFamilies(..) => ServerContext::FontFamilies,
             ServerInstruction::AdoptSessionHistory(..) => ServerContext::AdoptSessionHistory,
-            ServerInstruction::HostTerminalThemeModeChanged(..) => {
-                ServerContext::HostTerminalThemeModeChanged
-            },
             ServerInstruction::ClearMouseHelpText(..) => ServerContext::ClearMouseHelpText,
             ServerInstruction::ClearCommandOutputFlash(..) => {
                 ServerContext::ClearCommandOutputFlash
@@ -451,8 +434,16 @@ impl SessionConfiguration {
             config_settings::copy_setting(new_saved_config, layout_values, *key);
         }
     }
-    fn record_command_line_settings(&mut self, client_id: ClientId, client_config: &Config) {
-        let keys = settings_without_keybinds(&self.saved_config, client_config);
+    fn record_command_line_settings(
+        &mut self,
+        client_id: ClientId,
+        client_config: &Config,
+        overrides_preset_mode: bool,
+    ) {
+        let mut keys = settings_without_keybinds(&self.saved_config, client_config);
+        if overrides_preset_mode {
+            keys.insert(SettingKey::DefaultMode);
+        }
         if keys.is_empty() {
             self.command_line_settings.remove(&client_id);
         } else {
@@ -698,6 +689,7 @@ impl SessionConfiguration {
                     dropped.push(key);
                 }
             }
+            let mut command_line_mode = None;
             if let Some(command_line_settings) = self.command_line_settings.get(&client_id) {
                 for key in &command_line_settings.in_use {
                     config_settings::copy_setting(
@@ -706,10 +698,19 @@ impl SessionConfiguration {
                         *key,
                     );
                 }
+                if command_line_settings
+                    .in_use
+                    .contains(&SettingKey::DefaultMode)
+                {
+                    command_line_mode = command_line_settings.values.options.default_mode;
+                }
                 dropped.retain(|key| !command_line_settings.in_use.contains(key));
             }
             if rebased_config.has_command_line_keybinds() {
                 rebased_config.resolve_keybinds();
+            }
+            if let Some(mode) = command_line_mode {
+                rebased_config.apply_explicit_initial_input_mode(mode);
             }
             self.share_keybinds(&mut rebased_config);
             if rebased_config != current_runtime_config {
@@ -770,7 +771,6 @@ impl SessionConfiguration {
             ),
             keybinds: current.keybinds_selection_snapshot(),
             mousebindings: config_blocks::mousebinding_entries(saved, &current),
-            font_families: vec![],
         }
     }
     fn replace_runtime_config_if_changed(
@@ -852,11 +852,10 @@ impl SessionConfiguration {
 
         self.command_line_keybinds
             .insert(client_id, command_line_keybinds);
-        if client_config.has_command_line_keybinds() {
-            client_config.resolve_keybinds();
-        }
+        let overrides_preset_mode = client_config.has_command_line_keybinds()
+            && client_config.resolve_keybinds_for_startup();
         self.share_keybinds(&mut client_config);
-        self.record_command_line_settings(client_id, &client_config);
+        self.record_command_line_settings(client_id, &client_config, overrides_preset_mode);
         self.base_modes.insert(
             client_id,
             client_config.options.default_mode.unwrap_or_default(),
@@ -1138,55 +1137,13 @@ pub(crate) struct SessionMetaData {
     config_file_path: Option<PathBuf>,
     config_file: ConfigFileState,
     applied_env: AppliedEnv,
-    sent_terminal_settings: HashMap<ClientId, TerminalSettings>,
-    font_families: HashMap<ClientId, Vec<String>>,
     pub live_sessions: crate::attention::peers::LiveSessions,
 }
 
 impl SessionMetaData {
-    fn send_terminal_settings_if_changed(&mut self, client_id: ClientId, config: &Config) {
-        let settings = TerminalSettings::from_config(config);
-        if self.sent_terminal_settings.get(&client_id) == Some(&settings) {
-            return;
-        }
-        self.sent_terminal_settings
-            .insert(client_id, settings.clone());
-        let _ = self
-            .senders
-            .send_to_server(ServerInstruction::TerminalSettingsChanged(
-                client_id,
-                Box::new(settings),
-            ));
-    }
-    fn send_saved_terminal_settings(&mut self, client_ids: &[ClientId]) {
-        let saved_config = self.session_configuration.saved_config.clone();
-        for client_id in client_ids {
-            self.send_terminal_settings_if_changed(*client_id, &saved_config);
-        }
-    }
-    fn forget_window_client(&mut self, client_id: ClientId) {
-        self.sent_terminal_settings.remove(&client_id);
-        self.font_families.remove(&client_id);
-    }
     fn config_snapshot_for(&self, client_id: ClientId) -> ConfigSnapshot {
-        let mut snapshot = self
-            .session_configuration
-            .config_snapshot(&client_id, self.config_file_path.as_ref());
-        snapshot.font_families = self.font_families_for(client_id);
-        snapshot
-    }
-    fn font_families_for(&self, client_id: ClientId) -> Vec<String> {
-        self.font_families
-            .get(&client_id)
-            .or_else(|| {
-                self.font_families
-                    .iter()
-                    .filter(|(_, families)| !families.is_empty())
-                    .min_by_key(|(id, _)| **id)
-                    .map(|(_, families)| families)
-            })
-            .cloned()
-            .unwrap_or_default()
+        self.session_configuration
+            .config_snapshot(&client_id, self.config_file_path.as_ref())
     }
     fn sync_pane_env(&mut self, env: &HashMap<String, String>) {
         self.applied_env.sync(env);
@@ -1284,7 +1241,6 @@ impl SessionMetaData {
         let mut new_plugin_config = None;
         let mut converted_keybinds: Vec<(Arc<Keybinds>, SharedKeybinds)> = vec![];
         for (client_id, new_config) in config_changes {
-            self.send_terminal_settings_if_changed(client_id, &new_config);
             self.follow_keybinds_dir(&new_config);
             self.sync_pane_env(new_config.env.inner());
             let pane_env = self.applied_env.pane_env();
@@ -1585,11 +1541,6 @@ fn remove_client_and_flush_forwards(
 ) {
     let _ = os_input.remove_client(client_id);
     let stuck_tokens = session_state.write().unwrap().remove_client(client_id);
-    if let Ok(mut session) = session_data.try_write() {
-        if let Some(session) = session.as_mut() {
-            session.forget_window_client(client_id);
-        }
-    }
     if stuck_tokens.is_empty() {
         return;
     }
@@ -2098,10 +2049,31 @@ mod session_state_tests {
     fn session_configuration_with_one_client(file_contents: &str) -> SessionConfiguration {
         let saved_config =
             Config::from_kdl(file_contents, Some(Config::from_default_assets().unwrap())).unwrap();
+        session_configuration_for_saved_config(saved_config)
+    }
+
+    fn session_configuration_for_saved_config(saved_config: Config) -> SessionConfiguration {
         let mut session_configuration = SessionConfiguration::default();
         session_configuration.set_saved_configuration(saved_config.clone());
         session_configuration.set_client_runtime_configuration(1, saved_config);
         session_configuration
+    }
+
+    fn session_configuration_with_custom_preset(
+        dir: &std::path::Path,
+        file_contents: &str,
+    ) -> SessionConfiguration {
+        let keybinds_dir = dir.join("keybinds");
+        std::fs::create_dir(&keybinds_dir).unwrap();
+        std::fs::write(
+            keybinds_dir.join("custom-locked.kdl"),
+            include_str!("../../zellij-utils/src/test-fixtures/keybind-presets/custom-locked.kdl"),
+        )
+        .unwrap();
+        let mut defaults = Config::from_default_assets().unwrap();
+        defaults.keybinds_layers.config_dir = Some(dir.to_path_buf());
+        let saved_config = Config::from_kdl(file_contents, Some(defaults)).unwrap();
+        session_configuration_for_saved_config(saved_config)
     }
 
     fn current_value(
@@ -2306,13 +2278,15 @@ mod session_state_tests {
 
     #[test]
     fn reconfiguring_with_a_new_preset_resolves_the_keybindings_again() {
-        let mut session_configuration = session_configuration_with_one_client(
+        let config_dir = tempfile::tempdir().unwrap();
+        let mut session_configuration = session_configuration_with_custom_preset(
+            config_dir.path(),
             "keybinds {\n normal {\n bind \"Alt F1\" { NewTab; }\n }\n}",
         );
         assert_eq!(locked_mode_action(&session_configuration, "Alt n"), None);
 
         let (new_config, changed) = session_configuration
-            .reconfigure_runtime_config(&1, "keybinds preset=\"unlock-first\"".to_owned());
+            .reconfigure_runtime_config(&1, "keybinds preset=\"custom-locked\"".to_owned());
 
         assert!(changed);
         let new_config = new_config.unwrap();
@@ -2330,8 +2304,8 @@ mod session_state_tests {
             .is_some());
         let snapshot = session_configuration.config_snapshot(&1, None);
         assert!(snapshot.setting(SettingKey::Keybinds).unwrap().is_unsaved());
-        assert_eq!(snapshot.keybinds.preset.as_deref(), Some("unlock-first"));
-        assert_eq!(snapshot.keybinds.active.name, "unlock-first");
+        assert_eq!(snapshot.keybinds.preset.as_deref(), Some("custom-locked"));
+        assert_eq!(snapshot.keybinds.active.name, "custom-locked");
 
         session_configuration
             .reconfigure_runtime_config(&1, "keybinds unlock=\"Ctrl u\"".to_owned());
@@ -2384,11 +2358,13 @@ mod session_state_tests {
 
     #[test]
     fn a_client_attaching_with_a_command_line_preset_gets_it_alone_and_nothing_is_unsaved() {
-        let mut session_configuration = session_configuration_with_one_client("mouse_mode false");
+        let config_dir = tempfile::tempdir().unwrap();
+        let mut session_configuration =
+            session_configuration_with_custom_preset(config_dir.path(), "mouse_mode false");
         let saved_config = session_configuration.saved_config.clone();
         session_configuration.set_client_runtime_configuration(
             2,
-            runtime_config_with_command_line_preset(&saved_config, "unlock-first"),
+            runtime_config_with_command_line_preset(&saved_config, "custom-locked"),
         );
 
         assert!(session_configuration
@@ -2407,21 +2383,22 @@ mod session_state_tests {
         let snapshot = session_configuration.config_snapshot(&2, None);
         assert_eq!(snapshot.unsaved_count(), 0);
         assert!(snapshot.keybinds.set_on_command_line);
-        assert_eq!(snapshot.keybinds.active.name, "unlock-first");
+        assert_eq!(snapshot.keybinds.active.name, "custom-locked");
     }
 
     #[test]
     fn a_command_line_preset_survives_a_config_file_reload() {
-        let mut session_configuration = SessionConfiguration::default();
-        let saved_config = Config::from_default_assets().unwrap();
-        session_configuration.set_saved_configuration(saved_config.clone());
+        let config_dir = tempfile::tempdir().unwrap();
+        let mut session_configuration =
+            session_configuration_with_custom_preset(config_dir.path(), "");
+        let saved_config = session_configuration.saved_config.clone();
         session_configuration.set_client_runtime_configuration(
             1,
-            runtime_config_with_command_line_preset(&saved_config, "unlock-first"),
+            runtime_config_with_command_line_preset(&saved_config, "custom-locked"),
         );
         let new_saved_config = Config::from_kdl(
             "scroll_buffer_size 5000\nkeybinds {\n normal {\n bind \"Alt F2\" { NewTab; }\n }\n}",
-            Some(Config::from_default_assets().unwrap()),
+            Some(saved_config.clone()),
         )
         .unwrap();
 
@@ -2429,7 +2406,7 @@ mod session_state_tests {
 
         assert!(dropped_changes.is_empty());
         let config = session_configuration.get_client_configuration(&1);
-        assert_eq!(config.keybinds_layers.active.info.name, "unlock-first");
+        assert_eq!(config.keybinds_layers.active.info.name, "custom-locked");
         assert!(locked_mode_action(&session_configuration, "Alt n").is_some());
         assert_eq!(
             current_value(&session_configuration, SettingKey::ScrollBufferSize),
@@ -2438,13 +2415,39 @@ mod session_state_tests {
     }
 
     #[test]
+    fn an_explicit_startup_mode_survives_a_command_line_preset_and_config_reload() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let mut session_configuration =
+            session_configuration_with_custom_preset(config_dir.path(), "default_mode \"normal\"");
+        let saved_config = session_configuration.saved_config.clone();
+        let mut client_config = saved_config.clone();
+        client_config.options.keybinds_preset = Some("custom-locked".to_owned());
+        client_config.options.default_mode = Some(InputMode::Normal);
+        session_configuration.set_client_runtime_configuration(1, client_config);
+
+        let current = session_configuration.get_client_configuration(&1);
+        assert_eq!(current.keybinds_layers.active.info.name, "custom-locked");
+        assert_eq!(current.options.default_mode, Some(InputMode::Normal));
+
+        let reloaded = Config::from_kdl("default_mode \"locked\"", Some(saved_config)).unwrap();
+        session_configuration.change_saved_config(reloaded);
+        let current = session_configuration.get_client_configuration(&1);
+        assert_eq!(current.options.default_mode, Some(InputMode::Normal));
+        assert!(session_configuration
+            .client_config_to_save(&1)
+            .to_string(false)
+            .contains("default_mode \"locked\""));
+    }
+
+    #[test]
     fn choosing_a_preset_replaces_the_command_line_preset_and_reverting_brings_it_back() {
-        let mut session_configuration = SessionConfiguration::default();
-        let saved_config = Config::from_default_assets().unwrap();
-        session_configuration.set_saved_configuration(saved_config.clone());
+        let config_dir = tempfile::tempdir().unwrap();
+        let mut session_configuration =
+            session_configuration_with_custom_preset(config_dir.path(), "");
+        let saved_config = session_configuration.saved_config.clone();
         session_configuration.set_client_runtime_configuration(
             1,
-            runtime_config_with_command_line_preset(&saved_config, "unlock-first"),
+            runtime_config_with_command_line_preset(&saved_config, "custom-locked"),
         );
 
         session_configuration
@@ -2463,7 +2466,7 @@ mod session_state_tests {
         let config = session_configuration.get_client_configuration(&1);
         assert_eq!(
             config.options.keybinds_preset.as_deref(),
-            Some("unlock-first")
+            Some("custom-locked")
         );
         assert!(locked_mode_action(&session_configuration, "Alt n").is_some());
         assert_eq!(
@@ -2476,12 +2479,13 @@ mod session_state_tests {
 
     #[test]
     fn a_reconfigure_without_keybinds_attributes_keeps_the_command_line_preset() {
-        let mut session_configuration = SessionConfiguration::default();
-        let saved_config = Config::from_default_assets().unwrap();
-        session_configuration.set_saved_configuration(saved_config.clone());
+        let config_dir = tempfile::tempdir().unwrap();
+        let mut session_configuration =
+            session_configuration_with_custom_preset(config_dir.path(), "");
+        let saved_config = session_configuration.saved_config.clone();
         session_configuration.set_client_runtime_configuration(
             1,
-            runtime_config_with_command_line_preset(&saved_config, "unlock-first"),
+            runtime_config_with_command_line_preset(&saved_config, "custom-locked"),
         );
         session_configuration.reconfigure_runtime_config(&1, "simplified_ui true".to_owned());
         session_configuration.reconfigure_runtime_config(
@@ -2550,11 +2554,12 @@ mod session_state_tests {
 
     #[test]
     fn saving_a_client_config_edits_only_the_changed_lines_of_the_file() {
-        let (_config_dir, path) = config_file_with(FILE_WITH_COMMENTS);
-        let mut session_configuration = session_configuration_with_one_client(FILE_WITH_COMMENTS);
+        let (config_dir, path) = config_file_with(FILE_WITH_COMMENTS);
+        let mut session_configuration =
+            session_configuration_with_custom_preset(config_dir.path(), FILE_WITH_COMMENTS);
         session_configuration.reconfigure_runtime_config(&1, "mouse_mode true".to_owned());
         session_configuration
-            .reconfigure_runtime_config(&1, "keybinds preset=\"unlock-first\"".to_owned());
+            .reconfigure_runtime_config(&1, "keybinds preset=\"custom-locked\"".to_owned());
         let outcome = session_configuration.save_client_config_to_file(
             &1,
             &path,
@@ -2563,13 +2568,13 @@ mod session_state_tests {
         );
         let (file_contents, saved_config) = written_config(outcome);
         let expected =
-            "// mine\nmouse_mode true // off\n\ntheme \"nord\"\nkeybinds preset=\"unlock-first\"\n";
+            "// mine\nmouse_mode true // off\n\ntheme \"nord\"\nkeybinds preset=\"custom-locked\"\n";
         assert_eq!(file_contents.as_deref(), Some(expected));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
         assert_eq!(saved_config.options.mouse_mode, Some(true));
         assert_eq!(
             saved_config.keybinds_layers.user.preset.as_deref(),
-            Some("unlock-first")
+            Some("custom-locked")
         );
         let (_, dropped) = session_configuration.change_saved_config(saved_config);
         assert!(dropped.is_empty());
@@ -2650,26 +2655,26 @@ mod session_state_tests {
         assert_eq!(snapshot.saved_blocks.env.len(), 2);
 
         let alt_n = KeyWithModifier::new(BareKey::Char('n')).with_alt_modifier();
-        session_configuration.rebind_keys(&1, vec![], vec![(InputMode::Normal, alt_n.clone())]);
+        session_configuration.rebind_keys(&1, vec![], vec![(InputMode::Tmux, alt_n.clone())]);
         let unbound = session_configuration.get_client_configuration(&1);
         assert!(unbound
             .keybinds
-            .get_actions_for_key_in_mode(&InputMode::Normal, &alt_n)
+            .get_actions_for_key_in_mode(&InputMode::Tmux, &alt_n)
             .is_none());
         let (_, did_change) =
-            session_configuration.reset_keys(&1, vec![(InputMode::Normal, alt_n.clone())]);
+            session_configuration.reset_keys(&1, vec![(InputMode::Tmux, alt_n.clone())]);
         assert!(did_change);
         let reset = session_configuration.get_client_configuration(&1);
         assert!(reset
             .keybinds
-            .get_actions_for_key_in_mode(&InputMode::Normal, &alt_n)
+            .get_actions_for_key_in_mode(&InputMode::Tmux, &alt_n)
             .is_some());
         assert!(!reset
             .keybinds_layers
             .user
             .changes
             .modes
-            .contains_key(&InputMode::Normal));
+            .contains_key(&InputMode::Tmux));
     }
 
     #[test]
@@ -2785,8 +2790,6 @@ mod session_state_tests {
                 ..Default::default()
             },
             applied_env: AppliedEnv::default(),
-            sent_terminal_settings: HashMap::new(),
-            font_families: HashMap::new(),
             live_sessions: Default::default(),
         };
         (
@@ -3102,160 +3105,6 @@ mod session_state_tests {
         }
     }
 
-    fn test_session_with_server(
-        session_configuration: SessionConfiguration,
-    ) -> SessionServerFixture {
-        let (session_data, _screen_receiver, _plugin_receiver) =
-            test_session(session_configuration, None);
-        let (to_server, server_receiver): ChannelWithContext<ServerInstruction> =
-            channels::unbounded();
-        if let Some(session) = session_data.write().unwrap().as_mut() {
-            session.senders.to_server = Some(SenderWithContext::new(to_server));
-        }
-        (session_data, server_receiver)
-    }
-
-    fn pushed_terminal_settings(
-        server_receiver: &zellij_utils::channels::Receiver<(
-            ServerInstruction,
-            zellij_utils::errors::ErrorContext,
-        )>,
-    ) -> Vec<(ClientId, TerminalSettings)> {
-        server_receiver
-            .try_iter()
-            .filter_map(|(instruction, _)| match instruction {
-                ServerInstruction::TerminalSettingsChanged(client_id, settings) => {
-                    Some((client_id, *settings))
-                },
-                _ => None,
-            })
-            .collect()
-    }
-
-    const TWO_THEMES: &str = "themes {
-    first {
-        text_unselected {
-            base 1 1 1
-            background 1 1 1
-            emphasis_0 0 0 0
-            emphasis_1 0 0 0
-            emphasis_2 0 0 0
-            emphasis_3 0 0 0
-        }
-    }
-    second {
-        text_unselected {
-            base 2 2 2
-            background 2 2 2
-            emphasis_0 0 0 0
-            emphasis_1 0 0 0
-            emphasis_2 0 0 0
-            emphasis_3 0 0 0
-        }
-    }
-}
-theme \"first\"
-";
-
-    #[test]
-    fn terminal_settings_are_pushed_only_when_they_or_the_theme_change() {
-        let session_configuration = session_configuration_with_one_client(TWO_THEMES);
-        let (session_data, server_receiver) = test_session_with_server(session_configuration);
-
-        reconfigure_session(&session_data, 1, "terminal { blur true; }", false);
-        let pushed = pushed_terminal_settings(&server_receiver);
-        assert_eq!(pushed.len(), 1);
-        assert_eq!(pushed[0].0, 1);
-        assert_eq!(pushed[0].1.section.blur, Some(true));
-
-        reconfigure_session(&session_data, 1, "simplified_ui true", false);
-        assert!(
-            pushed_terminal_settings(&server_receiver).is_empty(),
-            "a change the window does not read was pushed to it"
-        );
-
-        reconfigure_session(&session_data, 1, "theme \"second\"", false);
-        let pushed = pushed_terminal_settings(&server_receiver);
-        assert_eq!(pushed.len(), 1, "a new theme did not reach the window");
-        assert_eq!(
-            pushed[0]
-                .1
-                .theme
-                .unwrap()
-                .palette
-                .text_unselected
-                .background,
-            zellij_utils::data::PaletteColor::Rgb((2, 2, 2))
-        );
-    }
-
-    #[test]
-    fn a_disconnected_window_is_forgotten_so_a_reconnect_is_told_again() {
-        let session_configuration = session_configuration_with_one_client(TWO_THEMES);
-        let (session_data, server_receiver) = test_session_with_server(session_configuration);
-        reconfigure_session(&session_data, 1, "terminal { blur true; }", false);
-        assert_eq!(pushed_terminal_settings(&server_receiver).len(), 1);
-        session_data
-            .write()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .font_families
-            .insert(1, vec!["Mono".to_owned()]);
-
-        session_data
-            .write()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .forget_window_client(1);
-
-        {
-            let session = session_data.read().unwrap();
-            let session = session.as_ref().unwrap();
-            assert!(session.sent_terminal_settings.is_empty());
-            assert!(session.font_families.is_empty());
-        }
-        reconfigure_session(&session_data, 1, "simplified_ui true", false);
-        assert_eq!(
-            pushed_terminal_settings(&server_receiver).len(),
-            1,
-            "a window that reconnected was not told its settings"
-        );
-    }
-
-    #[test]
-    fn the_settings_list_the_fonts_of_their_own_window_or_else_of_another() {
-        let mut session_configuration = session_configuration_with_one_client("");
-        session_configuration
-            .set_client_runtime_configuration(2, session_configuration.saved_config.clone());
-        session_configuration
-            .set_client_runtime_configuration(3, session_configuration.saved_config.clone());
-        let (session_data, _screen_receiver, _plugin_receiver) =
-            test_session(session_configuration, None);
-        let mut session = session_data.write().unwrap();
-        let session = session.as_mut().unwrap();
-        assert!(session.config_snapshot_for(1).font_families.is_empty());
-
-        session.font_families.insert(2, vec!["Zed Mono".to_owned()]);
-        session.font_families.insert(3, vec!["Iosevka".to_owned()]);
-        assert_eq!(
-            session.config_snapshot_for(3).font_families,
-            vec!["Iosevka".to_owned()]
-        );
-        assert_eq!(
-            session.config_snapshot_for(1).font_families,
-            vec!["Zed Mono".to_owned()],
-            "a terminal client did not borrow the list of an attached window"
-        );
-        session.font_families.insert(1, vec![]);
-        assert_eq!(
-            session.config_snapshot_for(1).font_families,
-            Vec::<String>::new(),
-            "a client that listed no fonts was given another client's"
-        );
-    }
-
     fn reconfigure_session(
         session_data: &Arc<RwLock<Option<SessionMetaData>>>,
         client_id: ClientId,
@@ -3282,13 +3131,15 @@ theme \"first\"
 
     #[test]
     fn choosing_a_preset_with_another_base_mode_switches_the_client_to_it_right_away() {
-        let mut session_configuration = session_configuration_with_one_client("mouse_mode false");
+        let config_dir = tempfile::tempdir().unwrap();
+        let mut session_configuration =
+            session_configuration_with_custom_preset(config_dir.path(), "mouse_mode false");
         session_configuration
             .set_client_runtime_configuration(2, session_configuration.saved_config.clone());
         let (session_data, screen_receiver, _plugin_receiver) =
             test_session(session_configuration, None);
 
-        reconfigure_session(&session_data, 1, "keybinds preset=\"unlock-first\"", false);
+        reconfigure_session(&session_data, 1, "keybinds preset=\"custom-locked\"", false);
 
         assert_eq!(
             session_data
@@ -4226,19 +4077,6 @@ mod server_socket_tests {
     }
 }
 
-fn adopt_desktop_display_env(host_terminal_env: &BTreeMap<String, String>) {
-    let Some(display_env) = zellij_utils::input::cli_assets::desktop_display_env(host_terminal_env)
-    else {
-        return;
-    };
-    for (name, value) in display_env {
-        match value {
-            Some(value) => std::env::set_var(name, value),
-            None => std::env::remove_var(name),
-        }
-    }
-}
-
 pub fn start_server_impl(
     mut os_input: Box<dyn ServerOsApi>,
     socket_path: PathBuf,
@@ -4256,6 +4094,17 @@ pub fn start_server_impl(
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_default();
     envs::set_session_id(&session_id);
+    // A managed checkout cannot be removed while any session worker still owns
+    // it. Keep this lease until after session_data drains and socket removal.
+    let leased_worktree =
+        match zellij_utils::worktrees::WorktreeStore::runtime_lease_default(&session_id) {
+            Ok(worktree) => worktree,
+            Err(error) => {
+                log::error!("Cannot start worktree session: {}", error);
+                return;
+            },
+        };
+
     let session_was_resurrected = !session_id.is_empty()
         && zellij_utils::consts::session_layout_cache_file_name(&session_id).exists();
 
@@ -4396,12 +4245,10 @@ pub fn start_server_impl(
                     _ => false,
                 };
                 let host_terminal_env = cli_assets.host_terminal_env.clone();
-                adopt_desktop_display_env(&host_terminal_env);
-                let in_desktop_terminal = host_terminal_env
-                    .contains_key(zellij_utils::input::cli_assets::DESKTOP_TERMINAL_ENV_KEY);
                 let switch_context = cli_assets.switch_context.clone().unwrap_or_default();
                 let mut initial_panes = cli_assets.initial_panes.clone();
-                let (config, mut layout) = cli_assets.load_config_and_layout();
+                let (config, mut layout, config_file_snapshot) =
+                    cli_assets.load_config_and_layout_with_snapshot();
                 layout.populate_plugin_aliases_in_swap_layouts(&config.plugins);
                 let layout_is_welcome_screen = cli_assets.layout
                     == Some(LayoutInfo::BuiltIn("welcome".to_owned()))
@@ -4436,9 +4283,7 @@ pub fn start_server_impl(
                                 .map(|p| !p.is_empty())
                                 .unwrap_or(false),
                         )
-                        && zellij_utils::desktop_integration::platform::should_offer_setup(
-                            successfully_written_config,
-                        );
+                        && successfully_written_config;
 
                 let client_attributes = ClientAttributes {
                     size: cli_assets.terminal_window_size,
@@ -4466,6 +4311,7 @@ pub fn start_server_impl(
                         layout: Box::new(layout.clone()),
                         cli_assets: cli_assets.clone(),
                         config: config.clone(),
+                        config_file_snapshot,
                         plugin_aliases: config.plugins.clone(),
                     },
                     client_id,
@@ -4490,10 +4336,6 @@ pub fn start_server_impl(
                     .session_configuration
                     .set_client_runtime_configuration(client_id, runtime_configuration);
                 session.sync_redaction_policy();
-                let client_configuration = session
-                    .session_configuration
-                    .get_client_configuration(&client_id);
-                session.send_terminal_settings_if_changed(client_id, &client_configuration);
                 let default_input_mode = session
                     .session_configuration
                     .get_client_default_input_mode(&client_id);
@@ -4519,15 +4361,22 @@ pub fn start_server_impl(
                     ))
                     .unwrap();
 
+                let worktree_cwd = leased_worktree
+                    .as_ref()
+                    .map(|worktree| worktree.checkout().to_path_buf());
                 let default_shell = runtime_config_options.default_shell.map(|shell| {
                     TerminalAction::RunCommand(RunCommand {
                         command: shell,
-                        cwd: config.options.default_cwd.clone(),
+                        cwd: worktree_cwd
+                            .clone()
+                            .or_else(|| config.options.default_cwd.clone()),
                         use_terminal_title: true,
                         ..Default::default()
                     })
                 });
-                let cwd = cli_assets.cwd.or(runtime_config_options.default_cwd);
+                let cwd = worktree_cwd
+                    .or(cli_assets.cwd)
+                    .or(runtime_config_options.default_cwd);
 
                 let mut spawn_tabs = |tab_layout,
                                       floating_panes_layout,
@@ -4566,7 +4415,6 @@ pub fn start_server_impl(
                 } else {
                     onboarding_floating_pane(&Onboarding {
                         setup_wizard: should_launch_setup_wizard,
-                        in_desktop_terminal,
 
                         show_release_notes: runtime_config_options.show_release_notes,
                         show_startup_tips: runtime_config_options.show_startup_tips,
@@ -4685,7 +4533,6 @@ pub fn start_server_impl(
                 };
                 let config = session_data.session_configuration.saved_config.clone();
                 let host_terminal_env = cli_assets.host_terminal_env.clone();
-                adopt_desktop_display_env(&host_terminal_env);
                 let is_a_reattach = !session_state
                     .read()
                     .unwrap()
@@ -4770,7 +4617,6 @@ pub fn start_server_impl(
                 let client_configuration = session_data
                     .session_configuration
                     .get_client_configuration(&client_id);
-                session_data.send_terminal_settings_if_changed(client_id, &client_configuration);
                 if client_configuration.has_command_line_keybinds() {
                     session_data.propagate_configuration_changes(
                         vec![(client_id, client_configuration)],
@@ -4820,9 +4666,6 @@ pub fn start_server_impl(
                         terminal_size,
                     ))
                     .unwrap();
-                if let Some(session_data) = session_data.write().unwrap().as_mut() {
-                    session_data.send_saved_terminal_settings(&[client_id]);
-                }
             },
             ServerInstruction::UnblockInputThread => {
                 let client_ids = session_state.read().unwrap().client_ids();
@@ -4907,7 +4750,7 @@ pub fn start_server_impl(
                 let _ = os_input.send_to_client(
                     client_id,
                     ServerToClientMsg::Exit {
-                        exit_reason: ExitReason::Normal,
+                        exit_reason: ExitReason::NormalDetached,
                     },
                 );
 
@@ -4962,7 +4805,7 @@ pub fn start_server_impl(
                             let _ = os_input.send_to_client(
                                 watcher_id,
                                 ServerToClientMsg::Exit {
-                                    exit_reason: ExitReason::Normal,
+                                    exit_reason: ExitReason::NormalDetached,
                                 },
                             );
                         }
@@ -5005,13 +4848,21 @@ pub fn start_server_impl(
                     }
                 }
             },
-            ServerInstruction::KillSession => {
+            instruction @ (ServerInstruction::KillSession | ServerInstruction::QuitSession(_)) => {
+                let intentional_client = match instruction {
+                    ServerInstruction::QuitSession(client_id) => Some(client_id),
+                    _ => None,
+                };
                 let client_ids = session_state.read().unwrap().client_ids();
                 for client_id in client_ids {
                     let _ = os_input.send_to_client(
                         client_id,
                         ServerToClientMsg::Exit {
-                            exit_reason: ExitReason::Normal,
+                            exit_reason: if intentional_client == Some(client_id) {
+                                ExitReason::IntentionalQuit
+                            } else {
+                                ExitReason::Normal
+                            },
                         },
                     );
                     remove_client!(client_id, os_input, session_state, session_data);
@@ -5048,7 +4899,7 @@ pub fn start_server_impl(
                     let _ = os_input.send_to_client(
                         *client_id,
                         ServerToClientMsg::Exit {
-                            exit_reason: ExitReason::Normal,
+                            exit_reason: ExitReason::NormalDetached,
                         },
                     );
                     remove_client!(*client_id, os_input, session_state, session_data);
@@ -5075,11 +4926,8 @@ pub fn start_server_impl(
                 // If `Some(_)`- unwrap it and forward it to the clients to render.
                 // If `None`- Send an exit instruction. This is the case when a user closes the last Tab/Pane.
                 if let Some(output) = serialized_output {
-                    for (client_id, client_render_instruction) in output {
-                        let msg = match client_render_instruction {
-                            RenderPayload::Ansi(content) => ServerToClientMsg::Render { content },
-                            RenderPayload::Frame(frame) => ServerToClientMsg::RenderFrame { frame },
-                        };
+                    for (client_id, content) in output {
+                        let msg = ServerToClientMsg::Render { content };
                         send_to_client!(client_id, os_input, msg, session_state, session_data);
                     }
                 } else {
@@ -5183,8 +5031,13 @@ pub fn start_server_impl(
                 client_id,
                 completion_tx,
             ) => {
-                let switching_away = connect_to_session.name.is_some()
-                    && connect_to_session.name.as_deref() != Some(own_session_name.as_str());
+                let switching_away = (connect_to_session.name.is_some()
+                    || connect_to_session.managed_worktree_id.is_some())
+                    && !switch_targets_current_session(
+                        &connect_to_session,
+                        &session_id,
+                        &own_session_name,
+                    );
                 let command_was_run = session_data
                     .read()
                     .unwrap()
@@ -5253,9 +5106,11 @@ pub fn start_server_impl(
                 }
             },
             ServerInstruction::SwitchSession(mut connect_to_session, client_id, completion_tx) => {
-                if connect_to_session.remote_url.is_none()
-                    && connect_to_session.name.as_deref() == Some(own_session_name.as_str())
-                {
+                if switch_targets_current_session(
+                    &connect_to_session,
+                    &session_id,
+                    &own_session_name,
+                ) {
                     log::error!("Cannot attach to same session");
                 } else {
                     attach_switch_context(
@@ -5367,10 +5222,6 @@ pub fn start_server_impl(
             },
             ServerInstruction::ConfigWrittenToDisk(new_config) => {
                 apply_new_saved_config(*new_config, &session_data);
-                let watcher_ids = session_state.read().unwrap().watcher_client_ids();
-                if let Some(session_data) = session_data.write().unwrap().as_mut() {
-                    session_data.send_saved_terminal_settings(&watcher_ids);
-                }
                 let client_ids = session_state.read().unwrap().client_ids();
                 for client_id in client_ids {
                     send_to_client!(
@@ -5380,11 +5231,6 @@ pub fn start_server_impl(
                         session_state,
                         session_data
                     );
-                }
-            },
-            ServerInstruction::FontFamilies(client_id, families) => {
-                if let Some(session_data) = session_data.write().unwrap().as_mut() {
-                    session_data.font_families.insert(client_id, families);
                 }
             },
             ServerInstruction::AdoptSessionHistory(client_id, history) => {
@@ -5400,30 +5246,6 @@ pub fn start_server_impl(
                             client_id,
                             history: merged,
                         },
-                    );
-                }
-            },
-            ServerInstruction::TerminalSettingsChanged(client_id, settings) => {
-                send_to_client!(
-                    client_id,
-                    os_input,
-                    ServerToClientMsg::TerminalSettingsChanged { settings },
-                    session_state,
-                    session_data
-                );
-            },
-            ServerInstruction::HostTerminalThemeModeChanged(client_id, mode) => {
-                let client_ids = match client_id {
-                    Some(client_id) => vec![client_id],
-                    None => session_state.read().unwrap().client_ids(),
-                };
-                for client_id in client_ids {
-                    send_to_client!(
-                        client_id,
-                        os_input,
-                        ServerToClientMsg::HostTerminalThemeChanged { mode },
-                        session_state,
-                        session_data
                     );
                 }
             },
@@ -5873,11 +5695,12 @@ fn init_session(
         layout,
         cli_assets,
         mut config,
+        config_file_snapshot,
         plugin_aliases,
     } = startup;
     config.options = config.options.merge(*config_options.clone());
     if config.has_command_line_keybinds() {
-        config.resolve_keybinds();
+        config.resolve_keybinds_for_startup();
     }
 
     let _ = SCROLL_BUFFER_SIZE.set(
@@ -6127,6 +5950,7 @@ fn init_session(
         report_changes_in_config_file(
             config_file_path,
             cli_assets.config_dir.as_deref(),
+            config_file_snapshot,
             to_server.clone(),
         );
 
@@ -6182,8 +6006,6 @@ fn init_session(
         live_view_captures,
         terminal_command_submitted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         applied_env,
-        sent_terminal_settings: HashMap::new(),
-        font_families: HashMap::new(),
         live_sessions,
         config_file: ConfigFileState {
             contents_when_read: cli_assets
@@ -6211,100 +6033,32 @@ fn session_may_show_setup(
 
 struct Onboarding {
     setup_wizard: bool,
-    in_desktop_terminal: bool,
     show_release_notes: Option<bool>,
     show_startup_tips: Option<bool>,
     layout_is_welcome_screen: bool,
 }
 
 fn onboarding_floating_pane(onboarding: &Onboarding) -> Option<FloatingPaneLayout> {
-    use zellij_utils::desktop_integration::{Flag, ReminderContext};
-    let window_flag = |mut configuration: BTreeMap<String, String>| {
-        if onboarding.in_desktop_terminal {
-            configuration.insert("in_desktop_terminal".to_owned(), "true".to_owned());
-        }
-        configuration
-    };
     if onboarding.setup_wizard {
         return Some(plugin_floating_pane(
             "configuration",
-            window_flag(BTreeMap::from([(
-                "is_setup_wizard".to_owned(),
-                "true".to_owned(),
-            )])),
+            BTreeMap::from([("is_setup_wizard".to_owned(), "true".to_owned())]),
         ));
     }
     if onboarding.layout_is_welcome_screen {
         return None;
     }
-    let state = zellij_utils::desktop_integration::load();
-    if let Some(offer) = launcher_repair_offer(&state) {
-        return Some(plugin_floating_pane(
-            "about",
-            window_flag(BTreeMap::from([
-                ("page".to_owned(), "repair".to_owned()),
-                ("missing".to_owned(), offer.missing.display().to_string()),
-                ("current".to_owned(), offer.current.display().to_string()),
-            ])),
-        ));
-    }
-    if should_show_release_notes(onboarding.show_release_notes, false) {
-        return Some(plugin_floating_pane(
-            "about",
-            window_flag(BTreeMap::from([(
-                "is_release_notes".to_owned(),
-                "true".to_owned(),
-            )])),
-        ));
-    }
-    if onboarding.in_desktop_terminal && state.needs_welcome_card() {
-        let missing = state.missing_services.clone();
-        let first_time = !state.has(Flag::WelcomeCardShown);
-        let _ = zellij_utils::desktop_integration::update(|state| {
-            state.set(Flag::WelcomeCardShown);
-            if !state.missing_services.is_empty() {
-                state.set(Flag::MissingServicesShown);
-            }
-        });
-        let mut configuration = BTreeMap::from([
-            ("page".to_owned(), "window_welcome".to_owned()),
-            ("missing_services".to_owned(), missing.join("\n")),
-        ]);
-        if !first_time {
-            configuration.insert("only_missing_services".to_owned(), "true".to_owned());
-        }
-        return Some(plugin_floating_pane("about", window_flag(configuration)));
-    }
-    if should_show_startup_tip(onboarding.show_startup_tips, false) {
-        let reminders = ReminderContext {
-            show_startup_tips: onboarding.show_startup_tips.unwrap_or(true),
-            show_release_notes: onboarding.show_release_notes.unwrap_or(true),
-            inside_desktop_terminal: onboarding.in_desktop_terminal,
-        };
-        let mut configuration = BTreeMap::from([("is_startup_tip".to_owned(), "true".to_owned())]);
-        if state.should_offer_desktop_tip(&reminders) {
-            configuration.insert("desktop_tip".to_owned(), "true".to_owned());
-            let _ = zellij_utils::desktop_integration::update(|state| {
-                state.set(Flag::DesktopAppIntroduced);
-            });
-        }
-        return Some(plugin_floating_pane("about", window_flag(configuration)));
-    }
-    None
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn launcher_repair_offer(
-    _state: &zellij_utils::desktop_integration::IntegrationState,
-) -> Option<zellij_utils::desktop_integration::RepairOffer> {
-    zellij_utils::desktop_integration::platform::launcher_repair_offer()
-}
-
-#[cfg(not(all(unix, not(target_os = "macos"))))]
-fn launcher_repair_offer(
-    _state: &zellij_utils::desktop_integration::IntegrationState,
-) -> Option<zellij_utils::desktop_integration::RepairOffer> {
-    None
+    let page = if should_show_release_notes(onboarding.show_release_notes, false) {
+        "is_release_notes"
+    } else if should_show_startup_tip(onboarding.show_startup_tips, false) {
+        "is_startup_tip"
+    } else {
+        return None;
+    };
+    Some(plugin_floating_pane(
+        "about",
+        BTreeMap::from([(page.to_owned(), "true".to_owned())]),
+    ))
 }
 
 fn plugin_floating_pane(
@@ -6366,18 +6120,32 @@ fn should_show_startup_tip(
 fn report_changes_in_config_file(
     config_file_path: PathBuf,
     config_dir: Option<&Path>,
+    startup_snapshot: Option<Option<ConfigFileSnapshot>>,
     to_server: SenderWithContext<ServerInstruction>,
 ) {
     let config_dir = config_dir.map(Path::to_path_buf);
     global_async_runtime::get_tokio_runtime().spawn(async move {
-        watch_config_file_changes(config_file_path, config_dir.as_deref(), move |new_config| {
+        let publish = move |new_config| {
             let to_server = to_server.clone();
             async move {
                 let _ =
                     to_server.send(ServerInstruction::ConfigWrittenToDisk(Box::new(new_config)));
             }
-        })
-        .await;
+        };
+        match startup_snapshot {
+            Some(snapshot) => {
+                watch_config_file_changes_from_snapshot(
+                    config_file_path,
+                    config_dir.as_deref(),
+                    snapshot,
+                    publish,
+                )
+                .await
+            },
+            None => {
+                watch_config_file_changes(config_file_path, config_dir.as_deref(), publish).await
+            },
+        }
     });
 }
 
@@ -7110,5 +6878,42 @@ pub struct SessionStartup {
     pub layout: Box<Layout>,
     pub cli_assets: CliAssets,
     pub config: Config,
+    pub config_file_snapshot: Option<Option<ConfigFileSnapshot>>,
     pub plugin_aliases: PluginAliases,
+}
+
+fn switch_targets_current_session(target: &ConnectToSession, own_id: &str, own_name: &str) -> bool {
+    target.remote_url.is_none()
+        && match target.managed_worktree_id.as_deref() {
+            Some(id) => id == own_id,
+            None => target.name.as_deref() == Some(own_name),
+        }
+}
+#[cfg(test)]
+mod managed_switch_identity_tests {
+    use super::*;
+    #[test]
+    fn managed_server_switch_self_check_uses_id_across_rename_and_name_reuse() {
+        let target = ConnectToSession {
+            name: Some("reused".into()),
+            managed_worktree_id: Some("owned123".into()),
+            ..Default::default()
+        };
+        assert!(
+            !switch_targets_current_session(&target, "foreign123", "reused"),
+            "matching old name must not reject a different managed ID"
+        );
+        assert!(
+            switch_targets_current_session(&target, "owned123", "renamed-owned"),
+            "same managed ID must not look like switching away and delete current session"
+        );
+        assert!(switch_targets_current_session(
+            &ConnectToSession {
+                name: Some("ordinary".into()),
+                ..Default::default()
+            },
+            "ordinary123",
+            "ordinary"
+        ));
+    }
 }

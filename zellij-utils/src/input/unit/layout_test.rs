@@ -950,6 +950,30 @@ fn layout_with_new_tab_template() {
 }
 
 #[test]
+fn initial_pane_count_includes_template_floating_panes_for_tabs_without_their_own() {
+    let kdl_layout = r#"
+        layout {
+            new_tab_template {
+                pane
+                pane
+                pane
+                floating_panes {
+                    pane
+                    pane
+                }
+            }
+            tab { pane; }
+            tab {
+                pane
+                floating_panes { pane; }
+            }
+        }
+    "#;
+    let layout = Layout::from_kdl(kdl_layout, None, None, None).unwrap();
+    assert_eq!(layout.initial_pane_count_where(&|_| true), 5);
+}
+
+#[test]
 fn layout_with_pane_templates() {
     let kdl_layout = r#"
         layout {
@@ -2647,21 +2671,203 @@ fn plugin_aliases_with_different_names_are_not_equivalent() {
     assert!(!requested.is_equivalent_to_run(&running));
 }
 #[test]
-fn sidebar_layouts_are_builtin_and_keep_the_sidebar_in_new_tabs() {
-    for name in ["sidebar", "sidebar-with-bars"] {
-        let resolved = Layout::stringified_from_default_assets(&std::path::PathBuf::from(name));
-        assert!(
-            resolved.is_ok(),
-            "{name} must be a bundled layout: {resolved:?}"
+fn tessera_interface_layout_catalog_offers_only_the_supported_chrome() {
+    let custom_dir = tempfile::tempdir().unwrap();
+    let (layouts, errors) = Layout::list_available_layouts(
+        Some(custom_dir.path().to_owned()),
+        &Some("default".to_owned()),
+    );
+    assert!(errors.is_empty());
+    let names: Vec<_> = layouts.iter().map(LayoutInfo::name).collect();
+    assert_eq!(names, ["sidebar", "tab-bar", "tab-bar-simple"]);
+
+    for retired in [
+        "classic",
+        "compact",
+        "sidebar-with-bars",
+        "disable-status-bar",
+    ] {
+        assert!(Layout::stringified_from_default_assets(Path::new(retired)).is_err());
+    }
+}
+
+#[test]
+fn tessera_interface_layout_catalog_keeps_a_custom_default_first() {
+    let custom_dir = tempfile::tempdir().unwrap();
+    std::fs::write(custom_dir.path().join("default.kdl"), "layout { pane; }").unwrap();
+    let (layouts, errors) = Layout::list_available_layouts(
+        Some(custom_dir.path().to_owned()),
+        &Some("default".to_owned()),
+    );
+    assert!(errors.is_empty());
+    assert!(matches!(layouts.first(), Some(LayoutInfo::File(name, _)) if name == "default"));
+}
+
+#[test]
+fn tessera_interface_layouts_keep_their_chrome_in_new_tabs_and_swaps() {
+    for (name, alias, variant) in [
+        ("default", "sidebar", None),
+        ("sidebar", "sidebar", None),
+        ("tab-bar", "tab-bar", Some("powerline")),
+        ("tab-bar-simple", "tab-bar", Some("simple")),
+    ] {
+        let layout = Layout::from_layout_info(&None, LayoutInfo::BuiltIn(name.into())).unwrap();
+        let assert_chrome = |pane: &TiledPaneLayout| {
+            let runs: Vec<_> = pane
+                .extract_run_instructions()
+                .into_iter()
+                .filter_map(|run| match run {
+                    Some(Run::Plugin(RunPluginOrAlias::Alias(plugin))) => Some(plugin),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(runs.len(), 1, "{name} must contain one visible bar");
+            assert_eq!(runs[0].name, alias);
+            let style = runs[0]
+                .configuration
+                .as_ref()
+                .and_then(|configuration| configuration.inner().get("tab_style"))
+                .map(String::as_str);
+            assert_eq!(style, variant, "{name} must use its own tab styling");
+        };
+        assert_chrome(&layout.new_tab().0);
+        assert!(!layout.swap_tiled_layouts.is_empty());
+        assert!(!layout.swap_floating_layouts.is_empty());
+        for (swaps, _) in &layout.swap_tiled_layouts {
+            for swap in swaps.values() {
+                assert_chrome(swap);
+            }
+        }
+    }
+}
+
+#[test]
+fn layout_migration_preserves_an_alias_reassigned_to_a_supported_component() {
+    let raw = r#"
+        layout {
+            pane name="terminal"
+            pane name="configuration" {
+                plugin location="status-bar"
+            }
+            pane { plugin location="zellij:status-bar"; }
+            pane { plugin location="compact-bar"; }
+        }
+        plugins {
+            status-bar location="zellij:configuration"
+        }
+    "#;
+    let (layout, _) = Layout::from_stringified_layout(raw, Config::default()).unwrap();
+    let (tiled, _) = layout.new_tab();
+    assert_eq!(tiled.pane_count(), 2);
+    assert_eq!(tiled.children[1].name.as_deref(), Some("configuration"));
+}
+
+#[test]
+fn tessera_interface_layouts_remove_retired_chrome_from_saved_panes() {
+    let raw = r#"
+        layout {
+            tab name="work" {
+                pane split_direction="vertical" {
+                    pane name="editor"
+                    pane name="build"
+                }
+                pane size=1 borderless=true { plugin location="status-bar"; }
+                pane size=1 borderless=true { plugin location="zellij:status-bar"; }
+                pane size=1 borderless=true {
+                    plugin location="zellij:bars" { role "compact-bar"; }
+                }
+                pane size=1 borderless=true {
+                    plugin location="zellij:tab-bar" { role "compact-bar"; }
+                }
+                pane size=1 borderless=true { plugin location="retired-menu"; }
+                floating_panes {
+                    pane name="scratch"
+                    pane { plugin location="zellij:compact-bar"; }
+                }
+            }
+            default_tab_template {
+                pane size=1 borderless=true { plugin location="compact-bar"; }
+                children
+            }
+            tab_template name="legacy-swap" {
+                pane size=1 borderless=true { plugin location="status-bar"; }
+                children
+            }
+            swap_tiled_layout name="existing" {
+                legacy-swap max_panes=4 {
+                    pane { children; }
+                }
+            }
+            swap_floating_layout name="existing floating" {
+                floating_panes exact_panes=2 {
+                    pane name="scratch"
+                    pane { plugin location="zellij:compact-bar"; }
+                }
+            }
+        }
+        plugins {
+            retired-menu location="zellij:bars" { role "status-bar"; }
+        }
+    "#;
+    let saved = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(saved.path(), raw).unwrap();
+    let (layout, _) = Layout::from_layout_info_with_config(
+        &None,
+        &LayoutInfo::File(saved.path().display().to_string(), Default::default()),
+        None,
+    )
+    .unwrap();
+    let [(name, tab, floating)] = layout.tabs.as_slice() else {
+        panic!("expected one saved tab");
+    };
+    assert_eq!(name.as_deref(), Some("work"));
+    assert_eq!(tab.pane_count(), 2);
+    fn pane_names<'a>(pane: &'a TiledPaneLayout, names: &mut Vec<&'a str>) {
+        names.extend(pane.name.as_deref());
+        for child in &pane.children {
+            pane_names(child, names);
+        }
+    }
+    let mut names = Vec::new();
+    pane_names(tab, &mut names);
+    assert_eq!(names, ["editor", "build"]);
+    let mut space = crate::pane_size::PaneGeom {
+        cols: Dimension::percent(100.0),
+        rows: Dimension::percent(100.0),
+        ..Default::default()
+    };
+    space.cols.set_inner(100);
+    space.rows.set_inner(30);
+    let positioned = tab
+        .position_panes_in_space(&space, None, false, false, &mut HashMap::new())
+        .unwrap();
+    assert_eq!(
+        positioned
+            .iter()
+            .map(|(_, geom)| (geom.x, geom.y, geom.cols.as_usize(), geom.rows.as_usize()))
+            .collect::<Vec<_>>(),
+        [(0, 0, 50, 30), (50, 0, 50, 30)],
+    );
+    assert_eq!(floating.len(), 1);
+    assert_eq!(floating[0].name.as_deref(), Some("scratch"));
+    let (template, _) = layout.new_tab();
+    assert_eq!(template.pane_count(), 1);
+    assert_eq!(template.extract_run_instructions(), vec![None]);
+    for (swaps, _) in &layout.swap_tiled_layouts {
+        assert_eq!(
+            swaps.keys().collect::<Vec<_>>(),
+            [&LayoutConstraint::MaxPanes(3)]
         );
-        let (_, text, _) = resolved.unwrap();
-        let layout = Layout::from_kdl(&text, Some(name.into()), None, None).unwrap();
-        let (new_tab, _) = layout.new_tab();
-        assert!(
-            new_tab.pane_count() >= 2,
-            "new tabs must contain sidebar and content"
+        for swap in swaps.values() {
+            assert_eq!(swap.pane_count(), 1);
+            assert_eq!(swap.children_block_count(), 1);
+        }
+    }
+    for (swaps, _) in &layout.swap_floating_layouts {
+        assert_eq!(
+            swaps.keys().collect::<Vec<_>>(),
+            [&LayoutConstraint::ExactPanes(1)]
         );
-        assert!(text.contains("default_tab_template"));
-        assert!(text.contains("size=22"));
+        assert_eq!(swaps.values().next().unwrap().len(), 1);
     }
 }

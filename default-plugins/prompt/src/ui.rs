@@ -2187,7 +2187,7 @@ mod tests {
 
     #[test]
     fn a_confirm_grows_to_keep_a_long_path_on_one_line() {
-        let path = "/tmp/zellij-test/1234/data/applications/org.tessera.Tessera.desktop";
+        let path = "/tmp/zellij-test/1234/config/tessera/layouts/team-workspace.kdl";
         let message = StyledText::plain(format!("Deletes:\n{}", path));
         let wide = ConfirmScreen::new("Remove".to_owned(), &message, "Yes", "No", None);
         let (width, _) = wide.desired_size();

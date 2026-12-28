@@ -14,7 +14,7 @@ echo "Libraries needed at startup:"
 echo "$needed" | sed 's/^/  /'
 
 if ! grep -qx 'libc\.so\.6' <<<"$needed"; then
-    echo "::error::$bin does not link glibc dynamically, so it cannot load the desktop libraries"
+    echo "::error::$bin does not link dynamically against glibc for the GNU release"
     exit 1
 fi
 

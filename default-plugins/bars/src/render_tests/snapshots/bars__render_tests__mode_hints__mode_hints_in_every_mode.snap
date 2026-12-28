@@ -3,45 +3,39 @@ source: default-plugins/bars/src/render_tests/mode_hints.rs
 expression: report.finish()
 ---
 == Rgb, Default, Normal
- 0 │╭─ NORMAL ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮│
-   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ Ctrl g  Lock  Ctrl p  Pane  Ctrl t  Tab  Ctrl n  Resize  Ctrl h  Move  Ctrl s  Scroll  Ctrl o  Session ...              ││
-   │a.cccccccdeeeeeefccccccccdeeeeeefccccccccdeeeeefccccccccdeeeeeeeefccccccccdeeeeeefccccccccdeeeeeeeefccccccccdeeeeeeeeefgggggggggggggggg.a│
- 2 │╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 0 │╭─ NORMAL ───╮│
+   │aaabbbbbbaaaaa│
+ 1 ││            ││
+   │a............a│
+ 2 │╰────────────╯│
+   │aaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=text_unselected.e3 bg=text_unselected.bg bold
-d: fg=text_unselected.bg bg=ribbon_unselected.bg bold
-e: fg=ribbon_unselected.base bg=ribbon_unselected.bg bold
-f: fg=ribbon_unselected.bg bg=text_unselected.bg bold
-g: fg=text_unselected.base bg=text_unselected.bg bold
 
 == Rgb, Default, Locked
- 0 │╭─ LOCKED ──────────╮│
-   │aaabbbbbbaaaaaaaaaaaa│
- 1 ││ <Ctrl g> - Unlock ││
-   │a.ccccccccddddddddd.a│
- 2 │╰───────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaa│
+ 0 │╭─ LOCKED ───╮│
+   │aaabbbbbbaaaaa│
+ 1 ││   Locked   ││
+   │a...cccccc...a│
+ 2 │╰────────────╯│
+   │aaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e3 bold
-d: fg=table_cell_unselected.base bold
+c: fg=table_cell_unselected.e0 bold
 
 == Rgb, Default, Resize
- 0 │╭─ RESIZE ──────────────────────────────────────────────────╮│
-   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <+->/<Alt +>/<Alt ->/<Alt => - Increase or decrease size  ││
-   │a.ccccccccccccccccccccccccccccddddddddddddddddddddddddddddd.a│
- 2 ││ <hjkl>/<←↓↑→>                - Increase size in direction ││
-   │a.cccccccccccccdddddddddddddddddddddddddddddddddddddddddddd.a│
- 3 ││ <HJKL>                       - Decrease size in direction ││
-   │a.ccccccddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 4 │╰───────────────────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 0 │╭─ RESIZE ─────────────────────────────────────────────────────────────╮│
+   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 1 ││ <+->                                    - Increase or decrease size  ││
+   │a.ccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 2 ││ <hjkl>/<←↓↑→>                           - Increase size in direction ││
+   │a.cccccccccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 3 ││ <Shift h>/<Shift j>/<Shift k>/<Shift l> - Decrease size in direction ││
+   │a.cccccccccccccccccccccccccccccccccccccccddddddddddddddddddddddddddddd.a│
+ 4 │╰──────────────────────────────────────────────────────────────────────╯│
+   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
@@ -49,80 +43,44 @@ c: fg=table_cell_unselected.e3 bold
 d: fg=table_cell_unselected.base bold
 
 == Rgb, Default, Pane
- 0 │╭─ PANE ────────────────────────────────────────────────────────────────────────────╮│
-   │aaabbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <n>/<Alt n>                                   - New pane                          ││
-   │a.cccccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 2 ││ <hjkl>/<←↓↑→>/<Alt ↓>/<Alt ↑>/<Alt j>/<Alt k> - Move focus                        ││
-   │a.cccccccccccccccccccccccccccccccccccccccccccccdddddddddddddddddddddddddddddddddddd.a│
- 3 ││ <x>                                           - Close pane                        ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 4 ││ <c>                                           - Rename pane                       ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 5 ││ <f>                                           - Toggle fullscreen                 ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 6 ││ <Alt f>/<w>                                   - Show/hide floating panes          ││
-   │a.cccccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 7 ││ <e>                                           - Float or embed                    ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 8 ││ <Shift z>                                     - Show/hide bars                    ││
-   │a.cccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 9 ││ <s>                                           - New stacked pane                  ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
-10 ││ <Shift s>                                     - Show stack titles in a row/column ││
-   │a.cccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
-11 ││ <d>/<r>                                       - Split right/down                  ││
-   │a.cccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
-12 │╰───────────────────────────────────────────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 0 │╭─ PANE ───╮│
+   │aaabbbbaaaaa│
+ 1 ││   Pane   ││
+   │a...cccc...a│
+ 2 │╰──────────╯│
+   │aaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e3 bold
-d: fg=table_cell_unselected.base bold
+c: fg=table_cell_unselected.e0 bold
 
 == Rgb, Default, Tab
- 0 │╭─ TAB ──────────────────────────────────────╮│
-   │aaabbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <hjkl>/<←↓↑→> - Move tab focus             ││
-   │a.cccccccccccccddddddddddddddddddddddddddddd.a│
- 2 ││ <n>           - New tab                    ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 3 ││ <x>           - Close tab                  ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 4 ││ <r>           - Rename tab                 ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 5 ││ <s>           - Sync panes in tab          ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 6 ││ <b>           - Break pane to new tab      ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 7 ││ <[]>          - Break pane to adjacent tab ││
-   │a.ccccdddddddddddddddddddddddddddddddddddddd.a│
- 8 ││ <TAB>         - Circle tab focus           ││
-   │a.cccccddddddddddddddddddddddddddddddddddddd.a│
- 9 │╰────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 0 │╭─ TAB ───╮│
+   │aaabbbaaaaa│
+ 1 ││   Tab   ││
+   │a...ccc...a│
+ 2 │╰─────────╯│
+   │aaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e3 bold
-d: fg=table_cell_unselected.base bold
+c: fg=table_cell_unselected.e0 bold
 
 == Rgb, Default, Scroll
- 0 │╭─ SCROLL ─────────────────────────────────────────────────────────────────╮│
-   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <jk>/<↓↑>                               - Scroll                         ││
-   │a.cccccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 2 ││ <d>/<u>                                 - Scroll half Page               ││
-   │a.cccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 3 ││ <hl>/<←→>/<PgUp|PgDn>/<Ctrl b>/<Ctrl f> - Scroll page                    ││
-   │a.cccccccccccccccccccccccccccccccccccccccddddddddddddddddddddddddddddddddd.a│
- 4 ││ <s>                                     - Search                         ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 5 ││ <e>                                     - Open pane scrollback in editor ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 6 │╰──────────────────────────────────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 0 │╭─ SCROLL ───────────────────────────────────────────────────────╮│
+   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 1 ││ <jk>/<↓↑>                     - Scroll                         ││
+   │a.cccccccccddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 2 ││ <Ctrl d>/<Ctrl u>             - Scroll half Page               ││
+   │a.cccccccccccccccccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 3 ││ <PgUp|PgDn>/<Ctrl b>/<Ctrl f> - Scroll page                    ││
+   │a.cccccccccccccccccccccccccccccddddddddddddddddddddddddddddddddd.a│
+ 4 ││ </>                           - Search                         ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 5 ││ <e>                           - Open pane scrollback in editor ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 6 │╰────────────────────────────────────────────────────────────────╯│
+   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
@@ -142,24 +100,26 @@ b: fg=text_unselected.e2 bold
 c: fg=table_cell_unselected.e0 bold
 
 == Rgb, Default, Search
- 0 │╭─ SEARCH ───────────────────────────────────────────────────╮│
-   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <jk>/<↓↑>                               - Scroll           ││
-   │a.cccccccccddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 2 ││ <hl>/<←→>/<PgUp|PgDn>/<Ctrl b>/<Ctrl f> - Scroll page      ││
-   │a.cccccccccccccccccccccccccccccccccccccccddddddddddddddddddd.a│
- 3 ││ <d>/<u>                                 - Scroll half Page ││
-   │a.cccccccddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 4 ││ <n>/<p>                                 - Search           ││
-   │a.cccccccddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 5 ││ <c>                                     - Other action     ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 6 ││ <w>                                     - Other action     ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 7 ││ <o>                                     - Other action     ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 8 │╰────────────────────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 0 │╭─ SEARCH ─────────────────────────────────────────╮│
+   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 1 ││ </>                           - Search           ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 2 ││ <jk>/<↓↑>                     - Scroll           ││
+   │a.cccccccccddddddddddddddddddddddddddddddddddddddd.a│
+ 3 ││ <PgUp|PgDn>/<Ctrl b>/<Ctrl f> - Scroll page      ││
+   │a.cccccccccccccccccccccccccccccddddddddddddddddddd.a│
+ 4 ││ <Ctrl d>/<Ctrl u>             - Scroll half Page ││
+   │a.cccccccccccccccccddddddddddddddddddddddddddddddd.a│
+ 5 ││ <n>/<Shift n>/<p>             - Search           ││
+   │a.cccccccccccccccccddddddddddddddddddddddddddddddd.a│
+ 6 ││ <c>                           - Other action     ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 7 ││ <w>                           - Other action     ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 8 ││ <o>                           - Other action     ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 9 │╰──────────────────────────────────────────────────╯│
+   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
@@ -189,29 +149,16 @@ a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
 
 == Rgb, Default, Session
- 0 │╭─ SESSION ─────────────╮│
-   │aaabbbbbbbaaaaaaaaaaaaaaa│
- 1 ││ <i> - Inbox           ││
-   │a.cccdddddddddddddddddd.a│
- 2 ││ <d> - Detach          ││
-   │a.cccdddddddddddddddddd.a│
- 3 ││ <r> - Rename session  ││
-   │a.cccdddddddddddddddddd.a│
- 4 ││ <w> - Session manager ││
-   │a.cccdddddddddddddddddd.a│
- 5 ││ <p> - Plugin manager  ││
-   │a.cccdddddddddddddddddd.a│
- 6 ││ <c> - Settings        ││
-   │a.cccdddddddddddddddddd.a│
- 7 ││ <a> - About Tessera   ││
-   │a.cccdddddddddddddddddd.a│
- 8 │╰───────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaa│
+ 0 │╭─ SESSION ───╮│
+   │aaabbbbbbbaaaaa│
+ 1 ││   Session   ││
+   │a...ccccccc...a│
+ 2 │╰─────────────╯│
+   │aaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e3 bold
-d: fg=table_cell_unselected.base bold
+c: fg=table_cell_unselected.e0 bold
 
 == Rgb, Default, Move
  0 │╭─ MOVE ────────────────────╮│
@@ -239,16 +186,31 @@ b: fg=text_unselected.e2 bold
 c: fg=table_cell_unselected.e0 bold
 
 == Rgb, Default, Tmux
- 0 │╭─ TMUX ───╮│
-   │aaabbbbaaaaa│
- 1 ││   Tmux   ││
-   │a...cccc...a│
- 2 │╰──────────╯│
-   │aaaaaaaaaaaa│
+ 0 │╭─ TMUX ───────────────────────────────╮│
+   │aaabbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 1 ││ w           - Cycle pane focus       ││
+   │a.cddddddddddddddddddddddddddddddddddd.a│
+ 2 ││ Shift w     - Focus next pane        ││
+   │a.cccccccddddddddddddddddddddddddddddd.a│
+ 3 ││ Alt ←/Alt h - Focus pane / tab left  ││
+   │a.cccccccccccddddddddddddddddddddddddd.a│
+ 4 ││ Alt →/Alt l - Focus pane / tab right ││
+   │a.cccccccccccddddddddddddddddddddddddd.a│
+ 5 ││ ↓/j         - Focus pane down        ││
+   │a.cccddddddddddddddddddddddddddddddddd.a│
+ 6 ││ ←/h         - Focus pane left        ││
+   │a.cccddddddddddddddddddddddddddddddddd.a│
+ 7 ││ →/l         - Focus pane right       ││
+   │a.cccddddddddddddddddddddddddddddddddd.a│
+ 8 ││ ↑/k         - Focus pane up          ││
+   │a.cccddddddddddddddddddddddddddddddddd.a│
+ 9 │╰──────────────────────────────────────╯│
+   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e0 bold
+c: fg=table_cell_unselected.e3 bold
+d: fg=table_cell_unselected.base bold
 
 == Rgb, Default, RenameSession
  0 │╭─ RENAMESESSION ─────╮│
@@ -261,134 +223,92 @@ c: fg=table_cell_unselected.e0 bold
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
 
-== EightBit, UnlockFirst, Normal
- 0 │╭─ NORMAL ────────────────────────────────────────────────────────────────────────────────────────────────╮│
-   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ Ctrl g  Lock  p  Pane  t  Tab  r  Resize  m  Move  s  Scroll  o  Session ...              ││
-   │a.cccccccdeeeeeefcccdeeeeeefcccdeeeeefcccdeeeeeeeefcccdeeeeeefcccdeeeeeeeefcccdeeeeeeeeefgggggggggggggggg.a│
- 2 │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+== EightBit, Default, Normal
+ 0 │╭─ NORMAL ───╮│
+   │aaabbbbbbaaaaa│
+ 1 ││            ││
+   │a............a│
+ 2 │╰────────────╯│
+   │aaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=text_unselected.e3 bg=text_unselected.bg bold
-d: fg=text_unselected.bg bg=ribbon_unselected.bg bold
-e: fg=ribbon_unselected.base bg=ribbon_unselected.bg bold
-f: fg=ribbon_unselected.bg bg=text_unselected.bg bold
-g: fg=text_unselected.base bg=text_unselected.bg bold
 
-== EightBit, UnlockFirst, Locked
- 0 │╭─ LOCKED ──────────╮│
-   │aaabbbbbbaaaaaaaaaaaa│
- 1 ││ <Ctrl g> - Unlock ││
-   │a.ccccccccddddddddd.a│
- 2 │╰───────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaa│
+== EightBit, Default, Locked
+ 0 │╭─ LOCKED ───╮│
+   │aaabbbbbbaaaaa│
+ 1 ││   Locked   ││
+   │a...cccccc...a│
+ 2 │╰────────────╯│
+   │aaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e3 bold
-d: fg=table_cell_unselected.base bold
+c: fg=table_cell_unselected.e0 bold
 
-== EightBit, UnlockFirst, Resize
- 0 │╭─ RESIZE ───────────────────────────────────╮│
-   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <+->          - Increase or decrease size  ││
-   │a.ccccdddddddddddddddddddddddddddddddddddddd.a│
- 2 ││ <hjkl>/<←↓↑→> - Increase size in direction ││
-   │a.cccccccccccccddddddddddddddddddddddddddddd.a│
- 3 ││ <HJKL>        - Decrease size in direction ││
-   │a.ccccccdddddddddddddddddddddddddddddddddddd.a│
- 4 │╰────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+== EightBit, Default, Resize
+ 0 │╭─ RESIZE ─────────────────────────────────────────────────────────────╮│
+   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 1 ││ <+->                                    - Increase or decrease size  ││
+   │a.ccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 2 ││ <hjkl>/<←↓↑→>                           - Increase size in direction ││
+   │a.cccccccccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 3 ││ <Shift h>/<Shift j>/<Shift k>/<Shift l> - Decrease size in direction ││
+   │a.cccccccccccccccccccccccccccccccccccccccddddddddddddddddddddddddddddd.a│
+ 4 │╰──────────────────────────────────────────────────────────────────────╯│
+   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
 c: fg=table_cell_unselected.e3 bold
 d: fg=table_cell_unselected.base bold
 
-== EightBit, UnlockFirst, Pane
- 0 │╭─ PANE ────────────────────────────────────────────╮│
-   │aaabbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <n>           - New pane                          ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddd.a│
- 2 ││ <hjkl>/<←↓↑→> - Move focus                        ││
-   │a.cccccccccccccdddddddddddddddddddddddddddddddddddd.a│
- 3 ││ <x>           - Close pane                        ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddd.a│
- 4 ││ <c>           - Rename pane                       ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddd.a│
- 5 ││ <f>           - Toggle fullscreen                 ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddd.a│
- 6 ││ <w>           - Show/hide floating panes          ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddd.a│
- 7 ││ <e>           - Float or embed                    ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddd.a│
- 8 ││ <Shift z>     - Show/hide bars                    ││
-   │a.cccccccccdddddddddddddddddddddddddddddddddddddddd.a│
- 9 ││ <s>           - New stacked pane                  ││
-   │a.cccdddddddddddddddddddddddddddddddddddddddddddddd.a│
-10 ││ <Shift s>     - Show stack titles in a row/column ││
-   │a.cccccccccdddddddddddddddddddddddddddddddddddddddd.a│
-11 ││ <d>/<r>       - Split right/down                  ││
-   │a.cccccccdddddddddddddddddddddddddddddddddddddddddd.a│
-12 │╰───────────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+== EightBit, Default, Pane
+ 0 │╭─ PANE ───╮│
+   │aaabbbbaaaaa│
+ 1 ││   Pane   ││
+   │a...cccc...a│
+ 2 │╰──────────╯│
+   │aaaaaaaaaaaa│
+
+a: fg=text_unselected.base bold
+b: fg=text_unselected.e2 bold
+c: fg=table_cell_unselected.e0 bold
+
+== EightBit, Default, Tab
+ 0 │╭─ TAB ───╮│
+   │aaabbbaaaaa│
+ 1 ││   Tab   ││
+   │a...ccc...a│
+ 2 │╰─────────╯│
+   │aaaaaaaaaaa│
+
+a: fg=text_unselected.base bold
+b: fg=text_unselected.e2 bold
+c: fg=table_cell_unselected.e0 bold
+
+== EightBit, Default, Scroll
+ 0 │╭─ SCROLL ───────────────────────────────────────────────────────╮│
+   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 1 ││ <jk>/<↓↑>                     - Scroll                         ││
+   │a.cccccccccddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 2 ││ <Ctrl d>/<Ctrl u>             - Scroll half Page               ││
+   │a.cccccccccccccccccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 3 ││ <PgUp|PgDn>/<Ctrl b>/<Ctrl f> - Scroll page                    ││
+   │a.cccccccccccccccccccccccccccccddddddddddddddddddddddddddddddddd.a│
+ 4 ││ </>                           - Search                         ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 5 ││ <e>                           - Open pane scrollback in editor ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 6 │╰────────────────────────────────────────────────────────────────╯│
+   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
 c: fg=table_cell_unselected.e3 bold
 d: fg=table_cell_unselected.base bold
 
-== EightBit, UnlockFirst, Tab
- 0 │╭─ TAB ──────────────────────────────────────╮│
-   │aaabbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <hjkl>/<←↓↑→> - Move tab focus             ││
-   │a.cccccccccccccddddddddddddddddddddddddddddd.a│
- 2 ││ <n>           - New tab                    ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 3 ││ <x>           - Close tab                  ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 4 ││ <r>           - Rename tab                 ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 5 ││ <s>           - Sync panes in tab          ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 6 ││ <b>           - Break pane to new tab      ││
-   │a.cccddddddddddddddddddddddddddddddddddddddd.a│
- 7 ││ <[]>          - Break pane to adjacent tab ││
-   │a.ccccdddddddddddddddddddddddddddddddddddddd.a│
- 8 ││ <TAB>         - Circle tab focus           ││
-   │a.cccccddddddddddddddddddddddddddddddddddddd.a│
- 9 │╰────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
-
-a: fg=text_unselected.base bold
-b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e3 bold
-d: fg=table_cell_unselected.base bold
-
-== EightBit, UnlockFirst, Scroll
- 0 │╭─ SCROLL ─────────────────────────────────────────────────────────────────╮│
-   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <jk>/<↓↑>                               - Scroll                         ││
-   │a.cccccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 2 ││ <d>/<u>                                 - Scroll half Page               ││
-   │a.cccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 3 ││ <hl>/<←→>/<PgUp|PgDn>/<Ctrl b>/<Ctrl f> - Scroll page                    ││
-   │a.cccccccccccccccccccccccccccccccccccccccddddddddddddddddddddddddddddddddd.a│
- 4 ││ <f>                                     - Search                         ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 5 ││ <e>                                     - Open pane scrollback in editor ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 6 │╰──────────────────────────────────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
-
-a: fg=text_unselected.base bold
-b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e3 bold
-d: fg=table_cell_unselected.base bold
-
-== EightBit, UnlockFirst, EnterSearch
+== EightBit, Default, EnterSearch
  0 │╭─ ENTERSEARCH ───────────╮│
    │aaabbbbbbbbbbbaaaaaaaaaaaaa│
  1 ││ Entering search term... ││
@@ -400,32 +320,34 @@ a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
 c: fg=table_cell_unselected.e0 bold
 
-== EightBit, UnlockFirst, Search
- 0 │╭─ SEARCH ───────────────────────────────────────────────────╮│
-   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
- 1 ││ <jk>/<↓↑>                               - Scroll           ││
-   │a.cccccccccddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 2 ││ <hl>/<←→>/<PgUp|PgDn>/<Ctrl b>/<Ctrl f> - Scroll page      ││
-   │a.cccccccccccccccccccccccccccccccccccccccddddddddddddddddddd.a│
- 3 ││ <d>/<u>                                 - Scroll half Page ││
-   │a.cccccccddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 4 ││ <n>/<p>                                 - Search           ││
-   │a.cccccccddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 5 ││ <c>                                     - Other action     ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 6 ││ <w>                                     - Other action     ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 7 ││ <o>                                     - Other action     ││
-   │a.cccddddddddddddddddddddddddddddddddddddddddddddddddddddddd.a│
- 8 │╰────────────────────────────────────────────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+== EightBit, Default, Search
+ 0 │╭─ SEARCH ─────────────────────────────────────────╮│
+   │aaabbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 1 ││ </>                           - Search           ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 2 ││ <jk>/<↓↑>                     - Scroll           ││
+   │a.cccccccccddddddddddddddddddddddddddddddddddddddd.a│
+ 3 ││ <PgUp|PgDn>/<Ctrl b>/<Ctrl f> - Scroll page      ││
+   │a.cccccccccccccccccccccccccccccddddddddddddddddddd.a│
+ 4 ││ <Ctrl d>/<Ctrl u>             - Scroll half Page ││
+   │a.cccccccccccccccccddddddddddddddddddddddddddddddd.a│
+ 5 ││ <n>/<Shift n>/<p>             - Search           ││
+   │a.cccccccccccccccccddddddddddddddddddddddddddddddd.a│
+ 6 ││ <c>                           - Other action     ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 7 ││ <w>                           - Other action     ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 8 ││ <o>                           - Other action     ││
+   │a.cccddddddddddddddddddddddddddddddddddddddddddddd.a│
+ 9 │╰──────────────────────────────────────────────────╯│
+   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
 c: fg=table_cell_unselected.e3 bold
 d: fg=table_cell_unselected.base bold
 
-== EightBit, UnlockFirst, RenameTab
+== EightBit, Default, RenameTab
  0 │╭─ RENAMETAB ─────╮│
    │aaabbbbbbbbbaaaaaaa│
  1 ││ Enter name...   ││
@@ -436,7 +358,7 @@ d: fg=table_cell_unselected.base bold
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
 
-== EightBit, UnlockFirst, RenamePane
+== EightBit, Default, RenamePane
  0 │╭─ RENAMEPANE ─────╮│
    │aaabbbbbbbbbbaaaaaaa│
  1 ││ Enter name...    ││
@@ -447,32 +369,19 @@ b: fg=text_unselected.e2 bold
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
 
-== EightBit, UnlockFirst, Session
- 0 │╭─ SESSION ─────────────╮│
-   │aaabbbbbbbaaaaaaaaaaaaaaa│
- 1 ││ <i> - Inbox           ││
-   │a.cccdddddddddddddddddd.a│
- 2 ││ <d> - Detach          ││
-   │a.cccdddddddddddddddddd.a│
- 3 ││ <r> - Rename session  ││
-   │a.cccdddddddddddddddddd.a│
- 4 ││ <w> - Session manager ││
-   │a.cccdddddddddddddddddd.a│
- 5 ││ <p> - Plugin manager  ││
-   │a.cccdddddddddddddddddd.a│
- 6 ││ <c> - Settings        ││
-   │a.cccdddddddddddddddddd.a│
- 7 ││ <a> - About Tessera   ││
-   │a.cccdddddddddddddddddd.a│
- 8 │╰───────────────────────╯│
-   │aaaaaaaaaaaaaaaaaaaaaaaaa│
+== EightBit, Default, Session
+ 0 │╭─ SESSION ───╮│
+   │aaabbbbbbbaaaaa│
+ 1 ││   Session   ││
+   │a...ccccccc...a│
+ 2 │╰─────────────╯│
+   │aaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e3 bold
-d: fg=table_cell_unselected.base bold
+c: fg=table_cell_unselected.e0 bold
 
-== EightBit, UnlockFirst, Move
+== EightBit, Default, Move
  0 │╭─ MOVE ────────────────────╮│
    │aaabbbbaaaaaaaaaaaaaaaaaaaaaa│
  1 ││ <hjkl>/<←↓↑→> - Move pane ││
@@ -485,7 +394,7 @@ b: fg=text_unselected.e2 bold
 c: fg=table_cell_unselected.e3 bold
 d: fg=table_cell_unselected.base bold
 
-== EightBit, UnlockFirst, Prompt
+== EightBit, Default, Prompt
  0 │╭─ PROMPT ───╮│
    │aaabbbbbbaaaaa│
  1 ││   Prompt   ││
@@ -497,19 +406,34 @@ a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
 c: fg=table_cell_unselected.e0 bold
 
-== EightBit, UnlockFirst, Tmux
- 0 │╭─ TMUX ───╮│
-   │aaabbbbaaaaa│
- 1 ││   Tmux   ││
-   │a...cccc...a│
- 2 │╰──────────╯│
-   │aaaaaaaaaaaa│
+== EightBit, Default, Tmux
+ 0 │╭─ TMUX ───────────────────────────────╮│
+   │aaabbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
+ 1 ││ w           - Cycle pane focus       ││
+   │a.cddddddddddddddddddddddddddddddddddd.a│
+ 2 ││ Shift w     - Focus next pane        ││
+   │a.cccccccddddddddddddddddddddddddddddd.a│
+ 3 ││ Alt ←/Alt h - Focus pane / tab left  ││
+   │a.cccccccccccddddddddddddddddddddddddd.a│
+ 4 ││ Alt →/Alt l - Focus pane / tab right ││
+   │a.cccccccccccddddddddddddddddddddddddd.a│
+ 5 ││ ↓/j         - Focus pane down        ││
+   │a.cccddddddddddddddddddddddddddddddddd.a│
+ 6 ││ ←/h         - Focus pane left        ││
+   │a.cccddddddddddddddddddddddddddddddddd.a│
+ 7 ││ →/l         - Focus pane right       ││
+   │a.cccddddddddddddddddddddddddddddddddd.a│
+ 8 ││ ↑/k         - Focus pane up          ││
+   │a.cccddddddddddddddddddddddddddddddddd.a│
+ 9 │╰──────────────────────────────────────╯│
+   │aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.e0 bold
+c: fg=table_cell_unselected.e3 bold
+d: fg=table_cell_unselected.base bold
 
-== EightBit, UnlockFirst, RenameSession
+== EightBit, Default, RenameSession
  0 │╭─ RENAMESESSION ─────╮│
    │aaabbbbbbbbbbbbbaaaaaaa│
  1 ││ Enter name...       ││
@@ -531,17 +455,18 @@ a: fg=text_unselected.base bold
 == narrow
  0 │╭─ PANE ─╮│
    │aaabbbbaaa│
- 1 ││       -││
-   │acccccccca│
- 2 ││plit rig││
-   │acccccccca│
- 3 ││/down   ││
-   │acccccccca│
+ 1 ││        ││
+   │a..cccccca│
+ 2 ││  Pane  ││
+   │a..dddd..a│
+ 3 ││        ││
+   │a........a│
  4 ││        ││
-   │acccccccca│
+   │a........a│
  5 │╰────────╯│
    │aaaaaaaaaa│
 
 a: fg=text_unselected.base bold
 b: fg=text_unselected.e2 bold
-c: fg=table_cell_unselected.base bold
+c: fg=table_title.base bold
+d: fg=table_cell_unselected.e0 bold

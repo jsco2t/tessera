@@ -37,7 +37,7 @@ fn sidebar_manages_a_foreign_live_session_without_switching_the_viewer() {
     let source = viewer.expect_pty_spawn();
     source.output(b"VIEWER-READY");
     viewer.wait_until("viewer inventory owner starts first", |g| {
-        g.contains("VIEWER-READY") && panel(g).contains("Inbox:")
+        g.contains("VIEWER-READY") && panel(g).contains("Status:")
     });
     let mut peer = TestRunner::new(SIZE)
         .with_config(config)

@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use zellij_client::os_input_output::{AsyncSignals, AsyncStdin, ClientOsApi, SignalEvent};
+use zellij_client::os_input_output::{
+    AsyncSignals, AsyncStdin, ClientOsApi, SignalEvent, SignalListener,
+};
 use zellij_utils::data::Palette;
 use zellij_utils::errors::ErrorContext;
-use zellij_utils::input::terminal::TerminalSettings;
 use zellij_utils::ipc::{
     ClientToServerMsg, IpcReceiveError, IpcReceiverWithContext, IpcSenderWithContext,
     ServerToClientMsg,
@@ -30,7 +31,6 @@ fn server_message_name(msg: &ServerToClientMsg) -> String {
     }
     match msg {
         ServerToClientMsg::Render { .. } => "Render",
-        ServerToClientMsg::RenderFrame { .. } => "RenderFrame",
         ServerToClientMsg::UnblockInputThread => "UnblockInputThread",
         ServerToClientMsg::Exit { .. } => "Exit",
         ServerToClientMsg::Connected => "Connected",
@@ -42,7 +42,6 @@ fn server_message_name(msg: &ServerToClientMsg) -> String {
         ServerToClientMsg::QueryTerminalSize => "QueryTerminalSize",
         ServerToClientMsg::RenamedSession { .. } => "RenamedSession",
         ServerToClientMsg::ConfigFileUpdated => "ConfigFileUpdated",
-        ServerToClientMsg::TerminalSettingsChanged { .. } => "TerminalSettingsChanged",
         ServerToClientMsg::PaneRenderUpdate { .. } => "PaneRenderUpdate",
         ServerToClientMsg::SubscribedPaneClosed { .. } => "SubscribedPaneClosed",
         ServerToClientMsg::SessionEvent { .. } => "SessionEvent",
@@ -51,9 +50,7 @@ fn server_message_name(msg: &ServerToClientMsg) -> String {
         ServerToClientMsg::SessionAttention { .. } => "SessionAttention",
         ServerToClientMsg::SessionPreview { .. } => "SessionPreview",
         ServerToClientMsg::EmitNestedSessionFrame { .. } => "EmitNestedSessionFrame",
-        ServerToClientMsg::HostTerminalThemeChanged { .. } => "HostTerminalThemeChanged",
         ServerToClientMsg::PaneMirror { .. } => "PaneMirror",
-        ServerToClientMsg::PasteFromClipboard { .. } => "PasteFromClipboard",
     }
     .to_string()
 }
@@ -69,7 +66,6 @@ pub struct FakeClientOsApi {
     server_spawner: Arc<Mutex<Option<ServerSpawner>>>,
     env: Arc<Mutex<HashMap<String, String>>>,
     received_server_messages: Arc<Mutex<Vec<String>>>,
-    received_terminal_settings: Arc<Mutex<Vec<TerminalSettings>>>,
     piped_stdin: Arc<Mutex<Option<crossbeam::channel::Receiver<Vec<u8>>>>>,
 }
 
@@ -106,7 +102,6 @@ impl Clone for FakeClientOsApi {
             server_spawner: self.server_spawner.clone(),
             env: self.env.clone(),
             received_server_messages: self.received_server_messages.clone(),
-            received_terminal_settings: self.received_terminal_settings.clone(),
             piped_stdin: self.piped_stdin.clone(),
         }
     }
@@ -124,17 +119,12 @@ pub struct FakeClientHandle {
     pub stdin_tx: crossbeam::channel::Sender<Vec<u8>>,
     pub signal_tx: crossbeam::channel::Sender<SignalEvent>,
     pub received_server_messages: Arc<Mutex<Vec<String>>>,
-    pub received_terminal_settings: Arc<Mutex<Vec<TerminalSettings>>>,
     pub server_sender: Arc<Mutex<Option<IpcSenderWithContext<ClientToServerMsg>>>>,
 }
 
 impl FakeClientHandle {
     pub fn received_server_messages(&self) -> Vec<String> {
         self.received_server_messages.lock().unwrap().clone()
-    }
-
-    pub fn received_terminal_settings(&self) -> Vec<TerminalSettings> {
-        self.received_terminal_settings.lock().unwrap().clone()
     }
 
     pub fn send_action(&self, action: zellij_utils::input::actions::Action) {
@@ -168,7 +158,6 @@ impl FakeClientOsApi {
         let (stdin_tx, stdin_rx) = crossbeam::channel::unbounded();
         let (signal_tx, signal_rx) = crossbeam::channel::unbounded();
         let received_server_messages = Arc::new(Mutex::new(Vec::new()));
-        let received_terminal_settings = Arc::new(Mutex::new(Vec::new()));
         let server_sender = Arc::new(Mutex::new(None));
         let fake_client_os_api = FakeClientOsApi {
             client_screen: client_screen.clone(),
@@ -181,7 +170,6 @@ impl FakeClientOsApi {
             server_spawner: Arc::new(Mutex::new(server_spawner)),
             env: Arc::new(Mutex::new(env)),
             received_server_messages: received_server_messages.clone(),
-            received_terminal_settings: received_terminal_settings.clone(),
             piped_stdin: Arc::new(Mutex::new(None)),
         };
         client_screen.set_host_terminal(HostTerminal::Basic, stdin_tx.clone());
@@ -191,7 +179,6 @@ impl FakeClientOsApi {
             stdin_tx,
             signal_tx,
             received_server_messages,
-            received_terminal_settings,
             server_sender,
         };
         (fake_client_os_api, fake_client_handle)
@@ -312,31 +299,35 @@ impl ClientOsApi for FakeClientOsApi {
                 .lock()
                 .unwrap()
                 .push(server_message_name(msg));
-            if let ServerToClientMsg::TerminalSettingsChanged { settings } = msg {
-                self.received_terminal_settings
-                    .lock()
-                    .unwrap()
-                    .push((**settings).clone());
-            }
         }
         received
     }
-    fn handle_signals(
+    fn start_signal_listener(
         &self,
-        sigwinch_cb: Box<dyn Fn()>,
-        quit_cb: Box<dyn Fn()>,
+        sigwinch_cb: Box<dyn Fn() + Send>,
+        quit_cb: Box<dyn Fn() + Send>,
         _resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
-    ) {
-        loop {
-            match self.signal_rx.recv() {
-                Ok(SignalEvent::Resize) => sigwinch_cb(),
-                Ok(SignalEvent::Quit) => {
-                    quit_cb();
-                    break;
-                },
-                Err(_) => break,
-            }
-        }
+    ) -> std::io::Result<SignalListener> {
+        let signals = self.signal_rx.clone();
+        let (stop, stopped) = crossbeam::channel::bounded(1);
+        SignalListener::spawn(
+            move || {
+                let _ = stop.send(());
+            },
+            move || loop {
+                crossbeam::channel::select_biased! {
+                    recv(stopped) -> _ => break,
+                    recv(signals) -> event => match event {
+                        Ok(SignalEvent::Resize) => sigwinch_cb(),
+                        Ok(SignalEvent::Quit) => {
+                            quit_cb();
+                            break;
+                        },
+                        Err(_) => break,
+                    }
+                }
+            },
+        )
     }
     fn connect_to_server(&self, path: &Path) -> std::io::Result<()> {
         let socket;

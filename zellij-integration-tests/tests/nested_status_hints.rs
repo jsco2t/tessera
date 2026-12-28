@@ -9,7 +9,7 @@ const TERMINAL_SIZE: Size = Size {
 };
 
 #[test]
-fn guest_shows_the_ascended_hint_on_boot() {
+fn nested_sessions_exchange_focus_shortcuts_on_boot() {
     let nested = NestedHarness::start(TERMINAL_SIZE);
     nested.wait_for_guest_to_announce();
     nested.wait_for_host_to_acknowledge_guest();
@@ -20,9 +20,5 @@ fn guest_shows_the_ascended_hint_on_boot() {
     nested.guest_to_host().wait_for(
         "the guest to advertise its ascend shortcut after the handshake",
         |message| matches!(message, NestedSessionMessage::ShortcutUpdate { ascend_keys, .. } if !ascend_keys.is_empty()),
-    );
-    nested.guest.wait_until(
-        "the guest status bar to show the ascended hint",
-        |guest_grid| guest_grid.contains("Descend:"),
     );
 }

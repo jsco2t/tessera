@@ -1027,7 +1027,6 @@ pub struct Grid {
     pub link_handler: Rc<RefCell<LinkHandler>>,
     pub ring_bell: bool,
     scrollback_display_rows: usize,
-    scrollback_epoch: u64,
     /// Rows dropped from the front of `lines_above` at the scrollback limit,
     /// since the pane was created.
     lines_discarded: u64,
@@ -1388,7 +1387,6 @@ impl Grid {
         // I don't know why this needs to be a OneCell, but whatevs
         let _ = SCROLL_BUFFER_SIZE.set(DEFAULT_SCROLL_BUFFER_SIZE);
         Grid {
-            scrollback_epoch: 0,
             lines_above: VecDeque::new(),
             viewport: VecDeque::from(vec![Row::new().canonical()]),
             lines_below: VecDeque::new(),
@@ -1547,7 +1545,6 @@ impl Grid {
             self.height,
             0,
             0,
-            None,
         );
         for chunk in chunks.iter_mut() {
             chunk.add_changed_colors(self.changed_colors);
@@ -1575,15 +1572,6 @@ impl Grid {
         );
         screen.alternate_screen = self.alternate_screen_state.is_some();
         screen
-    }
-    pub fn viewport_scroll_state(&self) -> Option<(usize, u64)> {
-        if self.alternate_screen_state.is_some() {
-            return None;
-        }
-        Some((self.lines_below.len(), self.scrollback_epoch))
-    }
-    fn invalidate_scroll_offset(&mut self) {
-        self.scrollback_epoch = self.scrollback_epoch.wrapping_add(1);
     }
     pub fn scrollback_position_and_length(&self) -> (usize, usize) {
         // (position, length)
@@ -1910,7 +1898,6 @@ impl Grid {
         if new_columns == 0 || new_rows == 0 {
             return;
         }
-        self.invalidate_scroll_offset();
         if self.alternate_screen_state.is_some() {
             // in alternate screen we do nothing but log the new size, the program in the terminal
             // is in control now...
@@ -2200,24 +2187,6 @@ impl Grid {
         }
         lines
     }
-    fn rows_that_must_be_resent(&self) -> Option<Vec<usize>> {
-        let shiftable = crate::output::row_shifts_enabled()
-            && !self.sixel_grid.has_images()
-            && self.kitty_grid.placement_count() == 0
-            && self.search_results.selections.is_empty()
-            && self.selection.is_empty()
-            && self.viewport.len() == self.height
-            && self.lines_below.is_empty();
-        if !shiftable {
-            return None;
-        }
-        Some(
-            self.hover_position
-                .map(|hover| hover.line.0.max(0) as usize)
-                .into_iter()
-                .collect(),
-        )
-    }
     pub fn link_urls_in_changed_lines(&mut self) {
         let mut changed: Vec<isize> = self
             .output_buffer
@@ -2267,14 +2236,12 @@ impl Grid {
         Vec<KittyImageChunk>,
     ) {
         self.link_urls_in_changed_lines();
-        let fresh_rows = self.rows_that_must_be_resent();
         let changed_character_chunks = self.output_buffer.changed_chunks_in_viewport(
             self.viewport.make_contiguous(),
             self.width,
             self.height,
             x_offset,
             y_offset,
-            fresh_rows.as_deref(),
         );
         let changed_rects = self
             .output_buffer
@@ -2751,14 +2718,8 @@ impl Grid {
                 scroll_region_bottom,
                 new_row,
             );
-            self.output_buffer.update_all_lines();
-            return;
         }
-        if self.viewport.len() == self.height && self.lines_below.is_empty() {
-            self.output_buffer.note_scroll_up(self.height);
-        } else {
-            self.output_buffer.update_all_lines();
-        }
+        self.output_buffer.update_all_lines();
     }
     pub fn add_canonical_line(&mut self) {
         let (scroll_region_top, scroll_region_bottom) = self.scroll_region;
@@ -3073,7 +3034,6 @@ impl Grid {
         }
     }
     fn clear_lines_above(&mut self) {
-        self.invalidate_scroll_offset();
         self.lines_above = VecDeque::new();
         self.scrollback_display_rows = 0;
     }
@@ -3298,7 +3258,6 @@ impl Grid {
         if let Some(alternate_screen_state) = self.alternate_screen_state.as_mut() {
             alternate_screen_state.kitty_grid.clear_all_placements();
         }
-        self.invalidate_scroll_offset();
         self.lines_above = VecDeque::new();
         self.lines_below = VecDeque::new();
         self.is_scrolled = false;
@@ -4353,7 +4312,6 @@ impl Grid {
         }
     }
     fn transfer_rows_to_lines_above(&mut self, count: usize) {
-        self.invalidate_scroll_offset();
         self.kitty_settle_placements_below_the_viewport();
         let width = self.width;
         let display_row_delta = transfer_rows_from_viewport_to_lines_above(
@@ -5021,7 +4979,6 @@ impl Grid {
         }
     }
     pub fn delete_viewport_and_scroll(&mut self) {
-        self.invalidate_scroll_offset();
         self.lines_above = VecDeque::new();
         self.viewport.clear();
         self.lines_below = VecDeque::new();
@@ -6103,7 +6060,6 @@ impl Handler for Grid {
                             self.shell_reports.push(
                                 crate::attention::signals::PaneSignal::AlternateScreen(false),
                             );
-                            self.invalidate_scroll_offset();
                             self.clear_viewport_before_rendering = true;
                             self.force_change_size(self.height, self.width); // the alternative_viewport might have been of a different size...
                             self.mark_for_rerender();
@@ -6215,7 +6171,6 @@ impl Handler for Grid {
                                 &mut self.kitty_grid,
                                 KittyGrid::new(self.character_cell_size.clone(), kitty_image_store),
                             );
-                            self.invalidate_scroll_offset();
                             self.alternate_screen_state = Some(AlternateScreenState::new(
                                 current_lines_above,
                                 current_viewport,

@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use std::time::Duration;
-use zellij_integration_tests::attention::{needs_you, program_status};
+use zellij_integration_tests::attention::{needs_you, program_status, wait_for_counted};
 use zellij_integration_tests::inbox::{
     background_session_with, inbox_shows, inbox_view_area, open_inbox, open_inbox_on, press_esc,
     press_release_key, press_type_key, shows_inbox, ATTENTION_CONFIG, SESSIONS_HELP, TYPE_INTO_IT,
@@ -12,7 +12,6 @@ use zellij_integration_tests::{
     GridSnapshot, LayoutInfo, Size, TestClient, TestRunner, TestSession, TERMINAL_SIZE,
 };
 use zellij_utils::attention::PEER_SCAN_INTERVAL_ENV_VAR;
-use zellij_utils::consts::APP_PANEL_SESSION;
 use zellij_utils::input::actions::Action;
 
 const CARD_CONFIG: &str =
@@ -37,7 +36,10 @@ fn main_session() -> (TestSession, FakePtyHandle) {
 }
 
 fn main_session_with(size: Size, config: &str) -> (TestSession, FakePtyHandle) {
-    let zellij = TestRunner::new(size).with_config(config).start();
+    let zellij = TestRunner::new(size)
+        .with_top_bar()
+        .with_config(config)
+        .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     (zellij, terminal)
@@ -107,7 +109,7 @@ fn wait_for_the_view_of(
 
 fn layout_size_of(terminal: &FakePtyHandle) -> (u16, u16) {
     terminal.wait_for_size("the source pane has its layout size", |cols, rows| {
-        cols > 40 && rows > 10
+        cols > 0 && rows > 0
     })
 }
 
@@ -162,7 +164,7 @@ fn watching_a_pane_lists_it_at_once_as_a_one_row_item_until_the_watch_ends() {
     let watcher = other.attach_client(TERMINAL_SIZE);
     watcher.wait_until(
         "the client in the other session is attached",
-        |grid_snapshot| grid_snapshot.status_bar_appears(),
+        |grid_snapshot| grid_snapshot.workspace_interface_appears(),
     );
     open_inbox(&zellij);
     watcher.send_action(Action::WatchPane);
@@ -238,7 +240,7 @@ fn clicking_an_item_and_clicking_it_again_goes_to_its_pane_instead_of_typing() {
     let (switch, _previous) = zellij.follow_switch_into(older);
     assert_eq!(switch.pane_id, Some((older_terminal.terminal_id(), false)));
     zellij.wait_until("the switched client is attached", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }
@@ -272,7 +274,7 @@ fn alt_enter_types_into_the_pane_and_the_release_key_or_a_click_outside_ends_typ
     start_typing(&zellij);
     let grid_snapshot = zellij.snapshot();
     let (column, row) = grid_snapshot
-        .position_of("Inbox (")
+        .position_of("Status (")
         .expect("the tabs are shown");
     zellij.send_stdin(&keys::sgr_click(column + 1, row));
     zellij.wait_until("a click outside returns to the list", |grid_snapshot| {
@@ -303,7 +305,7 @@ fn enter_goes_to_the_pane_in_its_real_session() {
     let (switch, _previous) = zellij.follow_switch_into(other);
     assert_eq!(switch.pane_id, Some((terminal.terminal_id(), false)));
     zellij.wait_until("the switched client is attached", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }
@@ -435,14 +437,13 @@ fn two_clients_each_see_their_own_item_live_and_type_only_into_it() {
     wait_for_count(&zellij, 2);
     let second = zellij.attach_client(TERMINAL_SIZE);
     second.wait_until("the second client is attached", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
-    second.send_stdin(&keys::ctrl('t'));
-    second.send_stdin(&keys::key('n'));
+    second.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_tab_terminal = zellij.expect_pty_spawn();
     second_tab_terminal.output(b"$ ");
     second.wait_until("the second client is on its own tab", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.lines()[0].contains("Tab #2")
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.lines()[0].contains("Tab #2")
     });
     open_inbox_on(&zellij, "Newer?");
     wait_for_the_view_of(&zellij, &newer, "pane of the newer item");
@@ -596,7 +597,7 @@ fn closing_the_browser_sessions_all_keys_and_hiding_each_clear_the_view_and_give
     );
     zellij.send_stdin(&keys::ESC);
     type_until_resized(&zellij, &other, &terminal, text, view_size);
-    zellij.send_stdin(&keys::alt('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     wait_until_cleared(
         &zellij,
         &terminal,
@@ -604,7 +605,7 @@ fn closing_the_browser_sessions_all_keys_and_hiding_each_clear_the_view_and_give
         "hiding the floating panes while typing clears the view",
         text,
     );
-    zellij.send_stdin(&keys::alt('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     wait_for_the_view_of(&zellij, &other, text);
     source_client.detach();
     zellij.quit();
@@ -636,7 +637,7 @@ fn a_closing_source_pane_shows_the_closed_message_and_the_selection_moves_on_onc
         shown_inside_the_view(grid_snapshot, closing.session_name(), "The pane was closed")
     });
     zellij.wait_until("the closed item left the inbox", |grid_snapshot| {
-        grid_snapshot.contains("Inbox (1)")
+        grid_snapshot.contains("Status (1)")
     });
     press_release_key(&zellij);
     wait_for_the_view_of(&zellij, &staying, "the item that stays");
@@ -646,6 +647,7 @@ fn a_closing_source_pane_shows_the_closed_message_and_the_selection_moves_on_onc
 #[test]
 fn a_narrow_browser_lists_the_items_without_a_live_view() {
     let mut zellij = TestRunner::new(Size { cols: 70, rows: 24 })
+        .with_top_bar()
         .with_config(ATTENTION_CONFIG)
         .start();
     let terminal = zellij.expect_pty_spawn();
@@ -676,63 +678,39 @@ fn a_narrow_browser_lists_the_items_without_a_live_view() {
     zellij.quit();
 }
 
-fn panel_layout() -> String {
-    "keybinds clear-defaults=true {\n}\nlayout {\n    pane {\n        plugin location=\"zellij:session-manager\" {\n            role \"app_panel\"\n            view \"auto\"\n        }\n    }\n}\n".to_owned()
-}
+#[test]
+fn switching_to_sessions_hides_the_live_inbox_and_returning_restores_it() {
+    let (mut session, _) = main_session();
+    let (other, terminal) = item_session("$ live source", "Open the live pane?");
+    wait_for_count(&session, 1);
+    open_inbox_on(&session, "Open the live pane?");
+    wait_for_the_view_of(&session, &other, "live source");
 
-fn start_panel() -> TestSession {
-    TestRunner::new(TERMINAL_SIZE)
-        .with_session_name(APP_PANEL_SESSION)
-        .with_config("show_startup_tips false\nshow_release_notes false\npane_frames false")
-        .with_layout(LayoutInfo::Stringified(panel_layout()))
-        .start()
+    session.send_stdin(&keys::TAB);
+    session.wait_until("the Sessions tab clears the live Inbox", |grid| {
+        grid.contains(SESSIONS_HELP) && !grid.contains("live source")
+    });
+    session.send_stdin(&keys::TAB);
+    wait_for_the_view_of(&session, &other, "live source");
+    start_typing(&session);
+    type_into(&session, &terminal, "from the terminal inbox");
+    session.quit();
 }
 
 #[test]
-fn the_desktop_panel_shows_the_list_and_the_live_view_and_types_into_it() {
-    let (other, terminal) = item_session("$ panel source", "Panel?");
-    let mut panel = start_panel();
-    wait_for_the_view_of(&panel, &other, "panel source");
-    start_typing(&panel);
-    type_into(&panel, &terminal, "from the panel");
-    press_type_key(&panel);
-    panel.wait_until("alt enter returns to the list", |grid_snapshot| {
-        !grid_snapshot.contains(TYPING_INTO) && grid_snapshot.contains(TYPE_INTO_IT)
-    });
-    panel.send_stdin(&keys::TAB);
-    panel.wait_until("the sessions view clears the live view", |grid_snapshot| {
-        grid_snapshot.contains(SESSIONS_HELP) && !grid_snapshot.contains("panel source")
-    });
-    panel.send_stdin(&keys::TAB);
-    wait_for_the_view_of(&panel, &other, "panel source");
-    panel.send_stdin(&keys::ESC);
-    assert!(panel.join_main_client().is_none());
-    let reused = panel.attach_client(TERMINAL_SIZE);
-    reused.wait_until("the reused panel shows the live view", |grid_snapshot| {
-        shown_inside_the_view(grid_snapshot, other.session_name(), "panel source")
-    });
-    reused.send_stdin(&keys::ALT_ENTER_KITTY);
-    reused.wait_until("the reused panel types", |grid_snapshot| {
-        grid_snapshot.contains(TYPING_INTO)
-    });
-    reused.send_stdin(b"again");
-    terminal.wait_for_stdin("the reused panel's keys reached the source", |stdin| {
-        stdin.ends_with(b"again")
-    });
-    reused.send_stdin(&keys::ESC_KEY);
-    reused.send_stdin(&keys::ESC_KEY);
-    reused.send_stdin(b"z");
-    terminal.wait_for_stdin("a double esc reaches the source from the panel", |stdin| {
-        stdin.ends_with(b"\x1b\x1bz")
-    });
-    assert!(reused.snapshot().contains(TYPING_INTO));
-    press_type_key(&reused);
-    reused.wait_until(
-        "alt enter stops typing in the reused panel",
-        |grid_snapshot| !grid_snapshot.contains(TYPING_INTO),
-    );
-    reused.send_stdin(&keys::ESC);
-    reused.wait_for_client_to_exit();
+fn dismiss_everything_in_the_inbox_clears_attention_in_other_sessions() {
+    let (mut session, _) = main_session();
+    let (first, _) = item_session("$ first", "First question?");
+    let (second, _) = item_session("$ second", "Second question?");
+    wait_for_count(&session, 2);
+    let grid = open_inbox_on(&session, "Second question?");
+    assert!(grid.contains(first.session_name()), "{}", grid.text);
+
+    session.send_stdin(&keys::key('C'));
+
+    wait_for_counted(first.session_name(), 0);
+    wait_for_counted(second.session_name(), 0);
+    session.quit();
 }
 
 #[test]
@@ -741,18 +719,18 @@ fn the_startup_card_still_lists_the_items_without_a_live_view() {
     let (mut zellij, _) = main_session_with(TERMINAL_SIZE, CARD_CONFIG);
     let place = format!("{} ", other.session_name());
     zellij.wait_until("the card lists the item", |grid_snapshot| {
-        grid_snapshot.contains("Inbox (1)") && grid_snapshot.contains(&place)
+        grid_snapshot.contains("Status (1)") && grid_snapshot.contains(&place)
     });
     std::thread::sleep(std::time::Duration::from_millis(500));
     let card = zellij.snapshot();
-    assert!(card.contains("Open inbox"), "{}", card.text);
+    assert!(card.contains("Open Status"), "{}", card.text);
     assert!(
         !card.contains("not on the card") && view_area(&card, other.session_name()).is_none(),
         "the card draws a live view:\n{}",
         card.text
     );
     let (column, row) = card
-        .position_of("Open inbox")
+        .position_of("Open Status")
         .expect("the card offers the inbox");
     zellij.send_stdin(&keys::sgr_click(column + 1, row));
     wait_for_the_view_of(&zellij, &other, "not on the card");
@@ -773,7 +751,7 @@ fn watch_and_leave(session: &BackgroundTestSession) {
     let watcher = session.attach_client(TERMINAL_SIZE);
     watcher.wait_until(
         "the client in the watched session is attached",
-        |grid_snapshot| grid_snapshot.status_bar_appears(),
+        |grid_snapshot| grid_snapshot.workspace_interface_appears(),
     );
     watcher.send_action(Action::WatchPane);
     zellij_integration_tests::wait_for("the pane is watched", || {
@@ -1155,20 +1133,24 @@ impl Drop for PeerScanInterval {
 }
 
 #[test]
-fn an_attention_change_in_another_session_reaches_the_desktop_panel_at_once() {
+fn an_attention_change_in_another_session_reaches_the_terminal_inbox_before_rescan() {
     let _no_rescan = PeerScanInterval::longer_than_the_test();
     let (other, terminal) = background_session_with(ATTENTION_CONFIG);
-    let mut panel = start_panel();
-    panel.wait_until("the panel knows the other session", |grid_snapshot| {
-        grid_snapshot.contains("Sessions (")
+    let (mut session, _) = main_session();
+    session.send_stdin(&keys::INBOX_KEY);
+    session.wait_until("the session manager knows the other session", |grid| {
+        grid.contains(SESSIONS_HELP) && grid.contains(other.session_name())
     });
+    session.send_stdin(&keys::TAB);
+    session.wait_until("the Inbox is open before the attention change", |grid| {
+        shows_inbox(grid) && grid.contains("Nothing in Status")
+    });
+
+    terminal.output(b"attention peer output\r\n");
     terminal.output(&needs_you("Pushed?"));
-    wait_for_the_view_of(&panel, &other, "$");
-    panel.wait_until("the panel lists the item", |grid_snapshot| {
-        grid_snapshot.contains("Pushed?")
-    });
-    panel.send_stdin(&keys::ESC);
-    assert!(panel.join_main_client().is_none());
+    wait_for_the_view_of(&session, &other, "attention peer output");
+    session.wait_until("the Inbox lists the item", |grid| grid.contains("Pushed?"));
+    session.quit();
 }
 
 fn two_typed_items(
@@ -1253,6 +1235,7 @@ fn z_after_the_resize_action_turns_resizing_back_off() {
     wait_for_count(&zellij, 1);
     open_inbox_on(&zellij, "Toggle?");
     let view_size = shown_view_size(&zellij, &other, "toggled");
+    assert_ne!(view_size, layout_size);
     zellij.wait_until("resizing starts off", |grid_snapshot| {
         grid_snapshot.contains("resize off")
     });
@@ -1279,7 +1262,11 @@ fn esc_twice_config() -> String {
 
 #[test]
 fn esc_then_a_key_that_runs_a_keybinding_then_esc_does_not_stop_typing() {
-    let (mut zellij, _) = main_session_with(TERMINAL_SIZE, &esc_twice_config());
+    let config = format!(
+        "{}\nkeybinds {{ normal {{ bind \"Ctrl g\" {{ NoOp; }}; }}; }}",
+        esc_twice_config()
+    );
+    let (mut zellij, _) = main_session_with(TERMINAL_SIZE, &config);
     let (other, terminal) = item_session("$ bound key between", "Between?");
     wait_for_count(&zellij, 1);
     open_inbox_on(&zellij, "Between?");
@@ -1332,7 +1319,7 @@ fn a_click_on_the_selected_row_goes_there_after_a_click_in_another_pane_ended_ty
     let (switch, _previous) = zellij.follow_switch_into(other);
     assert_eq!(switch.pane_id, Some((terminal.terminal_id(), false)));
     zellij.wait_until("the switched client is attached", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }
@@ -1382,6 +1369,7 @@ fn browsing_three_items_with_z_on_resizes_each_once_it_settles_going_back_does_n
     let third_layout = layout_size_of(&third_terminal);
     open_inbox_on(&zellij, "First?");
     let view_size = shown_view_size(&zellij, &first, "the first item");
+    assert!(![first_layout, second_layout, third_layout].contains(&view_size));
     turn_browse_resizing_on(zellij.main_client());
     first_terminal.wait_for_size("the first item is resized once it settles", |cols, rows| {
         (cols, rows) == view_size
@@ -1443,14 +1431,13 @@ fn a_viewing_client_that_detaches_gives_the_panes_it_browsed_their_size_back() {
     let newer_layout = layout_size_of(&newer_terminal);
     let second = zellij.attach_client(TERMINAL_SIZE);
     second.wait_until("the second client is attached", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
-    second.send_stdin(&keys::ctrl('t'));
-    second.send_stdin(&keys::key('n'));
+    second.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_tab_terminal = zellij.expect_pty_spawn();
     second_tab_terminal.output(b"$ ");
     second.wait_until("the second client is on its own tab", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.lines()[0].contains("Tab #2")
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.lines()[0].contains("Tab #2")
     });
     open_the_browser_for(&second, &newer);
     let grid_snapshot =
@@ -1459,6 +1446,7 @@ fn a_viewing_client_that_detaches_gives_the_panes_it_browsed_their_size_back() {
         });
     let area = view_area(&grid_snapshot, newer.session_name()).unwrap();
     let view_size = (area.cols as u16, area.rows as u16);
+    assert!(![older_layout, newer_layout].contains(&view_size));
     turn_browse_resizing_on(&second);
     newer_terminal.wait_for_size("the newer pane is resized once it settles", |cols, rows| {
         (cols, rows) == view_size
@@ -1494,7 +1482,7 @@ fn browse_to_a_failed_item_until_it_is_seen(
     wait_for_count(zellij, 1);
     open_inbox_on(zellij, "Still asking?");
     zellij.wait_until("both items are counted", |grid_snapshot| {
-        grid_snapshot.contains("Inbox (2)")
+        grid_snapshot.contains("Status (2)")
     });
     let failed_row = row_of("✗", failed.session_name());
     let grid_snapshot = wait_for_the_view_of(zellij, &asking, "the asking pane");
@@ -1510,7 +1498,7 @@ fn browse_to_a_failed_item_until_it_is_seen(
     let grid_snapshot = zellij.wait_until(
         "the count drops while the seen item stays listed and dimmed",
         |grid_snapshot| {
-            grid_snapshot.contains("Inbox (1)")
+            grid_snapshot.contains("Status (1)")
                 && grid_snapshot.char_dim_of(&failed_row) == Some(true)
         },
     );
@@ -1542,7 +1530,7 @@ fn a_failed_item_seen_while_browsing_stays_listed_dimmed_until_the_inbox_closes(
     zellij.send_stdin(&keys::INBOX_KEY);
     let grid_snapshot = wait_for_the_view_of(&zellij, &asking, "the asking pane");
     assert!(
-        !grid_snapshot.contains(&failed_row) && grid_snapshot.contains("Inbox (1)"),
+        !grid_snapshot.contains(&failed_row) && grid_snapshot.contains("Status (1)"),
         "the seen item is listed again after reopening:\n{}",
         grid_snapshot.text
     );
@@ -1647,14 +1635,14 @@ fn browsing_over_a_working_agent_that_goes_idle_keeps_it_listed_as_idle_not_work
             && grid_snapshot.contains("Working")
             && shown_inside_the_view(grid_snapshot, other.session_name(), "the working pane")
     });
-    assert!(working_row.contains("Inbox (1)"), "{}", working_row.text);
+    assert!(working_row.contains("Status (1)"), "{}", working_row.text);
     terminal.output(&program_status("state=idle:app=claude"));
     zellij_integration_tests::attention::wait_for_counted(other.session_name(), 0);
     zellij.wait_until(
         "the working row goes at once and the agent stays listed as idle",
         |grid_snapshot| {
             shows_inbox(grid_snapshot)
-                && grid_snapshot.contains("Inbox (0)")
+                && grid_snapshot.contains("Status (0)")
                 && !grid_snapshot.contains("Working")
                 && grid_snapshot.contains("Idle")
                 && grid_snapshot.contains(other.session_name())

@@ -19,7 +19,7 @@ fn set_pane_frame_style_through_the_cli() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
     zellij.wait_until("lone titles pane has no frame", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && !grid_snapshot.contains(FULL_FRAME_CORNER)
+        grid_snapshot.workspace_interface_appears() && !grid_snapshot.contains(FULL_FRAME_CORNER)
     });
 
     let exit_code = zellij.run_cli_action(CliAction::SetPaneFrameStyle {
@@ -42,7 +42,7 @@ fn set_pane_frame_style_through_the_cli() {
     zellij.wait_until(
         "frame removed after switching back to titles",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.workspace_interface_appears()
                 && !grid_snapshot.contains(FULL_FRAME_CORNER)
                 && !grid_snapshot.contains("Pane #1")
         },
@@ -74,7 +74,7 @@ fn set_pane_frame_style_none_through_the_cli() {
     zellij.wait_until(
         "titles and frames both removed in none mode",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.workspace_interface_appears()
                 && !grid_snapshot.contains("Pane #1")
                 && !grid_snapshot.contains("Pane #2")
                 && !grid_snapshot.contains(FULL_FRAME_CORNER)
@@ -99,12 +99,13 @@ fn set_pane_frame_style_through_a_keybinding() {
         cols: 120,
         rows: 24,
     })
+    .with_top_bar()
     .with_config("keybinds {\n normal {\n  bind \"Ctrl y\" { SetPaneFrameStyle \"full\"; }\n }\n}")
     .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
     zellij.wait_until("lone titles pane has no frame", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && !grid_snapshot.contains(FULL_FRAME_CORNER)
+        grid_snapshot.workspace_interface_appears() && !grid_snapshot.contains(FULL_FRAME_CORNER)
     });
 
     zellij.send_stdin(&ctrl_y());

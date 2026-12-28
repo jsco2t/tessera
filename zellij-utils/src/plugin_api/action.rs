@@ -774,16 +774,6 @@ impl TryFrom<ProtobufAction> for Action {
                 Some(_) => Err("GoToNextAttention should not have a payload"),
                 None => Ok(Action::GoToNextAttention),
             },
-            Some(ProtobufActionName::ToggleTrayIcon) => match protobuf_action.optional_payload {
-                Some(_) => Err("ToggleTrayIcon should not have a payload"),
-                None => Ok(Action::ToggleTrayIcon),
-            },
-            Some(ProtobufActionName::OpenSessionInTerminal) => {
-                match protobuf_action.optional_payload {
-                    Some(_) => Err("OpenSessionInTerminal should not have a payload"),
-                    None => Ok(Action::OpenSessionInTerminal),
-                }
-            },
             Some(ProtobufActionName::ToggleMirrorResize) => {
                 match protobuf_action.optional_payload {
                     Some(_) => Err("ToggleMirrorResize should not have a payload"),
@@ -875,19 +865,6 @@ impl TryFrom<ProtobufAction> for Action {
                     })
                 },
                 _ => Err("Wrong payload for Action::HideBarByPaneId"),
-            },
-            Some(ProtobufActionName::PasteFromClipboardByPaneId) => {
-                match protobuf_action.optional_payload {
-                    Some(OptionalPayload::TargetPaneIdPayload(payload)) => {
-                        Ok(Action::PasteFromClipboardByPaneId {
-                            pane_id: payload
-                                .pane_id
-                                .ok_or("Missing pane id for Action::PasteFromClipboardByPaneId")?
-                                .try_into()?,
-                        })
-                    },
-                    _ => Err("Wrong payload for Action::PasteFromClipboardByPaneId"),
-                }
             },
             Some(ProtobufActionName::MuteTabByTabId) => match protobuf_action.optional_payload {
                 Some(OptionalPayload::TargetTabIdPayload(payload)) => {
@@ -2190,14 +2167,6 @@ impl TryFrom<Action> for ProtobufAction {
                 name: ProtobufActionName::GoToNextAttention as i32,
                 optional_payload: None,
             }),
-            Action::ToggleTrayIcon => Ok(ProtobufAction {
-                name: ProtobufActionName::ToggleTrayIcon as i32,
-                optional_payload: None,
-            }),
-            Action::OpenSessionInTerminal => Ok(ProtobufAction {
-                name: ProtobufActionName::OpenSessionInTerminal as i32,
-                optional_payload: None,
-            }),
             Action::ToggleMirrorResize => Ok(ProtobufAction {
                 name: ProtobufActionName::ToggleMirrorResize as i32,
                 optional_payload: None,
@@ -2257,12 +2226,6 @@ impl TryFrom<Action> for ProtobufAction {
             }),
             Action::HideBarByPaneId { pane_id } => Ok(ProtobufAction {
                 name: ProtobufActionName::HideBarByPaneId as i32,
-                optional_payload: Some(OptionalPayload::TargetPaneIdPayload(TargetPaneIdPayload {
-                    pane_id: Some(pane_id.try_into()?),
-                })),
-            }),
-            Action::PasteFromClipboardByPaneId { pane_id } => Ok(ProtobufAction {
-                name: ProtobufActionName::PasteFromClipboardByPaneId as i32,
                 optional_payload: Some(OptionalPayload::TargetPaneIdPayload(TargetPaneIdPayload {
                     pane_id: Some(pane_id.try_into()?),
                 })),
@@ -4047,9 +4010,6 @@ mod tests {
             Action::ShowBars,
             Action::HideBarByPaneId {
                 pane_id: PaneId::Plugin(7),
-            },
-            Action::PasteFromClipboardByPaneId {
-                pane_id: PaneId::Terminal(3),
             },
             Action::ToggleStackListOrientationByPaneId {
                 pane_id: PaneId::Terminal(4),

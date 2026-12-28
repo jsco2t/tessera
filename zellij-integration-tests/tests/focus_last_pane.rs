@@ -17,17 +17,25 @@ keybinds {
 "#;
 
 fn start_with_focus_keys(size: Size) -> TestSession {
-    TestRunner::new(size).with_config(FOCUS_KEYS_CONFIG).start()
+    TestRunner::new(size)
+        .with_top_bar()
+        .with_config(FOCUS_KEYS_CONFIG)
+        .start()
 }
 
 fn split_focused_pane_down(zellij: &TestSession) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('d'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b's']);
     let terminal = zellij.expect_pty_spawn();
-    terminal.output(PROMPT);
+    terminal.output(b"$ BOTTOM");
     zellij.wait_until(
         "newly split lower pane focused below the middle pane",
-        |grid| grid.status_bar_appears() && grid.cursor.is_some_and(|cursor| cursor.y > 13),
+        |grid| {
+            grid.workspace_interface_appears()
+                && grid
+                    .cursor
+                    .and_then(|cursor| grid.lines().get(cursor.y).cloned())
+                    .is_some_and(|line| line.contains("$ BOTTOM"))
+        },
     );
     terminal
 }
@@ -41,7 +49,7 @@ fn focus_last_pane_toggles_focus_back_to_the_previous_pane() {
     zellij.send_stdin(&keys::alt('m'));
     let grid = zellij.wait_until(
         "focus_last_pane moved focus back to the left pane",
-        |grid| grid.status_bar_appears() && grid.cursor_is_at(col(2).row(2)),
+        |grid| grid.workspace_interface_appears() && grid.cursor_is_at(col(2).row(2)),
     );
     assert_snapshot!(normalized(&grid));
     zellij.quit();
@@ -57,13 +65,17 @@ fn focus_last_pane_returns_to_earlier_pane_after_closing_focused_pane() {
     bottom_terminal.exit(Some(0));
     zellij.wait_until(
         "closing the bottom pane returns focus to the middle pane",
-        |grid| grid.status_bar_appears() && grid.cursor_is_at(col(2).row(13)),
+        |grid| {
+            grid.workspace_interface_appears()
+                && !grid.contains("$ BOTTOM")
+                && grid.cursor_is_at(col(2).row(14))
+        },
     );
 
     zellij.send_stdin(&keys::alt('m'));
     zellij.wait_until(
         "focus_last_pane moves focus to the pane active before the closed one",
-        |grid| grid.status_bar_appears() && grid.cursor_is_at(col(2).row(2)),
+        |grid| grid.workspace_interface_appears() && grid.cursor_is_at(col(2).row(2)),
     );
     zellij.quit();
 }
@@ -76,13 +88,13 @@ fn focus_last_pane_refills_after_cycling_focus() {
 
     zellij.send_stdin(&keys::alt('.'));
     zellij.wait_until("focus cycled away from the right pane", |grid| {
-        grid.status_bar_appears() && grid.cursor.is_some_and(|cursor| cursor.x < 60)
+        grid.workspace_interface_appears() && grid.cursor.is_some_and(|cursor| cursor.x < 60)
     });
 
     zellij.send_stdin(&keys::alt('m'));
     zellij.wait_until(
         "focus_last_pane returns to the pane focused before cycling",
-        |grid| grid.status_bar_appears() && grid.cursor_is_at(col(62).row(2)),
+        |grid| grid.workspace_interface_appears() && grid.cursor_is_at(col(62).row(2)),
     );
     zellij.quit();
 }
@@ -106,7 +118,7 @@ fn open_floating_pane_below(
     zellij: &TestSession,
     previous_cursor_row: usize,
 ) -> (FakePtyHandle, usize) {
-    zellij.send_stdin(&keys::alt('n'));
+    zellij.send_stdin(b"\x00\x1bn");
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     let grid = zellij.wait_until("new floating pane focused below the previous one", |grid| {
@@ -123,8 +135,7 @@ fn focus_last_floating_pane_returns_to_earlier_pane_after_closing_focused_pane()
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let tiled_cursor = zellij.snapshot().cursor;
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let first_floating = zellij.expect_pty_spawn();
     first_floating.output(PROMPT);
     let first_floating_cursor = zellij
@@ -162,8 +173,7 @@ fn focus_last_pane_with_floating_visible_leaves_tiled_focus_untouched() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating_terminal = zellij.expect_pty_spawn();
     floating_terminal.output(PROMPT);
     zellij.wait_until("floating pane focused over the tiled panes", |grid| {
@@ -172,11 +182,10 @@ fn focus_last_pane_with_floating_visible_leaves_tiled_focus_untouched() {
 
     zellij.send_stdin(&keys::alt('m'));
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     zellij.wait_until(
         "the tiled pane focused before opening floating panes stays focused",
-        |grid| grid.status_bar_appears() && grid.cursor_is_at(col(62).row(2)),
+        |grid| grid.workspace_interface_appears() && grid.cursor_is_at(col(62).row(2)),
     );
     zellij.quit();
 }

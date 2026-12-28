@@ -64,24 +64,11 @@ pub fn composite_contains_settled_guest_grid(
 }
 
 pub fn host_descended_bar_settled(host_grid: &GridSnapshot) -> bool {
-    host_grid
-        .lines()
-        .last()
-        .is_some_and(|last_line| last_line.contains("Ascend:"))
-}
-
-pub fn host_descended_bar_with_ascend_keys_settled(host_grid: &GridSnapshot) -> bool {
-    host_grid
-        .lines()
-        .last()
-        .is_some_and(|last_line| last_line.contains("Ascend:") && !last_line.contains("<unbound>"))
+    host_grid.char_dim_of("Tessera") == Some(true)
 }
 
 pub fn guest_ascended_bar_settled(guest_grid: &GridSnapshot) -> bool {
-    guest_grid
-        .lines()
-        .last()
-        .is_some_and(|last_line| last_line.contains("Descend:"))
+    guest_grid.char_dim_of("Tessera") == Some(true)
 }
 
 pub fn wait_for_settled_composite(
@@ -226,6 +213,7 @@ fn bridge_guest_into_pane_for_host_with_config(
         cols: guest_cols as usize,
         rows: guest_rows as usize,
     })
+    .with_top_bar()
     .with_config(guest_config_kdl)
     .with_stdout_tap(guest_stdout_tx)
     .skip_concurrency_slot()
@@ -274,6 +262,7 @@ impl NestedHarness {
         set_nested_timing_env();
 
         let host = TestRunner::new(host_size)
+            .with_top_bar()
             .with_config(host_config_kdl)
             .start();
         host.wait_for_app_load();
@@ -469,7 +458,7 @@ impl NestedDepthThreeHarness {
     pub fn start_depth_three(outer_size: Size) -> Self {
         set_nested_timing_env();
 
-        let outer = TestRunner::new(outer_size).start();
+        let outer = TestRunner::new(outer_size).with_top_bar().start();
         outer.wait_for_app_load();
         let middle_pane = outer.expect_pty_spawn();
 

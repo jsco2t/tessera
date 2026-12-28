@@ -88,8 +88,6 @@ xflags::xflags! {
 
         /// Run application tests
         cmd test {
-            /// Compile without the Tessera terminal
-            optional --no-terminal
             /// Arguments to pass after `cargo test --`
             repeated args: OsString
         }
@@ -220,8 +218,6 @@ pub struct Format {
 #[derive(Debug)]
 pub struct Test {
     pub args: Vec<OsString>,
-
-    pub no_terminal: bool,
 }
 
 #[derive(Debug)]

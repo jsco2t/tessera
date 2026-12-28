@@ -11,8 +11,7 @@ const ARROW_DOWN: &[u8] = b"\x1b[B";
 const HIDE_SESSION_NAME_INDEX: usize = 10;
 
 fn open_settings(zellij: &TestSession) -> GridSnapshot {
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    zellij.send_stdin(b"\x00\x1bc");
     zellij.wait_until("settings screen opened", |grid_snapshot| {
         grid_snapshot.contains("unsaved change")
     })
@@ -222,91 +221,6 @@ fn the_unsaved_marker_in_the_side_menu_takes_the_hover_background() {
 }
 
 #[test]
-fn a_terminal_setting_is_saved_inside_the_terminal_block() {
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    let config_file_path = zellij
-        .config_file_path()
-        .expect("the test session has a config file");
-    open_settings(&zellij);
-
-    focus_setting_by_search(&zellij, "blur behind", "Blur behind");
-    zellij.send_stdin(&keys::SPACE);
-    zellij.wait_until("the window change is pending", |grid_snapshot| {
-        grid_snapshot.contains("● unsaved") && grid_snapshot.contains("1 unsaved change ")
-    });
-
-    zellij.send_stdin(&keys::ctrl('a'));
-    zellij.wait_until("save reported", |grid_snapshot| {
-        grid_snapshot.contains("Saved to")
-    });
-
-    let written = std::fs::read_to_string(&config_file_path).unwrap();
-    assert!(
-        written.contains("terminal {\n    blur true\n}"),
-        "config file was not updated: {}",
-        written
-    );
-    zellij.quit();
-}
-
-const TWO_THEMES: &str = "themes {
-    first {
-        text_unselected {
-            base 1 1 1
-            background 1 1 1
-            emphasis_0 0 0 0
-            emphasis_1 0 0 0
-            emphasis_2 0 0 0
-            emphasis_3 0 0 0
-        }
-    }
-}
-theme \"first\"
-";
-
-fn window_background(
-    settings: &zellij_utils::input::terminal::TerminalSettings,
-) -> Option<zellij_utils::data::PaletteColor> {
-    settings
-        .theme
-        .map(|theme| theme.palette.text_unselected.background)
-}
-
-#[test]
-fn a_window_setting_and_a_new_theme_reach_the_window_while_the_settings_are_open() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
-        .with_config(TWO_THEMES)
-        .start();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    open_settings(&zellij);
-
-    focus_setting_by_search(&zellij, "blur behind", "Blur behind");
-    zellij.send_stdin(&keys::SPACE);
-    let pushed = zellij.wait_for_terminal_settings("blur is turned on", |settings| {
-        settings.section.blur == Some(true)
-    });
-    assert_eq!(
-        window_background(&pushed),
-        Some(zellij_utils::data::PaletteColor::Rgb((1, 1, 1))),
-        "the window was not told the theme in force"
-    );
-    close_search(&zellij);
-
-    focus_setting_by_search(&zellij, "color theme", "Theme");
-    zellij.send_stdin(ARROW_RIGHT);
-    let pushed = zellij.wait_for_terminal_settings("another theme is chosen", |settings| {
-        window_background(settings) != Some(zellij_utils::data::PaletteColor::Rgb((1, 1, 1)))
-    });
-    assert_eq!(
-        pushed.section.blur,
-        Some(true),
-        "choosing a theme lost the window setting changed before it"
-    );
-    zellij.quit();
-}
-
-#[test]
 fn the_attention_settings_are_listed_and_saved() {
     let mut zellij = start_zellij();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -384,50 +298,5 @@ fn clicking_a_focused_text_setting_starts_editing_it() {
             .iter()
             .any(|line| line.contains("Word separators") && line.contains("[ Q "))
     });
-    zellij.quit();
-}
-
-const A_FONT: &str = "terminal {\n    font \"Old Mono\"\n}";
-
-fn told_font(settings: &[zellij_utils::input::terminal::TerminalSettings], font: &str) -> bool {
-    settings
-        .iter()
-        .any(|settings| settings.section.font.as_deref() == Some(font))
-}
-
-#[test]
-fn windows_are_told_their_settings_when_they_attach() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE).with_config(A_FONT).start();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.wait_for_terminal_settings("the first window is told its font", |settings| {
-        settings.section.font.as_deref() == Some("Old Mono")
-    });
-
-    let attached = zellij.attach_client(TERMINAL_SIZE);
-    zellij_integration_tests::wait_for("an attaching window is told its font", || {
-        told_font(&attached.received_terminal_settings(), "Old Mono")
-    });
-    drop(attached);
-    zellij.quit();
-}
-
-#[test]
-fn a_watching_window_is_told_its_settings_and_follows_the_configuration_file() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE).with_config(A_FONT).start();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    let config_file_path = zellij.config_file_path().unwrap();
-    let watcher = zellij.attach_watcher(TERMINAL_SIZE);
-    zellij_integration_tests::wait_for("a watching window is told its font", || {
-        told_font(&watcher.received_terminal_settings(), "Old Mono")
-    });
-
-    let edited = std::fs::read_to_string(&config_file_path)
-        .unwrap()
-        .replace("\"Old Mono\"", "\"File Mono\"");
-    zellij_integration_tests::wait_for("a watching window follows an edited font", || {
-        std::fs::write(&config_file_path, &edited).unwrap();
-        told_font(&watcher.received_terminal_settings(), "File Mono")
-    });
-    drop(watcher);
     zellij.quit();
 }

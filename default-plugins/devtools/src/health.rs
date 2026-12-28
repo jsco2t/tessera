@@ -6,7 +6,7 @@ use zellij_tile::prelude::*;
 use crate::memory::{bytes, thousands};
 use crate::plugins::{self, age, error_kind_name, short_name};
 use crate::tabs::{PluginsPage, Tab};
-use crate::threads::{self, duration, ClientRow};
+use crate::threads::{self, ClientRow};
 
 /// The sections the Overview asks for: every one the other tabs use, so its
 /// report answers them all.
@@ -68,9 +68,6 @@ impl Check {
 
 /// Errors this recent alarm; older ones only warn.
 const RECENT_ERROR_MS: u64 = 60_000;
-
-/// A client that hasn't acknowledged a frame for this long is falling behind.
-const SLOW_ACK_US: u64 = 1_000_000;
 
 /// The checks the report has sections for, in a fixed order.
 /// `own_plugin` and `own_client` are this DevTools instance's.
@@ -246,11 +243,6 @@ fn clients(report: &DiagnosticsReport, own_client: Option<ClientId>) -> Check {
     let backlogged = rows.iter().find(|client| {
         client.backlog.is_some() && client.fill_percent >= threads::BACKLOG_ALARM_PERCENT
     });
-    let slow = rows.iter().find(|client| {
-        client
-            .frame_awaiting_ack_us
-            .is_some_and(|us| us >= SLOW_ACK_US)
-    });
     let all: Vec<String> = rows.iter().map(name).collect();
     let check = if let Some(client) = backlogged {
         check.is(
@@ -259,15 +251,6 @@ fn clients(report: &DiagnosticsReport, own_client: Option<ClientId>) -> Check {
                 "{} output backlog at {}%: the server disconnects it when full",
                 name(client),
                 client.fill_percent
-            ),
-        )
-    } else if let Some(client) = slow {
-        check.is(
-            Level::Warning,
-            format!(
-                "{} hasn't acknowledged a frame for {}",
-                name(client),
-                duration(client.frame_awaiting_ack_us.unwrap_or_default())
             ),
         )
     } else {
@@ -517,20 +500,5 @@ mod tests {
             .iter()
             .any(|(label, value)| *label == "Scrollback"
                 && value.starts_with("2 panes dropped lines")));
-    }
-
-    #[test]
-    fn a_slow_client_warns() {
-        let mut report = report(&SECTIONS);
-        report.clients[0].frame_awaiting_ack_us = Some(1_500_000);
-        let clients = checks(&report, None, None, 0)
-            .into_iter()
-            .find(|check| check.area == "Clients")
-            .unwrap();
-        assert_eq!(clients.level, Level::Warning);
-        assert_eq!(
-            clients.summary,
-            "client_1 (terminal) hasn't acknowledged a frame for 1.5 s"
-        );
     }
 }

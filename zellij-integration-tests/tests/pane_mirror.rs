@@ -54,9 +54,6 @@ fn tiled_viewer_layout() -> String {
                     pane
                 }}
             }}
-            pane size=2 borderless=true {{
-                plugin location="status-bar"
-            }}
         }}
         "#,
         fixture_plugin_node()
@@ -74,11 +71,8 @@ fn floating_viewer_layout() -> String {
                 pane
                 pane
             }}
-            pane size=2 borderless=true {{
-                plugin location="status-bar"
-            }}
             floating_panes {{
-                pane x=4 y=2 width=80 height=20 {{
+                pane x=4 y=2 width=80 height=20 focus=true {{
                     {}
                 }}
             }}
@@ -117,7 +111,7 @@ fn wait_for_native_fixture(zellij: &TestSession) {
     zellij.wait_until("the fixture plugin is running", |grid_snapshot| {
         !grid_snapshot.contains(PERMISSION_PROMPT)
             && grid_snapshot.contains("LV none")
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.workspace_interface_appears()
     });
 }
 
@@ -850,8 +844,7 @@ fn switching_the_target_keeps_the_old_pane_at_its_size_until_it_is_used_in_its_s
 #[test]
 fn closing_the_plugin_pane_gives_the_pane_its_layout_size_back() {
     let pinned = capture_and_pin();
-    pinned.zellij().send_stdin(&keys::ctrl('p'));
-    pinned.zellij().send_stdin(&keys::key('x'));
+    pinned.zellij().send_stdin(&[keys::TMUX_PREFIX, b'x']);
     pinned
         .zellij()
         .wait_until("the plugin pane is gone", |grid_snapshot| {
@@ -1724,14 +1717,12 @@ fn closing_the_tab_of_the_source_pane_closes_the_live_view() {
     );
     status_shows(&viewer.zellij, "the live view is live", "in the second tab");
     let mut source = source.attach(TERMINAL_SIZE);
-    source.send_stdin(&keys::ctrl('t'));
-    source.send_stdin(&keys::key('2'));
+    source.send_stdin(&[keys::TMUX_PREFIX, b'2']);
     source.send_stdin(&keys::ENTER);
     source.wait_until("the second tab is shown", |grid_snapshot| {
         grid_snapshot.contains("in the second tab")
     });
-    source.send_stdin(&keys::ctrl('t'));
-    source.send_stdin(&keys::key('x'));
+    source.send_stdin(&[keys::TMUX_PREFIX, b'X']);
     status_shows(
         &viewer.zellij,
         "closing the tab closes the live view",
@@ -1830,13 +1821,14 @@ fn a_live_view_inside_a_popup_plugin_pane_shows_the_source_and_takes_keys() {
     let (source, terminal) = start_source();
     terminal.output(b"$ in a popup\r\n");
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start();
     let local_terminal = zellij.expect_pty_spawn();
     local_terminal.disable_echo();
     local_terminal.output(b"$ ");
     zellij.wait_until("the session is up", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     let mut args = target_args(source.session_name(), terminal.terminal_id());
     args.push(("x", "1".to_owned()));
@@ -2109,8 +2101,7 @@ fn rename_and_search_prompts_opened_while_capturing_take_the_typed_keys() {
     let (_source, terminal) = show_a_fresh_source(&viewer, "prompt source");
     capture_input(&viewer.zellij);
     type_and_wait_for_the_source(&viewer.zellij, &terminal, "first");
-    viewer.zellij.send_stdin(&keys::ctrl('t'));
-    viewer.zellij.send_stdin(&keys::key('r'));
+    viewer.zellij.send_stdin(&[keys::TMUX_PREFIX, b',']);
     viewer.zellij.send_stdin(b"QZTAB");
     viewer.zellij.send_stdin(b"\x1by");
     viewer
@@ -2120,8 +2111,7 @@ fn rename_and_search_prompts_opened_while_capturing_take_the_typed_keys() {
         });
     viewer.zellij.send_stdin(&keys::ENTER);
     type_and_wait_for_the_source(&viewer.zellij, &terminal, "second");
-    viewer.zellij.send_stdin(&keys::ctrl('p'));
-    viewer.zellij.send_stdin(&keys::key('c'));
+    viewer.zellij.send_stdin(&[keys::TMUX_PREFIX, b'.']);
     viewer.zellij.send_stdin(b"QZPANE");
     viewer.zellij.send_stdin(b"\x1by");
     viewer
@@ -2131,16 +2121,15 @@ fn rename_and_search_prompts_opened_while_capturing_take_the_typed_keys() {
         });
     viewer.zellij.send_stdin(&keys::ENTER);
     type_and_wait_for_the_source(&viewer.zellij, &terminal, "third");
-    viewer.zellij.send_stdin(&keys::ctrl('s'));
-    viewer.zellij.send_stdin(&keys::key('s'));
+    viewer.zellij.send_stdin(&[keys::TMUX_PREFIX, b'/']);
     viewer.zellij.send_stdin(b"QZFIND");
     viewer.zellij.send_stdin(b"\x1by");
     viewer.zellij.send_stdin(&keys::ENTER);
-    viewer.zellij.send_stdin(&keys::ctrl('s'));
+    viewer.zellij.send_stdin(b"q");
     viewer
         .zellij
         .wait_until("the search prompt is closed", |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.workspace_interface_appears()
         });
     let stdin = {
         type_and_wait_for_the_source(&viewer.zellij, &terminal, "fourth");
@@ -2285,9 +2274,6 @@ fn pinned_cover_layout(main_pane: &str) -> String {
                     }}
                     pane
                 }}
-                pane size=2 borderless=true {{
-                    plugin location="status-bar"
-                }}
                 floating_panes {{
                     pane x=30 y=6 width=60 height=12 pinned=true
                 }}
@@ -2417,7 +2403,8 @@ fn a_popup_starts_capture_through_the_api_shows_the_cursor_over_a_pinned_pane_an
     }
     pinned_terminal.output(b"$ pinned under the popup\r\n");
     zellij.wait_until("the session is up", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains("pinned under the popup")
+        grid_snapshot.workspace_interface_appears()
+            && grid_snapshot.contains("pinned under the popup")
     });
     let mut args = target_args(source.session_name(), terminal.terminal_id());
     args.push(("x", "1".to_owned()));

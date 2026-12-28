@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the repo-native rectangle SVG into app icons and installer banners.
+"""Render the repo-native rectangle SVG into the project logo and Windows installer artwork.
 
 Uses only Python's standard library. Shape coordinates and colors are read from
 logo.svg, which is the authoritative visual source. Run from any directory.
@@ -73,12 +73,7 @@ def bitmap(width, height, icon_size, icon, icon_x, icon_y):
 
 
 if __name__ == '__main__':
-    icons = {}
-    for size in (128, 256, 512, 1024):
-        pixels = render(size)
-        icons[size] = pixels
-        target = ROOT.parent / 'zellij-utils/assets/icons' / f'logo{size}.png'
-        target.write_bytes(png(size, pixels))
+    icons = {size: render(size) for size in (128, 256, 512)}
     (ROOT / 'logo.png').write_bytes(png(512, icons[512]))
     # PNG-compressed ICO entries are supported on all supported Windows versions.
     sizes = (128, 256)

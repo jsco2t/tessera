@@ -4,7 +4,7 @@ package client_server_contract;
 import "common_types.proto";
 
 message ClientToServerMsg {
-  reserved 21, 25, 26, 39;
+  reserved 21, 25, 26, 29, 30, 32, 37, 39;
   oneof message {
     DetachSessionMsg detach_session = 1;
     TerminalPixelDimensionsMsg terminal_pixel_dimensions = 2;
@@ -29,15 +29,11 @@ message ClientToServerMsg {
     SixelSupportMsg sixel_support = 24;
     HostTerminalFocusChangedMsg host_terminal_focus_changed = 27;
     KittyZlibSupportMsg kitty_zlib_support = 28;
-    StructuredRenderSupportMsg structured_render_support = 29;
-    RenderFrameAckMsg render_frame_ack = 30;
     RequestSessionPreviewMsg request_session_preview = 31;
-    FontFamiliesMsg font_families = 32;
     RequestSessionAttentionMsg request_session_attention = 33;
     PeerAttentionChangedMsg peer_attention_changed = 34;
     ClientPaneMirrorMsg pane_mirror = 35;
     AdoptSessionHistoryMsg adopt_session_history = 36;
-    ClipboardPasteSupportMsg clipboard_paste_support = 37;
     SubscribeToEventsMsg subscribe_to_events = 38;
   }
   reserved 14, 15;
@@ -144,8 +140,9 @@ message NestedSessionFrameFromHostMsg {
 }
 
 message KittyGraphicsSupportMsg {
+  reserved 2;
+  reserved "local_media";
   bool supported = 1;
-  bool local_media = 2;
 }
 
 message KittyZlibSupportMsg {
@@ -170,24 +167,6 @@ message RequestSessionAttentionMsg {
 message PeerAttentionChangedMsg {
   string session_name = 1;
   optional SessionAttention attention = 2;
-}
-
-message StructuredRenderSupportMsg {
-  bool supported = 1;
-  bool row_shifts = 2;
-}
-
-message ClipboardPasteSupportMsg {
-  bool supported = 1;
-  optional string shortcut = 2;
-}
-
-message FontFamiliesMsg {
-  repeated string families = 1;
-}
-
-message RenderFrameAckMsg {
-  uint64 seq = 1;
 }
 
 message ClientPaneMirrorMsg {

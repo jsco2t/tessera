@@ -62,7 +62,7 @@ fn has_cue_text(grid: &GridSnapshot, text: &str) -> bool {
 }
 fn collapse_in_content(session: &TestSession, terminal: &FakePtyHandle, columns: usize) {
     session.wait_until("expanded sidebar is initialized before collapse", |g| {
-        g.contains("Inbox") && g.contains("shell-one")
+        g.contains("Status") && g.contains("shell-one")
     });
     let initial = panes(session);
     let sidebar_id = initial
@@ -97,7 +97,7 @@ fn collapse_in_content(session: &TestSession, terminal: &FakePtyHandle, columns:
         session.wait_until("sidebar takes focus for real collapse", |g| {
             g.cursor.is_none()
         });
-        session.send_stdin(&keys::TAB);
+        session.send_stdin(b"\x1b[Z");
         terminal.wait_for_size("real sidebar collapse returns columns", |cols, _| {
             usize::from(cols) == columns - 4
         });
@@ -135,32 +135,7 @@ fn begin(session: &TestSession, mode: InputMode) {
     });
 }
 fn inventory(session: &TestSession, action: Action) -> serde_json::Value {
-    use zellij_utils::{
-        ipc::{ClientToServerMsg, ServerToClientMsg},
-        session_link::SessionLink,
-    };
-    let mut link = SessionLink::open_path(&zellij_utils::consts::session_id_socket_path(
-        &session.session_id(),
-    ))
-    .unwrap();
-    link.send(ClientToServerMsg::Action {
-        action,
-        terminal_id: None,
-        client_id: None,
-        is_cli_client: true,
-    })
-    .unwrap();
-    let mut output = vec![];
-    loop {
-        match link.recv(Duration::from_secs(2)).unwrap() {
-            ServerToClientMsg::Log { lines } => output.extend(lines),
-            ServerToClientMsg::UnblockInputThread => break,
-            ServerToClientMsg::LogError { lines } => panic!("{lines:?}"),
-            _ => {},
-        }
-    }
-    link.send(ClientToServerMsg::ClientExited).unwrap();
-    serde_json::from_str(&output.join("\n")).unwrap()
+    serde_json::from_str(&session.query_cli(action)).unwrap()
 }
 fn tabs(session: &TestSession) -> serde_json::Value {
     inventory(
@@ -369,8 +344,9 @@ fn borderless_plugin_and_floating_terminal_explicit_targets_keep_content_focus()
 }
 
 #[test]
-fn traditional_and_compact_bars_keep_existing_rename_prompts() {
-    for bar in ["tab-bar", "compact-bar"] {
+fn top_bar_keeps_existing_rename_prompts() {
+    {
+        let bar = "tab-bar";
         let layout=format!("layout {{\n tab name=\"work\" {{\n pane size=1 borderless=true {{\n plugin location=\"{bar}\";\n }}\n pane name=\"shell-one\" focus=true;\n }}\n }}");
         let (mut session, _) = start(&layout, "", 100);
         for mode in [InputMode::RenameTab, InputMode::RenameSession] {

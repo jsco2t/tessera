@@ -609,40 +609,6 @@ fn session_pane_command(
         });
 }
 
-fn open_session_terminal(env: &PluginEnv, request: zellij_utils::data::SessionTerminalRequest) {
-    let creates_a_session = request.creates_a_session();
-    let mut layout_holder = ConnectToSession {
-        layout: request.layout.clone(),
-        ..Default::default()
-    };
-    if let Some(layout_dir) = env.layout_dir.clone().or_else(default_layout_dir) {
-        layout_holder.apply_layout_dir(&layout_dir);
-    }
-    let cwd = request
-        .cwd
-        .clone()
-        .map(|c| translate_plugin_path(env, c))
-        .or_else(|| creates_a_session.then(|| env.plugin_cwd.clone()));
-    let _ = std::thread::Builder::new()
-        .name("open_session_terminal".to_owned())
-        .spawn(move || {
-            let request = zellij_utils::app_control::OpenWindowRequest {
-                create: request.new_window || request.session_name.is_none(),
-                session: request.session_name,
-                pane_id: request.pane_id.map(|p| match p {
-                    zellij_utils::data::PaneId::Terminal(id) => (id, false),
-                    zellij_utils::data::PaneId::Plugin(id) => (id, true),
-                }),
-                layout: layout_holder.layout,
-                cwd,
-                ..Default::default()
-            };
-            if let Err(e) = crate::desktop_app::open_window(request) {
-                log::info!("The desktop app did not open the session window: {}", e);
-            }
-        });
-}
-
 fn mark_all_seen(env: &PluginEnv, session_name: Option<String>) {
     let _ = env.senders.send_to_screen(ScreenInstruction::MarkAllSeen {
         session: session_name,
@@ -661,10 +627,6 @@ fn get_saved_session_preview(env: &PluginEnv, name: String) {
         });
 }
 
-fn may_change_desktop_integration(location: &RunPluginLocation) -> bool {
-    matches!(location, RunPluginLocation::Zellij(_))
-}
-
 fn remote_connections(env: &PluginEnv, command: zellij_utils::remote::RemoteCommand) {
     let client_id = acting_client(env);
     let _ = env
@@ -672,42 +634,6 @@ fn remote_connections(env: &PluginEnv, command: zellij_utils::remote::RemoteComm
         .send_to_background_jobs(crate::background_jobs::BackgroundJob::Remote(
             crate::remote_service::RemoteJob::Command { client_id, command },
         ));
-}
-
-fn desktop_integration(env: &PluginEnv, request: String) {
-    let lifetime = env.lifetime.clone();
-    let send_plugin_instructions = env.senders.to_plugin.clone();
-    let plugin_id = env.plugin_id;
-    let client_id = acting_client(env);
-    let allowed = may_change_desktop_integration(&env.plugin.location);
-    if !allowed {
-        log_plugin_warning!(
-            "Ignoring a desktop integration request from {}: only built-in plugins may make it",
-            env.plugin.location.display()
-        );
-    }
-    let _ = std::thread::Builder::new()
-        .name("desktop_integration".to_owned())
-        .spawn(move || {
-            let response = if allowed {
-                crate::desktop_app::desktop_integration(&request)
-            } else {
-                zellij_utils::desktop_integration::Response::Error(
-                    "Only built-in plugins may change the desktop integration".to_owned(),
-                )
-                .to_json()
-            };
-            if let Some(sender) = send_plugin_instructions {
-                let _ = sender.send(PluginInstruction::FromComponent {
-                    lifetime: lifetime.clone(),
-                    instruction: Box::new(PluginInstruction::Update(vec![(
-                        Some(plugin_id),
-                        Some(client_id),
-                        Event::DesktopIntegration(response),
-                    )])),
-                });
-            }
-        });
 }
 
 fn register_settings_entry(env: &PluginEnv, title: String) {
@@ -844,7 +770,6 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                     crate::screen::SessionPaneCommand::MarkSeen(pane_id),
                 ),
                 PluginCommand::MarkAllSeen { session_name } => mark_all_seen(env, session_name),
-                PluginCommand::OpenSessionTerminal(request) => open_session_terminal(env, request),
                 PluginCommand::WriteToSessionPane {
                     session_name,
                     pane_id,
@@ -917,7 +842,6 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                 PluginCommand::GetSavedSessionPreview(name) => get_saved_session_preview(env, name),
                 PluginCommand::RegisterSettingsEntry(title) => register_settings_entry(env, title),
                 PluginCommand::UnregisterSettingsEntry => unregister_settings_entry(env),
-                PluginCommand::DesktopIntegration(request) => desktop_integration(env, request),
                 PluginCommand::RemoteConnections(command) => remote_connections(env, command),
                 PluginCommand::RunContextMenuItem(index) => run_context_menu_item(env, index),
                 PluginCommand::ReadConfig => read_config(env),
@@ -1190,15 +1114,9 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                 PluginCommand::RequestPluginPermissions(permissions) => {
                     request_permission(env, permissions)?
                 },
-                PluginCommand::SwitchSession(connect_to_session) => switch_session(
-                    env,
-                    connect_to_session.name,
-                    connect_to_session.tab_position,
-                    connect_to_session.pane_id,
-                    connect_to_session.layout,
-                    connect_to_session.cwd,
-                    connect_to_session.switch_context,
-                )?,
+                PluginCommand::SwitchSession(connect_to_session) => {
+                    switch_session(env, connect_to_session)?
+                },
                 PluginCommand::DeleteDeadSession(session_name) => {
                     delete_dead_session(session_name)?;
                     notify_session_index_changed(env);
@@ -1243,6 +1161,42 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                 PluginCommand::MessageToPlugin(message) => message_to_plugin(env, message)?,
                 PluginCommand::DisconnectOtherClients => disconnect_other_clients(env),
                 PluginCommand::KillSessions(session_list) => kill_sessions(session_list),
+                PluginCommand::PrepareWorktreeSession { session_id } => {
+                    env.respond(HostResponse::Worktree(
+                        prepare_owned_worktree(env, &session_id).map_err(answering_error),
+                    ))
+                    .non_fatal();
+                },
+                PluginCommand::ListRelatedWorktreeSessions => {
+                    let result = current_worktree_source(env).and_then(|source| {
+                        let id = source.session_id.ok_or(
+                            "The source session has no stable identity. Start a Tessera repository session and retry.".to_owned(),
+                        )?;
+                        list_owned_worktrees(Some(&id))
+                    });
+                    env.respond(HostResponse::Worktrees(result.map_err(answering_error)))
+                        .non_fatal();
+                },
+                PluginCommand::ListWorktreeSessions => {
+                    env.respond(HostResponse::Worktrees(
+                        list_owned_worktrees(None).map_err(answering_error),
+                    ))
+                    .non_fatal();
+                },
+                PluginCommand::CreateWorktreeSession { branch } => {
+                    env.respond(HostResponse::Worktree(
+                        create_owned_worktree(env, &branch).map_err(answering_error),
+                    ))
+                    .non_fatal();
+                },
+                PluginCommand::RemoveWorktreeSession { session_id } => {
+                    let result = remove_owned_worktree(&session_id);
+                    if result.is_ok() {
+                        notify_session_index_changed(env);
+                    }
+                    env.respond(HostResponse::UnitResult(result.map_err(answering_error)))
+                        .non_fatal();
+                },
                 PluginCommand::KillSessionsAndReply(session_list) => {
                     kill_sessions_and_reply(env, session_list)
                 },
@@ -4151,15 +4105,22 @@ fn detach(env: &PluginEnv) {
     apply_action!(action, error_msg, env);
 }
 
-fn switch_session(
-    env: &PluginEnv,
-    session_name: Option<String>,
-    tab_position: Option<usize>,
-    pane_id: Option<(u32, bool)>,
-    layout: Option<LayoutInfo>,
-    cwd: Option<PathBuf>,
-    switch_context: Option<zellij_utils::session_history::SwitchContext>,
-) -> Result<()> {
+fn switch_session(env: &PluginEnv, connect: ConnectToSession) -> Result<()> {
+    let ConnectToSession {
+        name: session_name,
+        tab_position,
+        pane_id,
+        layout,
+        cwd,
+        switch_context,
+        managed_worktree_id,
+        remote_url,
+    } = connect;
+    if managed_worktree_id.is_some() && remote_url.is_some() {
+        return Err(anyhow!(
+            "Managed worktree intent must target a local session"
+        ));
+    }
     // pane_id is (id, is_plugin)
     let err_context = || "Failed to switch session".to_string();
     if let Some(LayoutInfo::Stringified(stringified_layout)) = layout.as_ref() {
@@ -4185,6 +4146,7 @@ fn switch_session(
             .map(|c| translate_plugin_path(env, c))
             .or_else(|| Some(env.plugin_cwd.clone()));
         let connect_to_session = ConnectToSession {
+            managed_worktree_id,
             name: session_name,
             tab_position,
             pane_id,
@@ -4196,7 +4158,7 @@ fn switch_session(
                     c.disconnect_others,
                 )
             }),
-            remote_url: None,
+            remote_url,
         };
         env.senders
             .send_to_server(ServerInstruction::SwitchSession(
@@ -4217,6 +4179,141 @@ fn notify_session_index_changed(env: &PluginEnv) {
         .send_to_background_jobs(BackgroundJob::SessionSuggestions(
             SessionSuggestionsJob::IndexChanged,
         ));
+}
+
+fn list_owned_worktrees(
+    source_id: Option<&str>,
+) -> std::result::Result<Vec<zellij_utils::worktrees::WorktreeSession>, String> {
+    let store = zellij_utils::worktrees::WorktreeStore::open_default()?;
+    let mut records = match source_id {
+        Some(id) => store.list_related(id)?,
+        None => store.list()?,
+    };
+    let names = zellij_utils::session_index::SessionIndex::open_default()
+        .and_then(|index| index.registered_names_by_id())
+        .unwrap_or_default();
+    for record in &mut records {
+        record.registered_name = names.get(&record.session_id).cloned();
+        record.registered_parent_name = names.get(&record.parent_id).cloned();
+        if let Some(name) = names.get(&record.session_id) {
+            record.name = name.clone();
+        }
+        if let Some(name) = names.get(&record.parent_id) {
+            record.parent_name = name.clone();
+        }
+        if let Err(error) =
+            store.update_display_names(&record.session_id, &record.name, &record.parent_name)
+        {
+            log::debug!("Could not refresh worktree display names: {}", error);
+        }
+    }
+    Ok(records)
+}
+
+fn current_worktree_source(
+    env: &PluginEnv,
+) -> std::result::Result<zellij_utils::data::SessionInfo, String> {
+    let (sender, receiver) = crossbeam::channel::bounded(1);
+    env.senders
+        .send_to_screen(ScreenInstruction::GetCurrentSessionInfo {
+            response_channel: sender,
+        })
+        .map_err(|e| e.to_string())?;
+    let source = receiver
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|e| e.to_string())?
+        .ok_or(
+            "Cannot read the source session. Retry from an existing Tessera repository session.",
+        )?;
+    // The index is disposable. Repair this live caller's name from its actual
+    // Screen identity after cache loss; never overwrite a conflicting session.
+    if let Some(id) = source.session_id.as_deref() {
+        if let Ok(index) = zellij_utils::session_index::SessionIndex::open_default() {
+            let _ = index.restore_managed_worktree(&source.name, id, &env.plugin_cwd);
+        }
+    }
+    Ok(source)
+}
+
+fn prepare_owned_worktree(
+    env: &PluginEnv,
+    id: &str,
+) -> std::result::Result<zellij_utils::worktrees::WorktreeSession, String> {
+    let source = current_worktree_source(env)?;
+    let source_id = source
+        .session_id
+        .ok_or("The source session has no stable identity. Restart it and try again.".to_owned())?;
+    let store = zellij_utils::worktrees::WorktreeStore::open_default()?;
+    let eligible = store.list_related(&source_id)?;
+    if !eligible.iter().any(|record| record.session_id == id) {
+        return Err("This session has no related worktree. Start a repository session and use n to create one.".into());
+    }
+    let index =
+        zellij_utils::session_index::SessionIndex::open_default().map_err(|e| e.to_string())?;
+    store.prepare_for_open_with(
+        id,
+        |record| {
+            index
+                .restore_managed_worktree_with_status(&record.name, &record.session_id, &record.path)
+                .map_err(|error| format!("Cannot restore this worktree's session identity: {error}. Rename any conflicting session in the navigator and retry; no existing session was replaced."))
+        },
+        |record| {
+            index
+                .delete_registered_id(&record.session_id)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        },
+    )
+}
+
+fn create_owned_worktree(
+    env: &PluginEnv,
+    branch: &str,
+) -> std::result::Result<zellij_utils::worktrees::WorktreeSession, String> {
+    let source = current_worktree_source(env)?;
+    let id = source.session_id.as_deref().ok_or(
+        "The source session has no stable identity. Restart it in a Git repository and try again.",
+    )?;
+    let index =
+        zellij_utils::session_index::SessionIndex::open_default().map_err(|e| e.to_string())?;
+    let cwd = index
+        .get_by_registered_id(id)
+        .map_err(|e| e.to_string())?
+        .and_then(|row| row.context.folder)
+        .unwrap_or_else(|| env.plugin_cwd.clone());
+    zellij_utils::worktrees::WorktreeStore::open_default()?.create_with(
+        &cwd,
+        id,
+        &source.name,
+        branch,
+        |record| {
+            index
+                .register_managed_worktree(&record.name, &record.session_id, &record.path)
+                .map_err(|e| e.to_string())
+        },
+    )
+}
+
+fn remove_owned_worktree(id: &str) -> std::result::Result<(), String> {
+    zellij_utils::worktrees::WorktreeStore::open_default()?.remove_with(id, |record| {
+        // The shared lease proves the runtime has drained. Resolve and delete
+        // by immutable id, so a rename cannot redirect cleanup to another session.
+        let cache = zellij_utils::consts::session_info_folder_for_session(&record.session_id);
+        match std::fs::remove_dir_all(&cache) {
+            Ok(()) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => {
+                return Err(format!(
+                    "Could not remove session cache {}: {e}. Retry cleanup.",
+                    cache.display()
+                ))
+            },
+        }
+        zellij_utils::session_index::SessionIndex::open_default()
+            .and_then(|index| index.delete_registered_id(&record.session_id))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
 }
 
 fn delete_session_index_row(session_name: &str) {
@@ -6568,6 +6665,12 @@ pub(crate) fn check_command_permission(
 
 fn additional_required_permissions(command: &PluginCommand) -> &'static [PermissionType] {
     match command {
+        PluginCommand::SwitchSession(target)
+        | PluginCommand::SwitchSessionAndCloseCurrent(target)
+            if target.remote_url.is_some() =>
+        {
+            &[PermissionType::ManageRemoteConnections]
+        },
         PluginCommand::SetLiveView(Some(view)) if view.target.host.is_some() => &[
             PermissionType::WriteToStdin,
             PermissionType::ManageRemoteConnections,
@@ -6623,8 +6726,6 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         },
         PluginCommand::MarkSessionPaneSeen { .. }
         | PluginCommand::MarkAllSeen { .. }
-        | PluginCommand::OpenSessionTerminal(..)
-        | PluginCommand::DesktopIntegration(..)
         | PluginCommand::ToggleSessionPaneMute { .. }
         | PluginCommand::ToggleSessionPaneIgnoreOutput { .. }
         | PluginCommand::ToggleSessionPaneWatch { .. }
@@ -6735,6 +6836,9 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         | PluginCommand::EmbedMultiplePanes(..)
         | PluginCommand::ReplacePaneWithExistingPane(..)
         | PluginCommand::KillSessions(..)
+        | PluginCommand::PrepareWorktreeSession { .. }
+        | PluginCommand::CreateWorktreeSession { .. }
+        | PluginCommand::RemoveWorktreeSession { .. }
         | PluginCommand::KillSessionsAndReply(..)
         | PluginCommand::DeleteDeadSessionAndReply(..)
         | PluginCommand::DeleteAllDeadSessionsAndReply
@@ -6768,6 +6872,8 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         | PluginCommand::DumpSessionLayout { .. }
         | PluginCommand::GetPanePid { .. }
         | PluginCommand::GetPaneRunningCommand { .. }
+        | PluginCommand::ListRelatedWorktreeSessions
+        | PluginCommand::ListWorktreeSessions
         | PluginCommand::GetPaneCwd { .. }
         | PluginCommand::GenerateRandomName
         | PluginCommand::GetLayoutDir
@@ -7041,16 +7147,109 @@ mod prompt_tests {
     }
 
     #[test]
-    fn only_built_in_plugins_may_change_the_desktop_integration() {
-        assert!(may_change_desktop_integration(&RunPluginLocation::Zellij(
-            PluginTag::new("configuration")
-        )));
-        assert!(!may_change_desktop_integration(&RunPluginLocation::File(
-            PathBuf::from("/tmp/configuration.component")
-        )));
-        assert!(!may_change_desktop_integration(&RunPluginLocation::Remote(
-            "https://example.com/configuration.component".to_owned()
-        )));
+    fn switching_to_a_remote_session_requires_permission_to_use_remote_logins() {
+        for close_current in [false, true] {
+            for remote_url in [None, Some("https://private-host:8082")] {
+                let target = ConnectToSession {
+                    name: Some("destination".to_owned()),
+                    remote_url: remote_url.map(str::to_owned),
+                    ..Default::default()
+                };
+                let command = if close_current {
+                    PluginCommand::SwitchSessionAndCloseCurrent(target)
+                } else {
+                    PluginCommand::SwitchSession(target)
+                };
+                for (permissions, expected) in [
+                    (
+                        vec![],
+                        (
+                            PermissionStatus::Denied,
+                            Some(PermissionType::ChangeApplicationState),
+                        ),
+                    ),
+                    (
+                        vec![PermissionType::ManageRemoteConnections],
+                        (
+                            PermissionStatus::Denied,
+                            Some(PermissionType::ChangeApplicationState),
+                        ),
+                    ),
+                    (
+                        vec![PermissionType::ChangeApplicationState],
+                        if remote_url.is_some() {
+                            (
+                                PermissionStatus::Denied,
+                                Some(PermissionType::ManageRemoteConnections),
+                            )
+                        } else {
+                            (PermissionStatus::Granted, None)
+                        },
+                    ),
+                    (
+                        vec![
+                            PermissionType::ChangeApplicationState,
+                            PermissionType::ManageRemoteConnections,
+                        ],
+                        (PermissionStatus::Granted, None),
+                    ),
+                ] {
+                    let env =
+                        crate::plugins::plugin_tests::plugin_env_with_permissions(&permissions);
+                    assert_eq!(
+                        check_command_permission(&env, &command),
+                        expected,
+                        "{command:?}"
+                    );
+                }
+                let mut builtin = crate::plugins::plugin_tests::plugin_env_with_permissions(&[]);
+                builtin.plugin.location =
+                    RunPluginLocation::Zellij(PluginTag::new("session-manager"));
+                assert_eq!(
+                    check_command_permission(&builtin, &command),
+                    (PermissionStatus::Granted, None)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_remote_switch_without_remote_permission_never_reaches_the_server() {
+        use crate::channels::SenderWithContext;
+        use zellij_utils::diagnostics::ApiCommandOutcome;
+
+        for close_current in [false, true] {
+            let target = ConnectToSession {
+                name: Some("destination".to_owned()),
+                remote_url: Some("https://private-host:8082".to_owned()),
+                ..Default::default()
+            };
+            let command = if close_current {
+                PluginCommand::SwitchSessionAndCloseCurrent(target)
+            } else {
+                PluginCommand::SwitchSession(target)
+            };
+            let mut env = crate::plugins::plugin_tests::plugin_env_with_permissions(&[
+                PermissionType::ChangeApplicationState,
+            ]);
+            let (sender, receiver) = zellij_utils::channels::unbounded();
+            env.senders.to_server = Some(SenderWithContext::new(sender));
+            let server =
+                std::thread::spawn(move || receiver.recv_timeout(Duration::from_secs(1)).is_ok());
+            env.api_trace.set_active(true);
+            run_plugin_command(&mut env, command);
+            assert!(
+                !server.join().unwrap(),
+                "an unauthorized remote switch was dispatched"
+            );
+            let batch = env.api_trace.take_batch(&Default::default()).unwrap();
+            assert_eq!(batch.records.len(), 1);
+            assert_eq!(batch.records[0].outcome, ApiCommandOutcome::Denied);
+            assert_eq!(
+                batch.records[0].permission,
+                Some(PermissionType::ManageRemoteConnections.to_string())
+            );
+        }
     }
 
     #[test]
@@ -7104,6 +7303,64 @@ fn set_live_view_input(env: &PluginEnv, capture: bool) {
 #[cfg(test)]
 mod answer_tests {
     use super::*;
+
+    #[test]
+    fn failed_worktree_commands_are_traced_and_logged_once() {
+        use crate::plugins::error_log::PluginErrorLogs;
+        use zellij_utils::diagnostics::{ApiCommandOutcome, PluginErrorKind};
+
+        for redact in [false, true] {
+            for command in [
+                PluginCommand::PrepareWorktreeSession {
+                    session_id: "missing-worktree".into(),
+                },
+                PluginCommand::CreateWorktreeSession {
+                    branch: "private-branch".into(),
+                },
+                PluginCommand::ListRelatedWorktreeSessions,
+            ] {
+                let mut env = crate::plugins::plugin_tests::plugin_env_with_permissions(&[
+                    PermissionType::ReadApplicationState,
+                    PermissionType::ChangeApplicationState,
+                ]);
+                // No screen channel: fail before accessing the worktree store.
+                let expected_error = current_worktree_source(&env).unwrap_err();
+                env.api_trace.set_redacting(redact);
+                env.api_trace.set_active(true);
+                run_plugin_command(&mut env, command);
+                match &*env.response.borrow() {
+                    HostResponse::Worktree(Err(error)) | HostResponse::Worktrees(Err(error)) => {
+                        assert_eq!(error, &expected_error);
+                    },
+                    response => panic!("expected the original worktree error, got {response:?}"),
+                }
+
+                let batch = env.api_trace.take_batch(&Default::default()).unwrap();
+                assert_eq!(batch.records.len(), 1);
+                let record = &batch.records[0];
+                assert_eq!(record.outcome, ApiCommandOutcome::Failed);
+
+                let mut logs = PluginErrorLogs::default();
+                logs.take(env.plugin_id, env.error_reports.take());
+                let entries: Vec<_> = logs.logs(redact).collect();
+                assert_eq!(entries.len(), 1);
+                let (plugin_id, total, errors) = &entries[0];
+                assert_eq!(*plugin_id, env.plugin_id);
+                assert_eq!(*total, 1);
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0].kind, PluginErrorKind::Failed);
+                assert_eq!(record.message.as_deref(), Some(errors[0].message.as_str()));
+                if redact {
+                    assert!(errors[0]
+                        .message
+                        .contains("the command answered with an error"));
+                    assert!(!errors[0].message.contains(&expected_error));
+                } else {
+                    assert_eq!(errors[0].message, expected_error);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_query_answered_with_an_error_counts_as_failed_once() {

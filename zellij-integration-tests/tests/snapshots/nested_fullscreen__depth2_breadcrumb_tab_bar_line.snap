@@ -2,4 +2,4 @@
 source: zellij-integration-tests/tests/nested_fullscreen.rs
 expression: normalized(&fullscreened).lines().next().unwrap()
 ---
- Tessera (test-0 ▸ test-1)  Tab #1  + 
+ Tessera  NORMAL (test-0 ▸ test-1)  Tab #1  + 

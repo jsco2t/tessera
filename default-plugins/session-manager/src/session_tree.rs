@@ -45,6 +45,7 @@ pub struct SessionTree {
     pub expanded: BTreeSet<String>,
     pub expanded_tabs: BTreeSet<(String, usize)>,
     pub children: BTreeMap<String, Vec<TreeTab>>,
+    pub related_parents: BTreeMap<String, String>,
     pub node: TreeNode,
     pub node_session: String,
     pub offset: usize,
@@ -93,8 +94,20 @@ impl SessionTree {
         recent: usize,
     ) -> Vec<TreeRow> {
         let mut rows = vec![];
-        for (original_index, name, _) in sessions.iter().filter(|(_, _, exited)| !exited) {
-            self.push_session(&mut rows, *original_index, name, 0);
+        let mut seen = BTreeSet::new();
+        for (_, name, _) in sessions.iter().filter(|(_, _, exited)| !exited) {
+            let has_parent = self.related_parents.get(name).is_some_and(|parent| {
+                sessions
+                    .iter()
+                    .any(|(_, candidate, exited)| !exited && candidate == parent)
+            });
+            if !has_parent {
+                self.push_related(&mut rows, sessions, name, 0, &mut seen);
+            }
+        }
+        // Missing parents and malformed cycles must never hide a session.
+        for (_, name, _) in sessions.iter().filter(|(_, _, exited)| !exited) {
+            self.push_related(&mut rows, sessions, name, 0, &mut seen);
         }
         let mut exited: Vec<&(usize, String, bool)> =
             sessions.iter().filter(|(_, _, exited)| *exited).collect();
@@ -133,6 +146,35 @@ impl SessionTree {
             }
         }
         rows
+    }
+
+    fn push_related(
+        &self,
+        rows: &mut Vec<TreeRow>,
+        sessions: &[(usize, String, bool)],
+        name: &str,
+        depth: usize,
+        seen: &mut BTreeSet<String>,
+    ) {
+        if !seen.insert(name.to_owned()) {
+            return;
+        }
+        let Some((index, _, _)) = sessions
+            .iter()
+            .find(|(_, candidate, exited)| !exited && candidate == name)
+        else {
+            return;
+        };
+        self.push_session(rows, *index, name, depth);
+        for (_, child, _) in sessions.iter().filter(|(_, _, exited)| !exited) {
+            if self
+                .related_parents
+                .get(child)
+                .is_some_and(|parent| parent == name)
+            {
+                self.push_related(rows, sessions, child, depth + 1, seen);
+            }
+        }
     }
 
     fn push_session(

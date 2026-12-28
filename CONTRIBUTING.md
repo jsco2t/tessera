@@ -47,26 +47,23 @@ definitions; `cargo xtask build` retains its optimized development profile.
 
 | Family | Targets | Purpose |
 | --- | --- | --- |
-| Build and run | `build`, `build-release`, `build-cli`, `build-check`, `build-e2e`, `run` | Build default binaries, CLI-only or SSH-test binaries; check workspace targets; launch Tessera. |
-| Test | `test`, `test-unit`, `test-integration`, `test-integration-debug`, `test-desktop`, `test-e2e`, `test-smoke`, `test-packaging`, `test-fish` | Choose unit, whole-app, desktop, SSH, PTY, packaging or shell integration coverage. |
+| Build and run | `build`, `build-release`, `build-check`, `build-e2e`, `run` | Build Tessera or its SSH test binary, check workspace targets, or launch in the current terminal. |
+| Test | `test`, `test-unit`, `test-integration`, `test-integration-debug`, `test-e2e`, `test-smoke`, `test-packaging`, `test-fish` | Choose unit, whole-app, SSH, PTY, packaging or shell integration coverage. |
 | Lint and format | `lint`, `lint-format`, `lint-clippy`, `format` | Check formatting and Clippy, or explicitly apply formatting. |
 | Dependencies | `dependencies`, `dependencies-tools`, `dependencies-test` | Fetch locked Rust dependencies; install toolchain format/lint components or cargo-nextest. |
-| Generate | `generate-proto`, `generate-manpages`, `generate-icons` | Regenerate protocol bindings, man pages or application artwork. |
+| Generate | `generate-proto`, `generate-manpages`, `generate-icons` | Regenerate protocol bindings, man pages, or installer and project artwork. |
 | Clean | `clean`, `clean-release` | Remove Cargo artifacts, optionally only the release profile. |
 
-`make build` produces `target/debug/tessera` and `tessera-terminal` (with `.exe`
-on Windows). `make build-release` uses `target/release`. Native components are
-linked automatically. `build-cli` omits the desktop terminal while keeping
-vendored curl. `CARGO_TARGET_DIR` selects another output directory and is also
-used by the smoke, packaging and Fish targets.
+`make build` produces `target/debug/tessera` (with `.exe` on Windows).
+`make build-release` uses `target/release`. Cargo links bundled components
+automatically. `CARGO_TARGET_DIR` also controls the output directory used by
+the smoke, packaging and Fish targets.
 
 `make test` aliases `test-unit`: it tests workspace crates while excluding the
 whole-app integration package. Ordinary ignored tests stay ignored. Integration
-targets require **cargo-nextest** to keep each case in its own process; install it
-with `make dependencies-test`. They reuse xtask's optimized development profile;
-`test-integration-debug` uses the ordinary debug profile. Desktop tests require
-Linux, Xvfb and the desktop libraries described in the CI workflow; `test-desktop`
-requires that environment rather than silently accepting skipped desktop cases.
+targets require **cargo-nextest** to keep each case in its own process. Install
+it with `make dependencies-test`. They use xtask's optimized development profile
+by default. `test-integration-debug` uses the ordinary debug profile.
 
 `test-e2e` builds the platform-specific test binary and runs the **five active root
 SSH cases**. Start the disposable Docker or Podman SSH container as described
@@ -84,7 +81,7 @@ make build-release CARGO_FLAGS='--locked --offline'
 make run ARGS='--session work'
 make test TEST_ARGS='socket_recovery_keeps_the_tessera_namespace --nocapture'
 make test-unit TEST_SCOPE='-p zellij-utils --lib'
-make test-integration ARGS="--test app_panel"
+make test-integration ARGS="--test remote_machines"
 make lint-clippy ARGS='-p zellij-utils'
 make test-fish FISH=/path/to/fish
 make test-smoke CARGO_TARGET_DIR=/tmp/tessera-build
@@ -123,17 +120,14 @@ using `without_plugin` and a descriptor under the same name.
 Plain `cargo build` uses checked-in protocol definitions. `protoc` is required for
 `cargo x proto`, the `regenerate_protobuf` feature, and xtask workflows when protocol
 sources are newer than generated files.
-The `terminal` and `vendored_curl` features are optional and
-may be dropped with `--no-default-features`.
+Use `--no-default-features` to build without vendored curl.
 
 ### Linux release builds
 
-The Linux releases ship two builds per architecture. The `*-unknown-linux-musl` builds are
-fully static and run anywhere, but cannot open the desktop terminal, because a static binary
-cannot load Wayland, X11, OpenGL or fontconfig. The `*-unknown-linux-gnu` builds can, and still
-start on machines without those libraries. They are built against glibc 2.17 with
-[`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild), so they run on practically
-every glibc-based distribution. To build one locally, install `zig` and
+The Linux releases ship two builds per architecture. The
+`*-unknown-linux-musl` builds are static. The `*-unknown-linux-gnu` builds
+link against glibc 2.17 for compatibility with glibc-based distributions.
+To build one locally, install `zig` and
 `cargo install --locked cargo-zigbuild`, then run:
 
 ```sh

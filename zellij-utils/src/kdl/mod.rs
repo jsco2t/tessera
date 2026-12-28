@@ -31,7 +31,6 @@ use crate::input::options::{
 use crate::input::permission::{GrantedPermission, PermissionCache};
 use crate::input::plugins::PluginAliases;
 use crate::input::session_suggestions::SessionSuggestionsConfig;
-use crate::input::terminal::TerminalConfig;
 use crate::input::theme::{
     FrameConfig, TerminalColors, Theme, Themes, UiConfig, TERMINAL_COLOR_NAMES,
 };
@@ -134,8 +133,6 @@ pub fn action_without_arguments(
         "GoToPreviousSession" => Ok(Action::GoToPreviousSession),
         "GoToNextSession" => Ok(Action::GoToNextSession),
         "GoToNextAttention" => Ok(Action::GoToNextAttention),
-        "ToggleTrayIcon" => Ok(Action::ToggleTrayIcon),
-        "OpenSessionInTerminal" => Ok(Action::OpenSessionInTerminal),
         "ToggleMirrorResize" => Ok(Action::ToggleMirrorResize),
         "MarkPaneSeen" => Ok(Action::MarkPaneSeen {
             session: None,
@@ -410,11 +407,27 @@ macro_rules! keys_from_kdl {
     };
 }
 
+#[doc(hidden)]
+pub fn is_retired_desktop_action(node: &KdlNode) -> bool {
+    // Accept these names only while reading existing user configuration.
+    matches!(
+        node.name().value(),
+        "ToggleTrayIcon" | "OpenSessionInTerminal" | "PasteFromClipboardByPaneId"
+    )
+}
+
+fn has_only_retired_desktop_actions(node: &KdlNode) -> bool {
+    node.children().is_some_and(|children| {
+        !children.nodes().is_empty() && children.nodes().iter().all(is_retired_desktop_action)
+    })
+}
+
 #[macro_export]
 macro_rules! actions_from_kdl {
     ( $kdl_node:expr, $config_options:expr ) => {
         kdl_children_nodes_or_error!($kdl_node, "no actions found for key_block")
             .iter()
+            .filter(|node| !$crate::kdl::is_retired_desktop_action(node))
             .map(|kdl_action| Action::try_from((kdl_action, $config_options)))
             .collect::<Result<_, _>>()?
     };
@@ -487,11 +500,28 @@ impl Action {
         action_node: &KdlNode,
     ) -> Result<Self, ConfigError> {
         match action_name {
-            "Write" => Ok(Action::Write {
-                key_with_modifier: None,
-                bytes,
-                is_kitty_keyboard_protocol: false,
-            }),
+            "Write" => {
+                let key_with_modifier = action_node
+                    .children()
+                    .and_then(|children| children.get("key"))
+                    .map(|key_node| {
+                        let key = key_node
+                            .get(0)
+                            .and_then(|entry| entry.value().as_string())
+                            .ok_or_else(|| {
+                                kdl_parsing_error!("Expected a key as a string".into(), key_node)
+                            })?;
+                        key.parse().map_err(|error| {
+                            kdl_parsing_error!(format!("Invalid key: {error}"), key_node)
+                        })
+                    })
+                    .transpose()?;
+                Ok(Action::Write {
+                    key_with_modifier,
+                    bytes,
+                    is_kitty_keyboard_protocol: false,
+                })
+            },
             "PaneNameInput" => Ok(Action::PaneNameInput { input: bytes }),
             "TabNameInput" => Ok(Action::TabNameInput { input: bytes }),
             "SessionNameInput" => Ok(Action::SessionNameInput { input: bytes }),
@@ -693,13 +723,23 @@ impl Action {
         match self {
             Action::Quit => Some(KdlNode::new("Quit")),
             Action::Write {
-                key_with_modifier: _key,
+                key_with_modifier,
                 bytes,
-                is_kitty_keyboard_protocol: _is_kitty,
+                is_kitty_keyboard_protocol,
             } => {
                 let mut node = KdlNode::new("Write");
                 for byte in bytes {
                     node.push(KdlValue::Base10(*byte as i64));
+                }
+                if let Some(key) = key_with_modifier
+                    .as_ref()
+                    .filter(|_| !is_kitty_keyboard_protocol)
+                {
+                    let mut key_node = KdlNode::new("key");
+                    key_node.push(key.to_kdl());
+                    let mut children = KdlDocument::new();
+                    children.nodes_mut().push(key_node);
+                    node.set_children(children);
                 }
                 Some(node)
             },
@@ -1496,8 +1536,6 @@ impl Action {
             Action::GoToPreviousSession => Some(KdlNode::new("GoToPreviousSession")),
             Action::GoToNextSession => Some(KdlNode::new("GoToNextSession")),
             Action::GoToNextAttention => Some(KdlNode::new("GoToNextAttention")),
-            Action::ToggleTrayIcon => Some(KdlNode::new("ToggleTrayIcon")),
-            Action::OpenSessionInTerminal => Some(KdlNode::new("OpenSessionInTerminal")),
             Action::ToggleMirrorResize => Some(KdlNode::new("ToggleMirrorResize")),
             Action::MarkPaneSeen {
                 session: None,
@@ -1525,7 +1563,6 @@ impl Action {
             | Action::IgnorePaneOutputByPaneId { pane_id }
             | Action::WatchPaneByPaneId { pane_id }
             | Action::HideBarByPaneId { pane_id }
-            | Action::PasteFromClipboardByPaneId { pane_id }
             | Action::ToggleStackListOrientationByPaneId { pane_id }
             | Action::StartRenamePaneByPaneId { pane_id } => {
                 let name = match self {
@@ -1540,7 +1577,6 @@ impl Action {
                     Action::IgnorePaneOutputByPaneId { .. } => "IgnorePaneOutputByPaneId",
                     Action::WatchPaneByPaneId { .. } => "WatchPaneByPaneId",
                     Action::HideBarByPaneId { .. } => "HideBarByPaneId",
-                    Action::PasteFromClipboardByPaneId { .. } => "PasteFromClipboardByPaneId",
                     Action::ToggleStackListOrientationByPaneId { .. } => {
                         "ToggleStackListOrientationByPaneId"
                     },
@@ -1995,8 +2031,6 @@ impl TryFrom<(&KdlNode, &Options)> for Action {
             | "GoToPreviousSession"
             | "GoToNextSession"
             | "GoToNextAttention"
-            | "ToggleTrayIcon"
-            | "OpenSessionInTerminal"
             | "ToggleMirrorResize"
             | "MarkPaneSeen" => {
                 parse_kdl_action_arguments!(action_name, action_arguments, kdl_action)
@@ -2738,7 +2772,6 @@ impl TryFrom<(&KdlNode, &Options)> for Action {
             | "IgnorePaneOutputByPaneId"
             | "WatchPaneByPaneId"
             | "HideBarByPaneId"
-            | "PasteFromClipboardByPaneId"
             | "ToggleStackListOrientationByPaneId"
             | "StartRenamePaneByPaneId" => {
                 let entry = action_arguments.first().ok_or_else(|| {
@@ -2774,7 +2807,6 @@ impl TryFrom<(&KdlNode, &Options)> for Action {
                     "IgnorePaneOutputByPaneId" => Action::IgnorePaneOutputByPaneId { pane_id },
                     "WatchPaneByPaneId" => Action::WatchPaneByPaneId { pane_id },
                     "HideBarByPaneId" => Action::HideBarByPaneId { pane_id },
-                    "PasteFromClipboardByPaneId" => Action::PasteFromClipboardByPaneId { pane_id },
                     "ToggleStackListOrientationByPaneId" => {
                         Action::ToggleStackListOrientationByPaneId { pane_id }
                     },
@@ -3261,6 +3293,9 @@ macro_rules! kdl_get_int_entry {
 
 impl Options {
     pub fn from_kdl(kdl_options: &KdlDocument) -> Result<Self, ConfigError> {
+        let reconnect_to_previous_session =
+            kdl_property_first_arg_as_bool_or_error!(kdl_options, "reconnect_to_previous_session")
+                .map(|(v, _)| v);
         let on_force_close =
             match kdl_property_first_arg_as_string_or_error!(kdl_options, "on_force_close") {
                 Some((string, entry)) => Some(OnForceClose::from_str(string).map_err(|_| {
@@ -3551,6 +3586,7 @@ impl Options {
                 .map(|(v, _)| v);
 
         Ok(Options {
+            reconnect_to_previous_session,
             window_title_hostname,
             simplified_ui,
             theme,
@@ -3803,8 +3839,9 @@ impl Options {
     }
     fn default_mode_to_kdl(&self, add_comments: bool) -> Option<KdlNode> {
         let comment_text = format!(
-            "{}\n{}\n{}\n{}",
-            " ", "// Choose the base input mode of tessera.", "// Default: normal", "// "
+            "{}\n{}",
+            " ",
+            "// With custom keybindings, choose the base input mode Tessera uses after startup."
         );
 
         let create_node = |default_mode: &InputMode| -> KdlNode {
@@ -3819,7 +3856,7 @@ impl Options {
             }
             Some(node)
         } else if add_comments {
-            let mut node = create_node(&InputMode::Locked);
+            let mut node = create_node(&InputMode::Normal);
             node.set_leading(format!("{}\n// ", comment_text));
             Some(node)
         } else {
@@ -4021,6 +4058,24 @@ impl Options {
         } else {
             None
         }
+    }
+    fn reconnect_to_previous_session_to_kdl(&self, add_comments: bool) -> Option<KdlNode> {
+        if self.reconnect_to_previous_session.is_none() && !add_comments {
+            return None;
+        }
+        let mut node = KdlNode::new("reconnect_to_previous_session");
+        node.push(KdlValue::Bool(
+            self.reconnect_to_previous_session.unwrap_or(false),
+        ));
+        if add_comments {
+            let commented = if self.reconnect_to_previous_session.is_none() {
+                "// "
+            } else {
+                ""
+            };
+            node.set_leading(format!("\n// Reconnect to the most recently used available prior local session after disconnection or closure.\n// Disabled by default. History lasts for this client process (up to 20 sessions).\n// Deliberate Quit/Detach still exit to the terminal. See docs/session-reconnection.md.\n{commented}"));
+        }
+        Some(node)
     }
     fn window_title_hostname_to_kdl(&self, add_comments: bool) -> Option<KdlNode> {
         if self.window_title_hostname.is_none() && !add_comments {
@@ -4676,7 +4731,7 @@ impl Options {
             "{}\n{}\n{}\n{}",
             " ",
             "// An extra key that gives typing back to a plugin while a live pane view inside it is taking the keyboard",
-            "// Default: not set, Alt Enter, the inbox key or a click outside always do it (a key written twice means pressing it twice quickly)",
+            "// Default: not set, Alt Enter, the Status key or a click outside always do it (a key written twice means pressing it twice quickly)",
             "// ",
         );
 
@@ -4901,7 +4956,7 @@ impl Options {
         let comment_text = format!(
             "{}\n{}\n{}\n{}",
             " ",
-            "// Whether to offer the desktop integration setup screen when a new session starts",
+            "// Whether to offer the keybinding chooser when writing the first configuration file",
             "// Default: true",
             "// ",
         );
@@ -4982,7 +5037,7 @@ impl Options {
             "{}\n{}\n{}",
             " ",
             "// Whether scrolling a pane implicitly enters and exits Scroll mode",
-            "// default is true",
+            "// Tessera keeps the current input mode while scrolling by default.",
         );
 
         let create_node = |node_value: bool| -> KdlNode {
@@ -5416,7 +5471,7 @@ impl Options {
             "session_indicator",
             self.session_indicator,
             &[
-                "// Whether to show the other sessions indicator in the tab bar and compact bar",
+                "// Whether to show the other sessions indicator in the tab bar and sidebar",
                 "// default is true",
             ],
             false,
@@ -5474,7 +5529,7 @@ impl Options {
             "// Options:",
             "//   - \"none\" (Default)",
             "//   - \"all\"",
-            "//   - one or more bar names, eg. \"tab-bar\" \"status-bar\"",
+            "//   - one or more bar names, eg. \"tab-bar\" \"sidebar\"",
             "// ",
         ]
         .join("\n");
@@ -5570,6 +5625,9 @@ impl Options {
         }
         if let Some(mouse_mode) = self.mouse_mode_to_kdl(add_comments) {
             nodes.push(mouse_mode);
+        }
+        if let Some(reconnect) = self.reconnect_to_previous_session_to_kdl(add_comments) {
+            nodes.push(reconnect);
         }
         if let Some(window_title_hostname) = self.window_title_hostname_to_kdl(add_comments) {
             nodes.push(window_title_hostname);
@@ -5971,6 +6029,9 @@ impl KeybindChanges {
         let all_nodes = kdl_children_nodes_or_error!(block, "no keybinding block for mode");
         for key_block in all_nodes.iter().filter(|n| kdl_name!(n) == "bind") {
             let keys = KeybindChanges::keys_with_text(key_block, key_text)?;
+            if has_only_retired_desktop_actions(key_block) {
+                continue;
+            }
             let actions: Vec<Action> = actions_from_kdl!(key_block, config_options);
             for key in keys {
                 changes.bind(input_mode, key, actions.clone());
@@ -6165,7 +6226,11 @@ fn mouse_binding_from_kdl(
         })?),
         None => None,
     };
-    let nodes = kdl_children_nodes_or_error!(key_block, "no actions found for the mouse binding");
+    let nodes: Vec<_> =
+        kdl_children_nodes_or_error!(key_block, "no actions found for the mouse binding")
+            .iter()
+            .filter(|node| !is_retired_desktop_action(node))
+            .collect();
     let is_behaviour = |node: &KdlNode| {
         let name = kdl_name!(node);
         MouseBehaviour::is_behaviour_name(name)
@@ -6333,6 +6398,9 @@ impl MousebindChanges {
         let all_nodes = kdl_children_nodes_or_error!(block, "no mouse binding block for mode");
         for key_block in all_nodes.iter().filter(|n| kdl_name!(n) == "bind") {
             let triggers = mouse_triggers_with_text(key_block, key_text)?;
+            if has_only_retired_desktop_actions(key_block) {
+                continue;
+            }
             let binding = mouse_binding_from_kdl(key_block, config_options)?;
             if let Some(behaviour) = binding.as_behaviour() {
                 if let Some(trigger) = triggers
@@ -6799,9 +6867,11 @@ impl Config {
         if let Some(default_mode) = config_options.default_mode {
             config.keybinds_layers.config_default_mode = Some(default_mode);
         }
+        let specifies_default_mode = config_options.default_mode.is_some();
         config.options = config.options.merge(config_options);
-        let mut should_resolve_keybinds =
-            !base_was_given || config.options.keybinds_dir != previous_keybinds_dir;
+        let mut should_resolve_keybinds = !base_was_given
+            || specifies_default_mode
+            || config.options.keybinds_dir != previous_keybinds_dir;
 
         if let Some(kdl_keybinds) = kdl_config.get("keybinds") {
             let selection = KeybindsSelection::from_kdl(kdl_keybinds, &config.options)?;
@@ -6845,10 +6915,6 @@ impl Config {
         }
         if should_resolve_keybinds {
             config.resolve_keybinds();
-        }
-        if let Some(window_config) = kdl_config.get("terminal") {
-            let config_window = TerminalConfig::from_kdl(window_config)?;
-            config.terminal = config.terminal.merge(config_window);
         }
         if let Some(session_suggestions_config) = kdl_config.get("session_suggestions") {
             let session_suggestions =
@@ -6898,10 +6964,6 @@ impl Config {
             document.nodes_mut().push(context_menu);
         }
 
-        if let Some(window) = self.terminal.to_kdl() {
-            document.nodes_mut().push(window);
-        }
-
         if let Some(session_suggestions) = self.session_suggestions.to_kdl() {
             document.nodes_mut().push(session_suggestions);
         }
@@ -6942,6 +7004,11 @@ impl ContextMenuConfig {
                 let mut statements = vec![];
                 if let Some(entry_nodes) = kdl_children_nodes!(section_node) {
                     for entry_node in entry_nodes {
+                        if kdl_name!(entry_node) == "item"
+                            && has_only_retired_desktop_actions(entry_node)
+                        {
+                            continue;
+                        }
                         statements.push(Self::statement_from_kdl(entry_node, config_options)?);
                     }
                 }
@@ -7034,6 +7101,7 @@ impl ContextMenuConfig {
                     "no actions found for context_menu item"
                 )
                 .iter()
+                .filter(|node| !is_retired_desktop_action(node))
                 .map(|kdl_action| ContextMenuAction::from_kdl(kdl_action, config_options))
                 .collect::<Result<_, _>>()?;
                 let toggled_label = entry_node
@@ -8983,14 +9051,54 @@ fn can_bind_toggle_session_card_and_write_it_back() {
 }
 
 #[test]
-fn can_bind_the_seen_and_tray_actions_and_write_them_back() {
+fn old_desktop_actions_do_not_replace_terminal_bindings_or_menu_items() {
+    let config = Config::from_kdl(
+        r#"
+            terminal { font_size "unused"; }
+            attention { tray_icon "unused"; host_status false; }
+            keybinds {
+                normal {
+                    bind "F8" { ToggleTrayIcon; Detach; }
+                    bind "F9" { OpenSessionInTerminal; }
+                }
+            }
+            context_menu {
+                pane clear-defaults=true {
+                    item "Retired" { PasteFromClipboardByPaneId; }
+                    item "Current" { OpenSessionInTerminal; CloseFocusByPaneId; }
+                }
+            }
+        "#,
+        None,
+    )
+    .unwrap();
+    let key = |number| KeyWithModifier::new(BareKey::F(number));
+    assert_eq!(
+        config
+            .keybinds
+            .get_actions_for_key_in_mode(&InputMode::Normal, &key(8)),
+        Some(&vec![Action::Detach])
+    );
+    assert!(config
+        .keybinds
+        .get_actions_for_key_in_mode(&InputMode::Normal, &key(9))
+        .is_none());
+    assert!(!config.attention.host_status());
+    assert!(matches!(
+        config.context_menu.section("pane").map(Vec::as_slice),
+        Some([ContextMenuEntry::Item { actions, .. }])
+            if actions == &[ContextMenuAction::ClickedPane(ClickedPaneAction::CloseFocus)]
+    ));
+}
+
+#[test]
+fn can_bind_the_seen_actions_and_write_them_back() {
     let fake_config = r#"
         keybinds {
             normal {
                 bind "Alt 1" { MarkPaneSeen; }
                 bind "Alt 2" { MarkAllSeen; }
                 bind "Alt 3" { MarkAllSeen this_session=true; }
-                bind "Alt 4" { ToggleTrayIcon; }
             }
         }"#;
     let document: KdlDocument = fake_config.parse().unwrap();
@@ -9022,7 +9130,6 @@ fn can_bind_the_seen_and_tray_actions_and_write_them_back() {
                 this_session: true,
             },
         ),
-        ('4', Action::ToggleTrayIcon),
     ];
     for (character, action) in expected {
         let key = KeyWithModifier::new(BareKey::Char(character)).with_alt_modifier();
@@ -10827,6 +10934,28 @@ fn context_menu_rejects_unknown_sections_and_entries() {
 }
 
 #[test]
+fn write_action_round_trips_an_optional_key() {
+    let options = Options::default();
+    for (source, key) in [
+        ("Write 0", None),
+        (r#"Write 0 { key "Ctrl Space"; }"#, Some("Ctrl Space")),
+    ] {
+        let node: KdlNode = source.parse().unwrap();
+        let action = Action::try_from((&node, &options)).unwrap();
+        assert_eq!(
+            action,
+            Action::Write {
+                key_with_modifier: key.map(|key| key.parse().unwrap()),
+                bytes: vec![0],
+                is_kitty_keyboard_protocol: false,
+            },
+        );
+        let serialized: KdlNode = action.to_kdl().unwrap().to_string().parse().unwrap();
+        assert_eq!(Action::try_from((&serialized, &options)).unwrap(), action);
+    }
+}
+
+#[test]
 fn context_menu_to_kdl_round_trip() {
     let context_menu = context_menu_from(
         r#"
@@ -11256,6 +11385,55 @@ fn the_default_config_offers_to_hide_and_show_bars_in_the_right_click_menu() {
         &config.context_menu.common,
         &ContextMenuAction::Action(Box::new(Action::ShowBars))
     ));
+}
+
+#[test]
+fn previous_session_reconnect_config_parses_round_trips_and_merges() {
+    for (source, expected) in [
+        (
+            "reconnect_to_previous_session true",
+            serde_json::json!(true),
+        ),
+        (
+            "reconnect_to_previous_session false",
+            serde_json::json!(false),
+        ),
+        ("", serde_json::Value::Null),
+    ] {
+        let options = Options::from_kdl(&source.parse().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&options).unwrap()["reconnect_to_previous_session"],
+            expected
+        );
+        let mut serialized = KdlDocument::new();
+        serialized.nodes_mut().extend(options.to_kdl(false));
+        let round_trip = Options::from_kdl(&serialized).unwrap();
+        assert_eq!(
+            serde_json::to_value(round_trip).unwrap()["reconnect_to_previous_session"],
+            expected
+        );
+    }
+    let enabled =
+        Options::from_kdl(&"reconnect_to_previous_session true".parse().unwrap()).unwrap();
+    let disabled =
+        Options::from_kdl(&"reconnect_to_previous_session false".parse().unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(enabled.merge(disabled)).unwrap()["reconnect_to_previous_session"],
+        false
+    );
+}
+
+#[test]
+fn previous_session_reconnect_config_rejects_non_boolean_values() {
+    for source in [
+        "reconnect_to_previous_session \"true\"",
+        "reconnect_to_previous_session 1",
+    ] {
+        assert!(
+            Options::from_kdl(&source.parse().unwrap()).is_err(),
+            "{source}"
+        );
+    }
 }
 
 #[test]

@@ -111,7 +111,7 @@ fn collapsed_sidebar_rename_can_cancel_without_changing_the_name() {
     ready(&zellij);
     enter_sidebar(&zellij);
     select_session_item(&zellij, zellij.session_name(), 1);
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size("sidebar collapses for rename", |cols, _| cols == 116);
     zellij.send_stdin(b"r");
     zellij.wait_until("collapsed sidebar has a full rename prompt", |grid| {
@@ -122,7 +122,7 @@ fn collapsed_sidebar_rename_can_cancel_without_changing_the_name() {
     zellij.wait_until("cancel restores sidebar focus", |grid| {
         !grid.contains("New tab name") && grid.cursor.is_none()
     });
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     zellij.wait_until("original name survives cancellation", |grid| {
         sidebar_text(grid, 22).contains("shell-one")
     });
@@ -201,6 +201,7 @@ fn sidebar_manual_help_and_tmux_bindings_use_the_focused_context() {
             }
         }
         tmux clear-defaults=true {
+            bind "h" { MoveFocus "Left"; SwitchToMode "Normal"; }
             bind "r" { SwitchToMode "Normal"; }
             bind "c" { MoveFocus "Right"; SwitchToMode "Normal"; }
         }
@@ -211,8 +212,14 @@ fn sidebar_manual_help_and_tmux_bindings_use_the_focused_context() {
     select_session_item(&zellij, zellij.session_name(), 0);
     zellij.send_stdin(&keys::ctrl('y'));
     zellij.wait_until(
-        "manual sidebar help lists both local actions without focus",
-        |grid| grid.contains("Rename") && grid.contains("Create tab") && grid.cursor.is_none(),
+        "manual sidebar help lists session navigation and activation alongside local actions",
+        |grid| {
+            grid.contains("Rename")
+                && grid.contains("Create tab")
+                && grid.contains("wraps")
+                && grid.contains("Activate selected")
+                && grid.cursor.is_none()
+        },
     );
     zellij.send_stdin(&keys::ctrl('y'));
     zellij.main_client().send_action(Action::SwitchToMode {
@@ -266,22 +273,12 @@ fn sidebar_last_content_exit_closes_all_clients() {
 
 #[test]
 fn sidebar_last_content_close_focus_and_explicit_tab_close_exit() {
-    for (collapsed, close_tab, legacy) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-    ] {
-        let layout = if legacy {
-            SIDEBAR_LAYOUT.replace("zellij:bars", "zellij:compact-bar")
-        } else {
-            SIDEBAR_LAYOUT.to_owned()
-        };
-        let (mut zellij, terminal) = start(&layout, "");
+    for (collapsed, close_tab) in [(false, false), (true, false), (false, true)] {
+        let (mut zellij, terminal) = start(SIDEBAR_LAYOUT, "");
         ready(&zellij);
         if collapsed {
             enter_sidebar(&zellij);
-            zellij.send_stdin(&keys::TAB);
+            zellij.send_stdin(&keys::SHIFT_TAB);
             terminal.wait_for_size("sidebar collapsed before close", |cols, _| cols == 116);
             zellij.main_client().send_action(Action::MoveFocus {
                 direction: Direction::Right,
@@ -303,8 +300,7 @@ fn sidebar_last_content_close_focus_and_explicit_tab_close_exit() {
 fn sidebar_empty_tab_closes_and_preserves_other_content_tab() {
     let (mut zellij, first) = start(SIDEBAR_LAYOUT, "");
     ready(&zellij);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second = zellij.expect_pty_spawn();
     second.output(b"$ SECOND");
     zellij.wait_until("second tab ready", |grid| grid.contains("SECOND"));
@@ -422,7 +418,6 @@ layout {
             }
             children
         }
-        pane size=1 borderless=true { plugin location="status-bar"; }
     }
     tab name="work" { pane name="shell-one" focus=true; }
 }
@@ -431,17 +426,14 @@ layout {
 const WITH_CONTEXTUAL_HELP: &str = r#"
 layout {
     default_tab_template {
+        pane size=1 borderless=true {
+            plugin location="tab-bar" { contextual_help true; }
+        }
         pane split_direction="vertical" {
             pane size=22 borderless=true {
                 plugin location="zellij:bars" { role "sidebar"; }
             }
             children
-        }
-        pane size=1 borderless=true {
-            plugin location="compact-bar" {
-                contextual_help true
-                contextual_help_delay_ms 0
-            }
         }
     }
     tab name="work" { pane name="shell-one" focus=true; }
@@ -477,6 +469,196 @@ fn sidebar_text(grid: &GridSnapshot, width: usize) -> String {
         .join("\n")
 }
 
+fn session_rows(grid: &GridSnapshot, width: usize) -> Vec<usize> {
+    let text = sidebar_text(grid, width);
+    let start = if width > 4 {
+        let Some(heading) = text.lines().position(|line| line.contains("Sessions (")) else {
+            return vec![];
+        };
+        heading + 1
+    } else {
+        4
+    };
+    // These fixtures use TestRunner's test-N session names and a tab named work.
+    text.lines()
+        .enumerate()
+        .skip(start)
+        .filter(|(_, line)| {
+            if width > 4 {
+                line.contains("test-")
+            } else {
+                line.starts_with('t')
+            }
+        })
+        .map(|(row, _)| row)
+        .collect()
+}
+
+#[test]
+fn tab_session_native_input_skips_children_wraps_and_handles_list_changes() {
+    let background = TestRunner::new(SIZE)
+        .with_layout(LayoutInfo::Stringified(
+            SIDEBAR_LAYOUT.replace("shell-one", "peer-shell"),
+        ))
+        .skip_concurrency_slot()
+        .start_in_background();
+    background.expect_pty_spawn().output(b"peer ready");
+    let (mut zellij, terminal) = start(SIDEBAR_LAYOUT, "");
+    let grid = zellij.wait_until("both expanded session trees are displayed", |grid| {
+        sidebar_text(grid, 22).contains("peer-shell") && grid.contains("shell-one")
+    });
+    assert_eq!(session_rows(&grid, 22).len(), 2);
+    zellij.send_stdin(&keys::TAB);
+    terminal.wait_for_stdin(
+        "Tab retains terminal input outside sidebar focus",
+        |bytes| bytes.ends_with(b"\t"),
+    );
+    enter_sidebar(&zellij);
+    let selected = zellij.snapshot().cell_style(1, 3).background;
+    for compact in [false, true] {
+        let width = if compact { 4 } else { 22 };
+        if compact {
+            zellij.send_stdin(b"\x1b[Z");
+            terminal.wait_for_size("Shift-Tab collapses without changing session", |cols, _| {
+                cols == 116
+            });
+        }
+        zellij.send_stdin(b"\x1b[H");
+        for index in [0, 1, 0, 1] {
+            zellij.send_stdin(&keys::TAB);
+            zellij.wait_until(
+                "Tab selects each session in displayed order and wraps",
+                |grid| {
+                    let rows = session_rows(grid, width);
+                    rows.len() == 2
+                        && grid.cursor.is_none()
+                        && grid
+                            .cell_style(usize::from(!compact), rows[index])
+                            .background
+                            == selected
+                        && grid
+                            .cell_style(usize::from(!compact), rows[1 - index])
+                            .background
+                            != selected
+                },
+            );
+        }
+        zellij.send_stdin(&keys::DOWN); // A tab child of the second session.
+        zellij.send_stdin(&keys::TAB);
+        zellij.wait_until(
+            "Tab skips remaining children and wraps to the first session",
+            |grid| {
+                grid.cell_style(usize::from(!compact), session_rows(grid, width)[0])
+                    .background
+                    == selected
+            },
+        );
+        if !compact {
+            let peer = zellij.attach_client(SIZE);
+            peer.send_action(Action::MoveFocus {
+                direction: Direction::Left,
+            });
+            peer.send_action(Action::SwitchToMode {
+                input_mode: InputMode::Normal,
+            });
+            peer.wait_until("peer focuses its own sidebar", |grid| grid.cursor.is_none());
+            zellij.send_stdin(&keys::TAB);
+            zellij.wait_until("first client selects second session", |grid| {
+                grid.cell_style(1, session_rows(grid, 22)[1]).background == selected
+            });
+            peer.send_stdin(&keys::TAB);
+            peer.wait_until(
+                "peer starts from its independent Status selection",
+                |grid| grid.cell_style(1, session_rows(grid, 22)[0]).background == selected,
+            );
+            assert_eq!(
+                zellij
+                    .snapshot()
+                    .cell_style(1, session_rows(&zellij.snapshot(), 22)[1])
+                    .background,
+                selected
+            );
+            peer.detach();
+        }
+    }
+    zellij.send_stdin(b"\x1b[Z");
+    terminal.wait_for_size("return to full sidebar for inventory update", |cols, _| {
+        cols == 98
+    });
+    zellij.wait_until(
+        "expanded inventory is rendered before selecting a removal target",
+        |grid| session_rows(grid, 22).len() == 2,
+    );
+    select_session_item(&zellij, zellij.session_name(), 0);
+    let current_row = sidebar_text(&zellij.snapshot(), 22)
+        .lines()
+        .position(|line| line.contains(zellij.session_name()))
+        .unwrap();
+    zellij.wait_until(
+        "current session is selected before opening its rename modal",
+        |grid| grid.cell_style(1, current_row).background == selected,
+    );
+    zellij.send_stdin(b"r");
+    zellij.wait_until("rename modal opens on selected session", |grid| {
+        grid.contains("New session name")
+    });
+    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::ESC);
+    zellij.wait_until(
+        "Tab in rename modal leaves sidebar session selection intact",
+        |grid| {
+            !grid.contains("New session name")
+                && grid.cursor.is_none()
+                && session_rows(grid, 22).len() == 2
+                && grid.cell_style(1, current_row).background == selected
+        },
+    );
+    select_session_item(&zellij, background.session_name(), 0);
+    let mut peer = background.attach(SIZE);
+    peer.wait_until(
+        "background client is ready before its session is removed",
+        |grid| grid.contains("peer-shell") && grid.cursor.is_some(),
+    );
+    peer.kill_session();
+    zellij.wait_until(
+        "removed session disappears from the actual native tree",
+        |grid| !sidebar_text(grid, 22).contains("peer-shell") && session_rows(grid, 22).len() == 1,
+    );
+    for _ in 0..3 {
+        zellij.send_stdin(&keys::TAB);
+        zellij.wait_until("single remaining session stays selected", |grid| {
+            grid.cell_style(1, session_rows(grid, 22)[0]).background == selected
+                && grid.cursor.is_none()
+        });
+    }
+    zellij.send_stdin(&keys::ENTER);
+    assert_terminal_focus(&zellij, &terminal, 'a');
+    zellij.quit();
+}
+
+#[test]
+fn tab_session_configured_normal_and_tmux_bindings_keep_precedence() {
+    let config = r#"keybinds {
+        normal {
+            bind "Tab" { MoveFocus "Right"; }
+        }
+        tmux {
+            bind "Tab" { MoveFocus "Right"; SwitchToMode "Normal"; }
+        }
+    }"#;
+    let (mut zellij, terminal) = start(SIDEBAR_LAYOUT, config);
+    ready(&zellij);
+    for mode in [InputMode::Normal, InputMode::Tmux] {
+        enter_sidebar(&zellij);
+        zellij
+            .main_client()
+            .send_action(Action::SwitchToMode { input_mode: mode });
+        zellij.send_stdin(&keys::TAB);
+        assert_terminal_focus(&zellij, &terminal, 'b');
+    }
+    zellij.quit();
+}
+
 fn start_with_auto_collapse(size: Size, threshold: Option<&str>) -> (TestSession, FakePtyHandle) {
     let layout = SIDEBAR_LAYOUT.replace(
         "plugin location=\"zellij:bars\" { role \"sidebar\"; }",
@@ -508,7 +690,7 @@ fn automatic_sidebar_collapses_narrow_startup() {
         cols == 48
     });
     zellij.wait_until("narrow opening renders the existing compact rail", |grid| {
-        sidebar_text(grid, 4).contains("[N]│") && sidebar_text(grid, 4).contains("i:")
+        sidebar_text(grid, 4).contains("[N]│") && sidebar_text(grid, 4).contains("s:")
     });
     zellij.quit();
 }
@@ -554,7 +736,7 @@ fn automatic_sidebar_applies_on_narrow_attachment_and_preserves_manual_override(
         direction: Direction::Left,
     });
     peer.wait_until("peer focuses sidebar", |grid| grid.cursor.is_none());
-    peer.send_stdin(&keys::TAB);
+    peer.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size(
         "manual expansion is available after auto-collapse",
         |cols, _| cols == 30,
@@ -577,7 +759,7 @@ fn automatic_sidebar_applies_on_narrow_attachment_and_preserves_manual_override(
         "peer focuses sidebar for manual collapse after resize",
         |grid| grid.cursor.is_none(),
     );
-    peer.send_stdin(&keys::TAB);
+    peer.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size("manual collapse still works", |cols, _| cols == 50);
     zellij.kill_session();
     peer.wait_for_client_to_exit();
@@ -593,8 +775,7 @@ fn automatic_sidebar_uses_opening_width_for_new_tabs_not_continuous_resize() {
         |cols, _| cols == 30,
     );
     ready(&zellij);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second = zellij.expect_pty_spawn();
     second.output(b"$ NEW");
     second.wait_for_size("new narrow tab opens collapsed", |cols, _| cols == 48);
@@ -612,13 +793,8 @@ fn ready(zellij: &TestSession) -> GridSnapshot {
 }
 
 fn enter_sidebar(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('h'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'h']);
     zellij.wait_until("pane navigation reaches sidebar", |grid| {
-        sidebar_text(grid, 22).contains("PANE") && grid.cursor.is_none()
-    });
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("sidebar normal mode", |grid| {
         sidebar_text(grid, 22).contains("NORMAL") && grid.cursor.is_none()
     });
 }
@@ -658,13 +834,13 @@ fn sidebar_runs_without_horizontal_bars_and_lists_the_content_tree() {
         "sidebar needs its own frame: {text}"
     );
     assert!(
-        text.contains("Inbox:")
+        text.contains("Status:")
             && text.contains("working")
             && text.contains("running")
             && text.contains("Sessions (1)")
     );
     assert!(!grid.tab_bar_appears());
-    assert!(!grid.status_bar_appears());
+
     terminal.wait_for_size("content receives the sidebar remainder", |cols, _| {
         cols == 98
     });
@@ -677,7 +853,7 @@ fn keyboard_collapse_returns_exact_columns_and_expansion_restores_them() {
     ready(&zellij);
     terminal.wait_for_size("expanded content width", |cols, _| cols == 98);
     enter_sidebar(&zellij);
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size(
         "collapsed sidebar gives back eighteen columns",
         |cols, _| cols == 116,
@@ -692,7 +868,7 @@ fn keyboard_collapse_returns_exact_columns_and_expansion_restores_them() {
             .any(|line| line.trim() == "w1*" || line.trim() == "w1"),
         "compact tab initial and number missing:\n{text}"
     );
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size("expansion reserves twenty-two columns again", |cols, _| {
         cols == 98
     });
@@ -711,7 +887,7 @@ fn enter_on_current_session_and_tab_returns_to_content_in_both_widths() {
         ready(&zellij);
         enter_sidebar(&zellij);
         if compact {
-            zellij.send_stdin(&keys::TAB);
+            zellij.send_stdin(&keys::SHIFT_TAB);
             terminal.wait_for_size("compact before selecting a session", |cols, _| cols == 116);
         }
         zellij.send_stdin(&keys::DOWN); // Inbox -> current session.
@@ -734,9 +910,13 @@ fn enter_on_current_session_and_tab_returns_to_content_in_both_widths() {
 fn remapped_pane_keys_navigate_the_sidebar_and_enter_activates() {
     let config = r#"
 keybinds {
+    normal {
+        bind "Ctrl p" { SwitchToMode "Pane"; }
+    }
     pane {
         bind "d" { MoveFocus "Down"; }
         bind "u" { MoveFocus "Up"; }
+        bind "Enter" { SwitchToMode "Normal"; }
     }
 }
 "#;
@@ -745,15 +925,56 @@ keybinds {
         ready(&zellij);
         enter_sidebar(&zellij);
         if compact {
-            zellij.send_stdin(&keys::TAB);
+            zellij.send_stdin(&keys::SHIFT_TAB);
             terminal.wait_for_size("remapped keys also work compact", |cols, _| cols == 116);
+            zellij.wait_until("compact sidebar has rendered", |grid| {
+                sidebar_text(grid, 4).contains("[N]│")
+            });
         }
         zellij.send_stdin(&keys::ctrl('p'));
-        zellij.send_stdin(&keys::key('d')); // Inbox -> session.
-        zellij.send_stdin(&keys::key('d')); // Session -> tab.
-        zellij.send_stdin(&keys::key('u')); // Tab -> session.
+        let pane_mode = zellij.wait_until("sidebar is in pane mode", |grid| {
+            if compact {
+                sidebar_text(grid, 4).contains("[P]│")
+            } else {
+                sidebar_text(grid, 22).contains("PANE")
+            }
+        });
+        let width = if compact { 4 } else { 22 };
+        let column = usize::from(!compact);
+        let inbox_row = if compact { 1 } else { 3 };
+        let selected = pane_mode.cell_style(column, inbox_row).background;
+        for (key, tab_selected, description) in [
+            ('d', false, "remapped Down selects the session"),
+            ('d', true, "remapped Down selects the tab"),
+            ('u', false, "remapped Up returns to the session"),
+        ] {
+            zellij.send_stdin(&keys::key(key));
+            zellij.wait_until(description, |grid| {
+                let rows = session_rows(grid, width);
+                let Some(&session_row) = rows.first() else {
+                    return false;
+                };
+                let row = session_row + usize::from(tab_selected);
+                grid.cell_style(column, row).background == selected
+                    && grid.cell_style(column, inbox_row).background != selected
+            });
+        }
         zellij.send_stdin(&keys::ENTER);
-        assert_terminal_focus(&zellij, &terminal, 'r');
+        zellij.wait_until(
+            "remapped Enter focuses the terminal in normal mode",
+            |grid| {
+                grid.cursor.is_some()
+                    && if compact {
+                        sidebar_text(grid, 4).contains("[N]│")
+                    } else {
+                        sidebar_text(grid, 22).contains("NORMAL")
+                    }
+            },
+        );
+        zellij.send_stdin(&keys::key('r'));
+        terminal.wait_for_stdin("the terminal receives input after Enter", |bytes| {
+            bytes.ends_with(b"r")
+        });
         zellij.quit();
     }
 }
@@ -765,13 +986,18 @@ fn enter_on_inbox_opens_the_full_session_manager() {
         ready(&zellij);
         enter_sidebar(&zellij);
         if compact {
-            zellij.send_stdin(&keys::TAB);
+            zellij.send_stdin(&keys::SHIFT_TAB);
             terminal.wait_for_size("compact inbox activation", |cols, _| cols == 116);
         }
         zellij.send_stdin(&keys::ENTER);
-        zellij.wait_until("full inbox/session manager is open", |grid| {
-            grid.contains("Sessions") && grid.contains("Nothing in the inbox")
+        let grid = zellij.wait_until("full inbox/session manager is open", |grid| {
+            grid.contains("Sessions") && grid.contains("Nothing in Status")
         });
+        assert!(
+            grid.contains("Status (0)"),
+            "Status heading is missing:\n{}",
+            grid.text
+        );
         zellij.kill_session();
     }
 }
@@ -779,15 +1005,17 @@ fn enter_on_inbox_opens_the_full_session_manager() {
 #[test]
 fn sidebar_coexists_with_bars_and_remains_at_the_left_during_fullscreen_and_resize() {
     let (mut zellij, terminal) = start(WITH_BARS, "");
-    let grid = ready(&zellij);
-    assert!(grid
-        .lines()
-        .first()
-        .is_some_and(|line| line.contains("Tessera") && line.contains("work")));
-    assert!(grid.status_bar_appears());
-    terminal.wait_for_size("combined layout reserves sidebar columns", |cols, _| {
-        cols == 98
+    ready(&zellij);
+    zellij.wait_until("top tab bar shows the app and tab names", |grid| {
+        grid.lines()
+            .first()
+            .is_some_and(|line| line.contains("Tessera") && line.contains("work"))
     });
+
+    terminal.wait_for_size(
+        "combined layout reserves only a top row and sidebar columns",
+        |cols, rows| cols == 98 && usize::from(rows) == SIZE.rows - 1,
+    );
     zellij
         .main_client()
         .send_action(Action::ToggleFocusFullscreen);
@@ -834,7 +1062,7 @@ fn live_attention_marks_the_pane_and_inbox_without_a_top_bar() {
     enter_sidebar(&zellij);
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("full inbox contains the blocked pane", |grid| {
-        grid.contains("Inbox (1)") && grid.contains("shell-one")
+        grid.contains("Status (1)") && grid.contains("shell-one")
     });
     zellij.kill_session();
 }
@@ -843,8 +1071,7 @@ fn live_attention_marks_the_pane_and_inbox_without_a_top_bar() {
 fn new_tabs_keep_the_sidebar_and_enter_on_a_pane_selects_that_pane() {
     let (mut zellij, first) = start(SIDEBAR_LAYOUT, "");
     ready(&zellij);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second = zellij.expect_pty_spawn();
     second.disable_echo();
     second.output(b"$ SECOND");
@@ -940,7 +1167,7 @@ fn bundled_sidebar_layout_keeps_other_client_selection_independent_and_shared_wi
     });
     enter_sidebar(&zellij);
     zellij.send_stdin(&keys::DOWN); // First client's cursor is on session.
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size("both clients share compact geometry", |cols, _| cols == 116);
     peer.wait_until("peer renders compact rail too", |grid| {
         sidebar_text(grid, 4).contains("[N]│")
@@ -951,7 +1178,7 @@ fn bundled_sidebar_layout_keeps_other_client_selection_independent_and_shared_wi
     peer.wait_until("peer enters its sidebar", |grid| grid.cursor.is_none());
     peer.send_stdin(&keys::ENTER); // Peer's cursor remains on Inbox.
     peer.wait_until("peer independent cursor opens manager", |grid| {
-        grid.contains("Sessions") && grid.contains("Nothing in the inbox")
+        grid.contains("Sessions") && grid.contains("Nothing in Status")
     });
     zellij.send_stdin(&keys::ENTER); // First client's cursor remains on session.
     assert_terminal_focus(&zellij, &terminal, 'c');
@@ -964,12 +1191,12 @@ fn expansion_that_cannot_fit_preserves_the_rail_and_the_next_toggle_can_retry() 
     let (mut zellij, terminal) = start(SIDEBAR_LAYOUT, "");
     ready(&zellij);
     enter_sidebar(&zellij);
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size("compact before narrow resize", |cols, _| cols == 116);
     zellij.resize(Size { cols: 20, rows: 24 });
     terminal.wait_for_size("narrow window leaves usable content", |cols, _| cols == 16);
     let inbox = zellij.snapshot().cell_style(2, 1);
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     // The existing rail is already visible before Tab is processed. A later
     // selection frame proves the rejected request ran before we resize again.
     zellij.send_stdin(&keys::DOWN);
@@ -985,7 +1212,7 @@ fn expansion_that_cannot_fit_preserves_the_rail_and_the_next_toggle_can_retry() 
     terminal.wait_for_size("growing window retains compact geometry", |cols, _| {
         cols == 116
     });
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size("next toggle retries expansion", |cols, _| cols == 98);
     ready(&zellij);
     zellij.quit();
@@ -1050,63 +1277,40 @@ fn each_client_returns_to_its_own_content_pane_from_the_sidebar() {
 }
 
 #[test]
-fn sidebar_focus_suppresses_compact_bar_tooltips_and_content_focus_restores_them() {
-    let (mut zellij, _) = start(WITH_CONTEXTUAL_HELP, "");
+fn contextual_help_follows_focus_in_a_combined_sidebar_and_top_bar_layout() {
+    let (mut zellij, terminal) = start(WITH_CONTEXTUAL_HELP, "");
     ready(&zellij);
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("content pane contextual help is enabled", |grid| {
-        grid.contains("Focus pane left")
+    let initial_size = terminal.wait_for_size("terminal fits beside both bars", |cols, rows| {
+        cols == 98 && usize::from(rows) == SIZE.rows - 1
     });
-    zellij.send_stdin(&keys::key('h'));
-    zellij.wait_until_quiet_for_up_to(
-        "sidebar focus closes the contextual tooltip",
-        Duration::from_millis(400),
-        |grid| sidebar_text(grid, 22).contains("PANE") && !grid.contains("Focus pane left"),
-    );
-    zellij.send_stdin(&keys::key('j'));
-    zellij.send_stdin(&keys::key('k'));
-    assert!(!zellij.snapshot().contains("Focus pane left"));
-    zellij.send_stdin(&keys::key('l'));
-    zellij.wait_until(
-        "returning to content restores its contextual help",
-        |grid| grid.contains("Focus pane left"),
-    );
-    zellij.main_client().send_action(Action::SwitchToMode {
-        input_mode: InputMode::Normal,
-    });
-    zellij.quit();
-}
+    let toggle_help = b"\x1b[32;6u";
 
-#[test]
-fn sidebar_focus_also_closes_and_suppresses_legacy_compact_tooltips() {
-    let layout = WITH_CONTEXTUAL_HELP
-        .replace("contextual_help true", "tooltip \"F1\"")
-        .replace("contextual_help_delay_ms 0", "contextual_help false");
-    let (mut zellij, _) = start(&layout, "");
-    ready(&zellij);
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("legacy tooltip is open on content", |grid| {
-        grid.contains("- New pane")
+    zellij.send_stdin(toggle_help);
+    zellij.wait_until("content has global keybinding help", |grid| {
+        grid.contains("┌ NORMAL") && grid.contains("Enter Tmux mode")
     });
-    zellij.send_stdin(&keys::key('h'));
-    zellij.wait_until_quiet_for_up_to(
-        "sidebar closes the existing legacy tooltip",
-        Duration::from_millis(400),
-        |grid| {
-            grid.cursor.is_none()
-                && sidebar_text(grid, 22).contains("PANE")
-                && !grid.contains("- New pane")
-        },
+    assert_eq!(terminal.size(), Some(initial_size));
+    zellij.send_stdin(toggle_help);
+    enter_sidebar(&zellij);
+
+    zellij.send_stdin(toggle_help);
+    zellij.wait_until("focused sidebar has its own help", |grid| {
+        grid.contains("┌ SIDEBAR")
+            && grid.contains("Activate selected")
+            && !grid.contains("Enter Tmux mode")
+    });
+    assert_eq!(terminal.size(), Some(initial_size));
+    zellij.send_stdin(toggle_help);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'l']);
+    zellij.wait_until("focus returns to the terminal", |grid| {
+        grid.cursor.is_some() && !grid.contains("┌ SIDEBAR")
+    });
+    zellij.send_stdin(&[keys::TMUX_PREFIX]);
+    zellij.wait_until(
+        "the top bar provides contextual help for the command mode",
+        |grid| grid.contains("│ TMUX") && grid.contains("Focus pane left"),
     );
-    zellij.send_stdin(&keys::key('j'));
-    assert!(!zellij.snapshot().contains("- New pane"));
-    zellij.send_stdin(&keys::key('l'));
-    zellij.wait_until("legacy help works again after leaving sidebar", |grid| {
-        grid.contains("- New pane")
-    });
-    zellij.main_client().send_action(Action::SwitchToMode {
-        input_mode: InputMode::Normal,
-    });
+    assert_eq!(terminal.size(), Some(initial_size));
     zellij.quit();
 }
 
@@ -1131,13 +1335,13 @@ fn live_working_and_running_counts_survive_collapse_and_remain_clickable() {
         },
     );
     enter_sidebar(&zellij);
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size("collapse retains the content width", |cols, _| cols == 116);
     zellij.wait_until("compact sidebar shows labelled counts", |grid| {
         let text = sidebar_text(grid, 4);
         text.lines()
             .nth(1)
-            .is_some_and(|line| line.starts_with("i:"))
+            .is_some_and(|line| line.starts_with("s:"))
             && text
                 .lines()
                 .nth(2)
@@ -1160,7 +1364,7 @@ fn live_working_and_running_counts_survive_collapse_and_remain_clickable() {
     });
     click(&zellij, 1, 3);
     zellij.wait_until("the running counter opens the full Inbox", |grid| {
-        grid.contains("Inbox (")
+        grid.contains("Status (")
     });
     zellij.kill_session();
 }
@@ -1219,18 +1423,18 @@ fn inbox_stays_pinned_and_clickable_while_the_expanded_hierarchy_scrolls() {
         "last pane scrolls into view below pinned controls",
         |grid| {
             let text = sidebar_text(grid, 22);
-            text.contains("shell-9") && text.contains("Inbox") && text.contains("Sessions (1)")
+            text.contains("shell-9") && text.contains("Status") && text.contains("Sessions (1)")
         },
     );
     let inbox_line = grid
         .lines()
         .iter()
-        .position(|line| line.chars().take(22).collect::<String>().contains("Inbox"))
+        .position(|line| line.chars().take(22).collect::<String>().contains("Status"))
         .unwrap();
     click(&zellij, 3, inbox_line);
     zellij.wait_until(
         "pinned Inbox click opens Inbox rather than a scrolled destination",
-        |grid| grid.contains("Nothing in the inbox"),
+        |grid| grid.contains("Nothing in Status"),
     );
     zellij.kill_session();
 }
@@ -1244,7 +1448,7 @@ fn explicitly_configured_three_column_rail_is_preserved() {
     let (mut zellij, terminal) = start(&layout, "");
     ready(&zellij);
     enter_sidebar(&zellij);
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(&keys::SHIFT_TAB);
     terminal.wait_for_size("explicit legacy rail remains three columns", |cols, _| {
         cols == 117
     });
@@ -1262,7 +1466,7 @@ fn explicit_inbox_action_still_opens_inbox_when_attention_is_disabled() {
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until(
         "disabled attention does not redirect explicit Inbox action to Sessions",
-        |grid| grid.contains("Nothing in the inbox"),
+        |grid| grid.contains("Nothing in Status"),
     );
     zellij.kill_session();
 }

@@ -4,7 +4,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use zellij_integration_tests::{
-    claim_first_terminal_and_wait_for_prompt, keys, start_zellij, TestSession,
+    claim_first_terminal_and_wait_for_prompt, keys, TestRunner, TestSession, TERMINAL_SIZE,
 };
 
 const IDLE_BEYOND_SHORT_FLUSH: Duration = Duration::from_millis(150);
@@ -13,17 +13,31 @@ const FAST_FLUSH_DELIVERY_CEILING: Duration = Duration::from_millis(700);
 const PASTE_FRAGMENT_SIZE: usize = 4_000;
 const PASTE_SEGMENTS: u32 = 15_000;
 
+fn start_with_lock_binding() -> TestSession {
+    TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
+        .with_config(
+            r#"
+            keybinds {
+                normal { bind "Ctrl g" { SwitchToMode "Locked"; }; }
+                locked { bind "Ctrl g" { SwitchToMode "Normal"; }; }
+            }
+            "#,
+        )
+        .start()
+}
+
 fn lock_interface(zellij: &TestSession) {
     zellij.send_stdin(&keys::ctrl('g'));
     zellij.wait_until("interface locked", |grid_snapshot| {
-        grid_snapshot.contains("LOCK") && !grid_snapshot.contains("PANE")
+        grid_snapshot.lines()[0].contains(" LOCKED ")
     });
 }
 
 fn unlock_interface(zellij: &TestSession) {
     zellij.send_stdin(&keys::ctrl('g'));
     zellij.wait_until("interface unlocked", |grid_snapshot| {
-        grid_snapshot.contains("PANE")
+        grid_snapshot.lines()[0].contains(" NORMAL ")
     });
 }
 
@@ -56,7 +70,7 @@ fn large_paste_payload() -> Vec<u8> {
 
 #[test]
 fn a_csi_sequence_split_across_delayed_chunks_arrives_without_garbage() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     lock_interface(&zellij);
@@ -85,7 +99,7 @@ fn a_csi_sequence_split_across_delayed_chunks_arrives_without_garbage() {
 
 #[test]
 fn a_bare_csi_introducer_reaches_the_pane_without_the_reply_guard() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     lock_interface(&zellij);
@@ -113,7 +127,7 @@ fn a_bare_csi_introducer_reaches_the_pane_without_the_reply_guard() {
 
 #[test]
 fn a_bare_osc_introducer_reaches_the_pane_without_the_reply_guard() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     lock_interface(&zellij);
@@ -141,7 +155,7 @@ fn a_bare_osc_introducer_reaches_the_pane_without_the_reply_guard() {
 
 #[test]
 fn a_key_typed_after_a_bare_osc_introducer_is_not_swallowed() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     lock_interface(&zellij);
@@ -172,7 +186,7 @@ fn a_key_typed_after_a_bare_osc_introducer_is_not_swallowed() {
 
 #[test]
 fn a_large_fragmented_paste_arrives_intact_and_ordered() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     lock_interface(&zellij);
@@ -204,7 +218,7 @@ fn a_large_fragmented_paste_arrives_intact_and_ordered() {
 
 #[test]
 fn keystrokes_interleaved_with_fragmented_mouse_motion_do_not_spam_the_pane() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     lock_interface(&zellij);
@@ -228,7 +242,7 @@ fn keystrokes_interleaved_with_fragmented_mouse_motion_do_not_spam_the_pane() {
 
 #[test]
 fn an_esc_directly_before_a_mouse_report_produces_no_spurious_keys() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     lock_interface(&zellij);
@@ -253,7 +267,7 @@ fn an_esc_directly_before_a_mouse_report_produces_no_spurious_keys() {
 
 #[test]
 fn a_repeated_key_burst_after_a_paste_swallows_no_keystrokes() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_lock_binding();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     terminal.disable_echo();
     lock_interface(&zellij);

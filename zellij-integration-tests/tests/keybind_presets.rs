@@ -1,19 +1,62 @@
 #![cfg(unix)]
 
-use insta::assert_snapshot;
 use zellij_integration_tests::{
-    claim_first_terminal_and_wait_for_prompt, col, keys, normalized, start_zellij, GridSnapshot,
-    Size, TestRunner, TestSession, PROMPT, TERMINAL_SIZE,
+    col, keys, FakePtyHandle, GridSnapshot, Size, TestRunner, TestSession, PROMPT, TERMINAL_SIZE,
 };
+use zellij_utils::data::LayoutInfo;
 use zellij_utils::input::options::Options;
 
 const ARROW_DOWN: &[u8] = b"\x1b[B";
 const ARROW_UP: &[u8] = b"\x1b[A";
 
 const KEYBOARD_CATEGORY: usize = 2;
-const ADVANCED_CATEGORY: usize = 10;
+const ADVANCED_CATEGORY: usize = 9;
 const KEYS_LINK: &str = "Key bindings and preset…";
 const BACK_ON_KEYS_LINK: &str = "Opens the key bindings page";
+
+const TMUX_SETTINGS: &[u8] = b"\x00\x1bc";
+const CREATING_A_TAB: &str = "Ctrl+Space c to create a tab";
+const CUSTOM_PRESET: &str = r#"
+preset {
+    name "Custom locked"
+    example "Ctrl y" "to open settings"
+    default_mode "locked"
+    defaults {
+        unlock "Ctrl g"
+    }
+}
+keybinds {
+    locked {
+        bind "{unlock}" { SwitchToMode "Normal"; }
+    }
+    shared_among "normal" "locked" {
+        bind "Ctrl y" { LaunchOrFocusPlugin "configuration" { floating true; }; }
+    }
+}
+"#;
+
+fn runner(size: Size) -> TestRunner {
+    TestRunner::new(size).with_layout(LayoutInfo::BuiltIn("tab-bar-simple".to_owned()))
+}
+
+fn custom_preset_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("custom-locked.kdl"), CUSTOM_PRESET).unwrap();
+    dir
+}
+
+fn custom_preset_config(dir: &tempfile::TempDir) -> String {
+    format!("keybinds_dir \"{}\"", dir.path().display())
+}
+
+fn claim_prompt(zellij: &TestSession) -> FakePtyHandle {
+    let terminal = zellij.expect_pty_spawn();
+    terminal.output(PROMPT);
+    zellij.wait_until("first terminal prompt rendered", |grid| {
+        grid.tab_bar_appears() && grid.cursor_is_at(col(2).row(1))
+    });
+    terminal
+}
 
 fn wait_for_settings(zellij: &TestSession) {
     zellij.wait_until("settings screen opened", |grid_snapshot| {
@@ -40,14 +83,15 @@ fn open_keys_page(zellij: &TestSession) {
 fn open_keys_screen(zellij: &TestSession) {
     open_keys_page(zellij);
     zellij.wait_until("keys screen opened", |grid_snapshot| {
-        grid_snapshot.contains("Save as a preset") && grid_snapshot.contains("Preset")
+        grid_snapshot.contains("Preset")
+            && (grid_snapshot.contains("Save as a preset") || grid_snapshot.contains("Unlock key"))
     });
 }
 
 fn choose_preset(zellij: &TestSession, arrow: &[u8], applied_marker: &str) {
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("preset list opened", |grid_snapshot| {
-        grid_snapshot.contains("unlock-first") && grid_snapshot.contains("default")
+        grid_snapshot.contains("custom-locked") && grid_snapshot.contains("default")
     });
     zellij.send_stdin(arrow);
     zellij.send_stdin(&keys::ENTER);
@@ -68,92 +112,76 @@ fn close_configuration(zellij: &TestSession) {
     });
 }
 
-fn wait_for_unlock_first_status_bar(zellij: &TestSession) -> GridSnapshot {
-    zellij.wait_until(
-        "status bar groups keys the unlock-first way",
-        |grid_snapshot| grid_snapshot.contains("PANE") && !grid_snapshot.contains("Ctrl +"),
-    )
-}
+#[test]
+fn switching_between_stock_and_custom_presets_updates_live_input() {
+    let dir = custom_preset_dir();
+    let mut zellij = runner(TERMINAL_SIZE)
+        .with_config(&custom_preset_config(&dir))
+        .start();
+    let terminal = claim_prompt(&zellij);
 
-fn wait_for_default_status_bar(zellij: &TestSession) -> GridSnapshot {
-    zellij.wait_until("status bar groups keys the default way", |grid_snapshot| {
-        grid_snapshot.contains("PANE") && grid_snapshot.contains("Ctrl +")
-    })
+    zellij.send_stdin(TMUX_SETTINGS);
+    open_keys_screen(&zellij);
+    choose_preset(&zellij, ARROW_DOWN, "Unlock key");
+    close_configuration(&zellij);
+
+    zellij.send_stdin(b"\x00");
+    terminal.wait_for_stdin(
+        "the custom locked preset passes the stock prefix through",
+        |bytes| bytes.contains(&0),
+    );
+    zellij.send_stdin(&keys::ctrl('y'));
+    open_keys_screen(&zellij);
+    choose_preset(&zellij, ARROW_UP, CREATING_A_TAB);
+    close_configuration(&zellij);
+
+    zellij.send_stdin(b"\x00c");
+    let second = zellij.expect_pty_spawn();
+    second.output(PROMPT);
+    zellij.wait_until("the restored stock prefix opens a tab", |grid| {
+        grid.contains("Tab #2")
+    });
+    zellij.kill_session();
 }
 
 #[test]
-fn switching_keybind_presets_updates_the_status_bar_without_a_new_tab() {
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
+fn saving_after_switching_to_a_custom_preset_writes_only_the_preset_attribute() {
+    let dir = custom_preset_dir();
+    let mut zellij = runner(TERMINAL_SIZE)
+        .with_config(&custom_preset_config(&dir))
+        .start();
+    claim_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    zellij.send_stdin(TMUX_SETTINGS);
     open_keys_screen(&zellij);
-    choose_preset(&zellij, ARROW_DOWN, "UNLOCK");
-    close_configuration(&zellij);
-
-    zellij.send_stdin(&keys::ctrl('g'));
-    let grid_snapshot = wait_for_unlock_first_status_bar(&zellij);
-    assert_snapshot!(normalized(&grid_snapshot));
-
-    zellij.send_stdin(&keys::key('o'));
-    zellij.send_stdin(&keys::key('c'));
-    open_keys_screen(&zellij);
-    choose_preset(&zellij, ARROW_UP, "Ctrl +");
-    close_configuration(&zellij);
-
-    let grid_snapshot = wait_for_default_status_bar(&zellij);
-    assert_snapshot!(normalized(&grid_snapshot));
-
-    zellij.quit();
-}
-
-#[test]
-fn saving_after_switching_to_unlock_first_writes_only_the_preset_attribute() {
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
-    open_keys_screen(&zellij);
-    choose_preset(&zellij, ARROW_DOWN, "UNLOCK");
-    zellij.wait_until("the keys page describes unlock-first", |grid_snapshot| {
-        grid_snapshot.contains("Ctrl g + p to enter PANE mode")
-            && grid_snapshot.contains("1 unsaved change")
+    choose_preset(&zellij, ARROW_DOWN, "Unlock key");
+    zellij.wait_until("the custom preset and unsaved change appear", |grid| {
+        grid.contains("custom-locked.kdl") && grid.contains("1 unsaved change")
     });
 
     zellij.send_stdin(&keys::ctrl('a'));
-    zellij.wait_until("config saved", |grid_snapshot| {
-        grid_snapshot.contains("Saved to")
-    });
+    zellij.wait_until("config saved", |grid| grid.contains("Saved to"));
 
-    let config_file_path = zellij.config_file_path().unwrap();
-    let written = std::fs::read_to_string(&config_file_path).unwrap();
+    let written = std::fs::read_to_string(zellij.config_file_path().unwrap()).unwrap();
     assert!(
-        written.contains("keybinds preset=\"unlock-first\""),
-        "{}",
-        written
+        written.contains("keybinds preset=\"custom-locked\""),
+        "{written}"
     );
-    assert!(!written.contains("bind \""), "{}", written);
-    assert!(!written.contains("keybinds clear-defaults"), "{}", written);
+    assert!(!written.contains("bind \""), "{written}");
+    assert!(!written.contains("keybinds clear-defaults"), "{written}");
     assert!(
         !written
             .lines()
             .any(|line| line.trim_start().starts_with("default_mode")),
-        "{}",
-        written
+        "{written}"
     );
-
     close_configuration(&zellij);
-    zellij.send_stdin(&keys::ctrl('g'));
-    wait_for_unlock_first_status_bar(&zellij);
-
-    zellij.quit();
+    zellij.kill_session();
 }
 
 #[test]
 fn an_old_config_that_clears_the_defaults_gets_exactly_its_own_keys() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = runner(TERMINAL_SIZE)
         .with_config(
             r#"
 keybinds clear-defaults=true {
@@ -190,55 +218,45 @@ keybinds clear-defaults=true {
         grid_snapshot.contains("Tab #2")
     });
 
-    zellij.quit();
+    zellij.kill_session();
 }
 
 #[test]
-fn a_preset_given_on_the_command_line_applies_to_the_session_but_is_not_saved() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+fn a_custom_preset_given_on_the_command_line_applies_but_is_not_saved() {
+    let dir = custom_preset_dir();
+    let mut zellij = runner(TERMINAL_SIZE)
+        .with_config(&custom_preset_config(&dir))
         .with_cli_options(Options {
-            keybinds_preset: Some("unlock-first".to_owned()),
+            keybinds_preset: Some("custom-locked".to_owned()),
             ..Default::default()
         })
         .start();
-    let terminal = zellij.expect_pty_spawn();
-    terminal.output(PROMPT);
-    zellij.wait_until("unlock-first status bar in locked mode", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.contains("UNLOCK")
-    });
-
-    zellij.send_stdin(&keys::ctrl('g'));
-    wait_for_unlock_first_status_bar(&zellij);
-    zellij.send_stdin(&keys::key('o'));
-    zellij.send_stdin(&keys::key('c'));
-    open_keys_screen(&zellij);
-    zellij.wait_until(
-        "the keys page names the command line preset",
-        |grid_snapshot| {
-            grid_snapshot.contains("command line")
-                && grid_snapshot.contains("unlock-first")
-                && grid_snapshot.contains("0 unsaved changes")
-        },
+    let terminal = claim_prompt(&zellij);
+    zellij.send_stdin(b"\x00");
+    terminal.wait_for_stdin(
+        "custom locked preset passes the stock prefix through",
+        |bytes| bytes.contains(&0),
     );
+    zellij.send_stdin(&keys::ctrl('y'));
+    open_keys_screen(&zellij);
+    zellij.wait_until("the keys page names the command line preset", |grid| {
+        grid.contains("command line")
+            && grid.contains("custom-locked")
+            && grid.contains("0 unsaved changes")
+    });
 
     zellij.send_stdin(&keys::ctrl('a'));
-    zellij.wait_until("config saved", |grid_snapshot| {
-        grid_snapshot.contains("Saved to")
-    });
+    zellij.wait_until("config saved", |grid| grid.contains("Saved to"));
     let written = std::fs::read_to_string(zellij.config_file_path().unwrap()).unwrap();
-    assert!(!written.contains("unlock-first"), "{}", written);
-    assert!(!written.contains("keybinds_preset"), "{}", written);
-
+    assert!(!written.contains("custom-locked"), "{written}");
+    assert!(!written.contains("keybinds_preset"), "{written}");
     close_configuration(&zellij);
-    zellij.send_stdin(&keys::ctrl('g'));
-    wait_for_unlock_first_status_bar(&zellij);
-
-    zellij.quit();
+    zellij.kill_session();
 }
 
 #[test]
 fn switching_away_from_custom_keybindings_also_drops_their_default_mode() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = runner(TERMINAL_SIZE)
         .with_config(
             r#"
 default_mode "locked"
@@ -284,7 +302,7 @@ keybinds clear-defaults=true {
     zellij.send_stdin(b"\x1b[C");
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("default preset applied in normal mode", |grid_snapshot| {
-        grid_snapshot.contains("Ctrl p to enter PANE mode") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains(CREATING_A_TAB)
     });
 
     zellij.send_stdin(&keys::ctrl('a'));
@@ -301,7 +319,7 @@ keybinds clear-defaults=true {
     );
     assert!(!written.contains("keybinds clear-defaults"), "{}", written);
 
-    zellij.quit();
+    zellij.kill_session();
 }
 
 fn row_containing(grid_snapshot: &GridSnapshot, needle: &str) -> String {
@@ -314,10 +332,9 @@ fn row_containing(grid_snapshot: &GridSnapshot, needle: &str) -> String {
 
 #[test]
 fn tab_moves_through_the_leader_key_fields_before_leaving_the_keys_page() {
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    let mut zellij = runner(TERMINAL_SIZE).start();
+    claim_prompt(&zellij);
+    zellij.send_stdin(TMUX_SETTINGS);
     open_keys_screen(&zellij);
 
     zellij.send_stdin(&keys::TAB);
@@ -356,42 +373,33 @@ fn tab_moves_through_the_leader_key_fields_before_leaving_the_keys_page() {
         grid_snapshot.contains(BACK_ON_KEYS_LINK)
     });
 
-    zellij.quit();
+    zellij.kill_session();
 }
 
 #[test]
-fn the_keys_page_describes_the_preset_with_examples_using_the_current_leader_keys() {
-    let mut zellij = TestRunner::new(Size {
+fn the_keys_page_shows_stock_examples_and_links_custom_presets() {
+    let dir = custom_preset_dir();
+    let mut zellij = runner(Size {
         cols: 120,
         rows: 40,
     })
+    .with_config(&custom_preset_config(&dir))
     .start();
-    let terminal = zellij.expect_pty_spawn();
-    terminal.output(PROMPT);
-    zellij.wait_until("first terminal prompt rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
-    });
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    claim_prompt(&zellij);
+    zellij.send_stdin(TMUX_SETTINGS);
     open_keys_screen(&zellij);
-    zellij.wait_until("the default preset examples", |grid_snapshot| {
-        grid_snapshot.contains("Ctrl p to enter PANE mode")
-            && grid_snapshot.contains("Ctrl t to enter TAB mode")
+    let grid = zellij.wait_until("the stock TMUX examples", |grid| {
+        grid.contains(CREATING_A_TAB) && grid.contains("Ctrl+Space o to open the session navigator")
     });
-    let grid_snapshot = zellij.snapshot();
-    {
-        let needle = "Ctrl p to enter";
-        let row = grid_snapshot.row_of_line(needle).unwrap();
-        let line = grid_snapshot.lines()[row].clone();
-        let start = line[..line.find(needle).unwrap()].chars().count();
-        let bold_cells = (start..start + needle.chars().count())
-            .filter(|column| grid_snapshot.char_is_bold(*column, row))
-            .count();
-        assert_eq!(bold_cells, 0, "{} is bold", needle);
-    }
-    choose_preset(&zellij, ARROW_DOWN, "UNLOCK");
-    zellij.wait_until("the unlock-first examples", |grid_snapshot| {
-        grid_snapshot.contains("Ctrl g + p to enter PANE mode")
+    let needle = "Ctrl+Space c to create";
+    let row = grid.row_of_line(needle).unwrap();
+    let line = grid.lines()[row].clone();
+    let start = line[..line.find(needle).unwrap()].chars().count();
+    assert!(!(start..start + needle.chars().count()).any(|col| grid.char_is_bold(col, row)));
+
+    choose_preset(&zellij, ARROW_DOWN, "Unlock key");
+    zellij.wait_until("the custom preset file link", |grid| {
+        grid.contains("custom-locked.kdl")
     });
     zellij.kill_session();
 }
@@ -410,7 +418,7 @@ fn a_preset_from_the_keybinds_folder_links_to_its_file() {
         "preset {\n    description \"My own keys\"\n}\nkeybinds {\n    locked {\n        bind \"Ctrl g\" { SwitchToMode \"Normal\"; }\n    }\n    shared_except \"locked\" {\n        bind \"Ctrl g\" { SwitchToMode \"Locked\"; }\n        bind \"Ctrl o\" { SwitchToMode \"Session\"; }\n    }\n    session {\n        bind \"c\" { LaunchOrFocusPlugin \"configuration\" { floating true; }; SwitchToMode \"Normal\"; }\n    }\n    shared {\n        bind \"Ctrl q\" { Quit; }\n    }\n}\n",
     )
     .unwrap();
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = runner(TERMINAL_SIZE)
         .with_config(&format!(
             "mouse_mode true\nkeybinds_dir \"{}\"\nkeybinds preset=\"mine\"",
             keybinds_dir.path().display()
@@ -446,18 +454,17 @@ fn a_preset_from_the_keybinds_folder_links_to_its_file() {
         action
     );
 
-    zellij.quit();
+    zellij.kill_session();
 }
 
 #[test]
 fn the_keys_page_fits_its_fields_at_the_default_size() {
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    let mut zellij = runner(TERMINAL_SIZE).start();
+    claim_prompt(&zellij);
+    zellij.send_stdin(TMUX_SETTINGS);
     open_keys_screen(&zellij);
     zellij.wait_until("every field of the keys page is shown", |grid_snapshot| {
-        grid_snapshot.contains("Ctrl p to enter PANE mode")
+        grid_snapshot.contains(CREATING_A_TAB)
             && grid_snapshot.contains("Secondary key")
             && grid_snapshot.contains("Save as a preset")
     });
@@ -467,26 +474,24 @@ fn the_keys_page_fits_its_fields_at_the_default_size() {
     zellij.wait_until(
         "the last leader key is focused without scrolling the page",
         |grid_snapshot| {
-            grid_snapshot.contains("<Space> - change")
-                && grid_snapshot.contains("Ctrl p to enter PANE mode")
+            grid_snapshot.contains("<Space> - change") && grid_snapshot.contains(CREATING_A_TAB)
         },
     );
-    zellij.quit();
+    zellij.kill_session();
 }
 
 #[test]
 fn tab_past_the_fields_of_a_small_keys_page_reaches_the_keybindings_and_back() {
-    let mut zellij = TestRunner::new(Size {
+    let mut zellij = runner(Size {
         cols: 120,
         rows: 20,
     })
     .start();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    claim_prompt(&zellij);
+    zellij.send_stdin(TMUX_SETTINGS);
     open_keys_page(&zellij);
     zellij.wait_until("the top of the keys page is shown", |grid_snapshot| {
-        grid_snapshot.contains("Ctrl p to enter PANE mode")
+        grid_snapshot.contains(CREATING_A_TAB)
     });
     for _ in 0..4 {
         zellij.send_stdin(&keys::TAB);
@@ -504,7 +509,7 @@ fn tab_past_the_fields_of_a_small_keys_page_reaches_the_keybindings_and_back() {
             grid_snapshot.contains(BACK_ON_KEYS_LINK) && grid_snapshot.contains(KEYS_LINK)
         },
     );
-    zellij.quit();
+    zellij.kill_session();
 }
 
 #[test]
@@ -515,10 +520,9 @@ fn the_preset_folder_set_on_the_files_page_lists_its_presets_on_the_keys_page() 
         "keybinds {\n}\n",
     )
     .unwrap();
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    let mut zellij = runner(TERMINAL_SIZE).start();
+    claim_prompt(&zellij);
+    zellij.send_stdin(TMUX_SETTINGS);
     wait_for_settings(&zellij);
     for _ in 0..ADVANCED_CATEGORY {
         zellij.send_stdin(ARROW_DOWN);
@@ -560,12 +564,12 @@ fn the_preset_folder_set_on_the_files_page_lists_its_presets_on_the_keys_page() 
         "the preset list shows the new folder's preset",
         |grid_snapshot| grid_snapshot.contains("from-new-folder"),
     );
-    zellij.quit();
+    zellij.kill_session();
 }
 
 #[test]
 fn a_command_line_preset_overrides_an_old_config_that_clears_the_defaults() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = runner(TERMINAL_SIZE)
         .with_config(
             r#"
 keybinds clear-defaults=true {
@@ -580,29 +584,32 @@ keybinds clear-defaults=true {
             ..Default::default()
         })
         .start();
-    let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("ctrl p enters pane mode from the preset", |grid_snapshot| {
-        grid_snapshot.contains("<p> PANE") && grid_snapshot.contains("Fullscreen")
-    });
-    assert!(!terminal.stdin_bytes().contains(&0x10));
-    zellij.quit();
+    let terminal = claim_prompt(&zellij);
+    zellij.send_stdin(b"\x00c");
+    let other = zellij.expect_pty_spawn();
+    other.output(PROMPT);
+    zellij.wait_until("the preset creates a tab", |grid| grid.contains("Tab #2"));
+    assert!(!terminal.stdin_bytes().contains(&0));
+    zellij.kill_session();
 }
 
 #[test]
 fn a_command_line_preset_overrides_the_config_default_mode() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = runner(TERMINAL_SIZE)
         .with_config("default_mode \"locked\"")
         .with_cli_options(Options {
             keybinds_preset: Some("default".to_owned()),
             ..Default::default()
         })
         .start();
-    let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("the session starts in normal mode", |grid_snapshot| {
-        grid_snapshot.contains("<p> PANE") && grid_snapshot.contains("Fullscreen")
-    });
-    assert!(!terminal.stdin_bytes().contains(&0x10));
-    zellij.quit();
+    let terminal = claim_prompt(&zellij);
+    zellij.send_stdin(b"\x00c");
+    let other = zellij.expect_pty_spawn();
+    other.output(PROMPT);
+    zellij.wait_until(
+        "normal mode accepts the stock prefix and opens a tab",
+        |grid| grid.contains("Tab #2"),
+    );
+    assert!(!terminal.stdin_bytes().contains(&0));
+    zellij.kill_session();
 }

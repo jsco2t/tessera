@@ -8,6 +8,7 @@ use zellij_integration_tests::{
 
 fn start_zellij() -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start()
 }
@@ -24,7 +25,8 @@ fn focus_pane_with_mouse() {
 
     zellij.send_stdin(&sgr_mouse_report(2, 5, 0));
     let grid_snapshot = zellij.wait_until("focus moved back to the left pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(2).row(2))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -36,18 +38,16 @@ fn scrolling_inside_a_pane_with_mouse() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let right_terminal = split_right_and_wait_for_prompt(&zellij);
 
-    for line in 1..=21 {
+    for line in 1..=23 {
         right_terminal.output(format!("line{}\r\n", line).as_bytes());
     }
     zellij.wait_until("right pane filled past its viewport", |grid_snapshot| {
-        grid_snapshot.contains("line21")
+        grid_snapshot.contains("line23")
     });
 
     zellij.send_stdin(&sgr_mouse_report(64, 2, 64));
     let grid_snapshot = zellij.wait_until("scrolled up inside the right pane", |grid_snapshot| {
-        grid_snapshot.contains("PgDn|PgUp")
-            && grid_snapshot.contains("SCROLL:")
-            && grid_snapshot.contains("line1 ")
+        grid_snapshot.contains("[ SCROLL: 2/2 ]") && grid_snapshot.contains("line1 ")
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -58,8 +58,7 @@ fn pin_floating_panes() {
     let mut zellij = start_zellij();
     let tiled_terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating_terminal = zellij.expect_pty_spawn();
     floating_terminal.output(PROMPT);
     zellij.wait_until("floating pane shows the unpinned button", |grid_snapshot| {
@@ -71,12 +70,11 @@ fn pin_floating_panes() {
         grid_snapshot.contains("PIN [+]")
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     zellij.wait_until(
         "focus settled on the tiled pane while the pinned pane stays up",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.workspace_interface_appears()
                 && grid_snapshot.contains("PIN [+]")
                 && grid_snapshot.cursor_is_at(col(2).row(1))
         },
@@ -89,7 +87,7 @@ fn pin_floating_panes() {
     let grid_snapshot = zellij.wait_until(
         "pinned pane stays visible over the filled tiled pane",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.workspace_interface_appears()
                 && grid_snapshot.contains("PIN [+]")
                 && grid_snapshot.contains("line13")
         },

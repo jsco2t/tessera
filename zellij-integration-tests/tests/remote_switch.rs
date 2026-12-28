@@ -337,12 +337,13 @@ impl Drop for ExternalRemote {
 
 fn start_home() -> TestSession {
     let zellij = TestRunner::new(SIZE)
+        .with_top_bar()
         .with_session_name(HOME)
         .with_config(ATTENTION_CONFIG)
         .start();
     zellij.expect_pty_spawn().output(b"$ ");
     zellij.wait_until("the home session is drawn", |grid| {
-        grid.contains(&format!("Tessera ({HOME})"))
+        grid.row_of_line(&format!("({HOME})")) == Some(0)
     });
     zellij
 }
@@ -354,7 +355,7 @@ fn remote_key() -> String {
 fn show_the_sessions_list(zellij: &TestSession) {
     zellij.send_stdin(&keys::INBOX_KEY);
     let opened = zellij.wait_until("the session manager shows a tab", |grid| {
-        grid.contains(SESSIONS_HELP) || grid.contains("Nothing in the inbox")
+        grid.contains(SESSIONS_HELP) || grid.contains("Nothing in Status")
     });
     if !opened.contains(SESSIONS_HELP) {
         zellij.send_stdin(&keys::TAB);
@@ -407,14 +408,10 @@ fn external_session_switch_returns_home_and_can_be_opened_again() {
     zellij.send_stdin(b"disconnect");
     zellij.follow_switch_back_here();
     zellij.wait_until("the client returns home", |grid| {
-        grid.contains(&format!("Tessera ({HOME})"))
+        grid.row_of_line(&format!("({HOME})")) == Some(0)
     });
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.wait_until("session mode offers the external session", |grid| {
-        grid.contains("SESSION") && (grid.contains(REMOTE) || grid.contains("Back"))
-    });
-    zellij.send_stdin(&keys::TAB);
+    zellij.send_stdin(b"\x00\x1b[Z");
     let target = zellij.follow_switch_with(|os, target| {
         zellij_client::start_remote_client_switch(Box::new(os), &target, None)
             .ok()
@@ -427,7 +424,7 @@ fn external_session_switch_returns_home_and_can_be_opened_again() {
     zellij.send_stdin(b"disconnect");
     zellij.follow_switch_back_here();
     zellij.wait_until("the reconnected client returns home", |grid| {
-        grid.contains(&format!("Tessera ({HOME})"))
+        grid.row_of_line(&format!("({HOME})")) == Some(0)
     });
     zellij.quit();
 
@@ -607,7 +604,7 @@ fn external_notification_is_previewed_typed_into_and_switched_to() {
     zellij.follow_switch_back_here();
     zellij.wait_until(
         "the client returns from the external notification",
-        |grid| grid.contains(&format!("Tessera ({HOME})")),
+        |grid| grid.row_of_line(&format!("({HOME})")) == Some(0),
     );
     zellij.quit();
     remote.assert_no_failures();

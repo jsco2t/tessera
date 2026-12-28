@@ -707,12 +707,6 @@ impl TryFrom<ProtobufEvent> for Event {
                 },
                 _ => Err("Malformed payload for the SessionHistoryUpdate Event"),
             },
-            Some(ProtobufEventType::DesktopIntegration) => match protobuf_event.payload {
-                Some(ProtobufEventPayload::DesktopIntegrationPayload(payload)) => {
-                    Ok(Event::DesktopIntegration(payload))
-                },
-                _ => Err("Malformed payload for the DesktopIntegration Event"),
-            },
             Some(ProtobufEventType::RemoteConnectionsUpdate) => match protobuf_event.payload {
                 Some(ProtobufEventPayload::RemoteConnectionsUpdatePayload(payload)) => {
                     crate::remote::RemoteConnections::from_json(&payload)
@@ -977,7 +971,6 @@ impl TryFrom<ProtobufEvent> for Event {
                             line: payload.line as usize,
                             column: payload.column as usize,
                             client_id: payload.client_id as ClientId,
-                            paste_shortcut: payload.paste_shortcut,
                         },
                         entries,
                     ))
@@ -1572,10 +1565,6 @@ impl TryFrom<Event> for ProtobufEvent {
                 name: ProtobufEventType::SessionHistoryUpdate as i32,
                 payload: Some(event::Payload::SessionHistoryUpdatePayload(info.into())),
             }),
-            Event::DesktopIntegration(payload) => Ok(ProtobufEvent {
-                name: ProtobufEventType::DesktopIntegration as i32,
-                payload: Some(event::Payload::DesktopIntegrationPayload(payload)),
-            }),
             Event::RemoteConnectionsUpdate(connections) => Ok(ProtobufEvent {
                 name: ProtobufEventType::RemoteConnectionsUpdate as i32,
                 payload: Some(event::Payload::RemoteConnectionsUpdatePayload(
@@ -1905,7 +1894,6 @@ impl TryFrom<Event> for ProtobufEvent {
                             column: context.column as u32,
                             client_id: context.client_id,
                             entries: protobuf_entries,
-                            paste_shortcut: context.paste_shortcut,
                         },
                     )),
                 })
@@ -2938,7 +2926,6 @@ impl TryFrom<ProtobufEventType> for EventType {
             ProtobufEventType::CommandFinished => EventType::CommandFinished,
             ProtobufEventType::GlobalAttentionUpdate => EventType::GlobalAttentionUpdate,
             ProtobufEventType::SessionHistoryUpdate => EventType::SessionHistoryUpdate,
-            ProtobufEventType::DesktopIntegration => EventType::DesktopIntegration,
             ProtobufEventType::RemoteConnectionsUpdate => EventType::RemoteConnectionsUpdate,
             ProtobufEventType::PluginSettingsEntries => EventType::PluginSettingsEntries,
             ProtobufEventType::Diagnostics => EventType::Diagnostics,
@@ -3018,7 +3005,6 @@ impl TryFrom<EventType> for ProtobufEventType {
             EventType::CommandFinished => ProtobufEventType::CommandFinished,
             EventType::GlobalAttentionUpdate => ProtobufEventType::GlobalAttentionUpdate,
             EventType::SessionHistoryUpdate => ProtobufEventType::SessionHistoryUpdate,
-            EventType::DesktopIntegration => ProtobufEventType::DesktopIntegration,
             EventType::RemoteConnectionsUpdate => ProtobufEventType::RemoteConnectionsUpdate,
             EventType::PluginSettingsEntries => ProtobufEventType::PluginSettingsEntries,
             EventType::Diagnostics => ProtobufEventType::Diagnostics,
@@ -4507,9 +4493,6 @@ impl TryFrom<ProtobufContextMenuAction> for ContextMenuAction {
                     },
                     Ok(ProtobufClickedPaneAction::ToggleWatch) => ClickedPaneAction::ToggleWatch,
                     Ok(ProtobufClickedPaneAction::HideBar) => ClickedPaneAction::HideBar,
-                    Ok(ProtobufClickedPaneAction::PasteFromClipboard) => {
-                        ClickedPaneAction::PasteFromClipboard
-                    },
                     Ok(ProtobufClickedPaneAction::ToggleStackListOrientation) => {
                         ClickedPaneAction::ToggleStackListOrientation
                     },
@@ -4565,9 +4548,6 @@ impl TryFrom<ContextMenuAction> for ProtobufContextMenuAction {
                     },
                     ClickedPaneAction::ToggleWatch => ProtobufClickedPaneAction::ToggleWatch,
                     ClickedPaneAction::HideBar => ProtobufClickedPaneAction::HideBar,
-                    ClickedPaneAction::PasteFromClipboard => {
-                        ProtobufClickedPaneAction::PasteFromClipboard
-                    },
                     ClickedPaneAction::ToggleStackListOrientation => {
                         ProtobufClickedPaneAction::ToggleStackListOrientation
                     },
@@ -4701,7 +4681,6 @@ mod context_menu_tests {
             line: 2,
             column: 7,
             client_id: 1,
-            paste_shortcut: Some("Ctrl Shift v".to_owned()),
         };
         let entries = vec![
             ContextMenuEntry::item(
@@ -4729,7 +4708,6 @@ mod context_menu_tests {
             line: 3,
             column: 4,
             client_id: 1,
-            paste_shortcut: None,
         };
         let entries = vec![ContextMenuEntry::Item {
             label: "Watch this pane".to_owned(),
@@ -4944,8 +4922,6 @@ mod session_suggestion_conversions {
                 suggestions: s.suggestions.into_iter().map(Into::into).collect(),
                 command_submitted: s.command_submitted,
                 from_script: s.from_script,
-                desktop_app_running: s.desktop_app_running,
-                desktop_window_sessions: s.desktop_window_sessions,
             }
         }
     }
@@ -4966,8 +4942,6 @@ mod session_suggestion_conversions {
                 suggestions: s.suggestions.into_iter().map(Into::into).collect(),
                 command_submitted: s.command_submitted,
                 from_script: s.from_script,
-                desktop_app_running: s.desktop_app_running,
-                desktop_window_sessions: s.desktop_window_sessions,
             }
         }
     }
@@ -5194,8 +5168,6 @@ mod session_suggestion_conversions {
                 }],
                 command_submitted: true,
                 from_script: false,
-                desktop_app_running: true,
-                desktop_window_sessions: vec!["api".to_owned()],
             }));
             round_trip(Event::SessionCountsUpdate(SessionCounts {
                 running: 2,

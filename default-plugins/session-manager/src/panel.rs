@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 use zellij_tile::graphemes;
 use zellij_tile::prelude::*;
 
-use crate::app_panel::close_self;
-
 pub const CARD_MAX_WIDTH: usize = 72;
 pub const CARD_PADDING: usize = 1;
 pub const CARD_EMPTY_TEXT: &str = "No other sessions yet";
@@ -47,6 +45,7 @@ pub struct DisplayArea {
 
 #[derive(Default)]
 pub struct Panel {
+    pub worktrees: Vec<WorktreeSession>,
     pub browser: session_manager::browser::BrowserModel,
     pub attention_index: session_manager::attention::AttentionIndex,
     pub animation_only: bool,
@@ -914,6 +913,23 @@ pub fn render_session_tree(
             panel.simplified_markers,
         );
         let mut text = format!("{} {}", marker, row.session_name);
+        let identity = panel
+            .browser
+            .sessions
+            .iter()
+            .find(|s| s.name == row.session_name)
+            .and_then(|s| s.session_id.as_deref());
+        if let Some(worktree) = panel.worktrees.iter().find(|r| match identity {
+            Some(id) => r.session_id == id,
+            None => r.registered_name.as_deref() == Some(row.session_name.as_str()),
+        }) {
+            text.push_str(&format!(
+                " [wt: {} | parent: {} | {}]",
+                sanitize_display_text(&worktree.branch),
+                sanitize_display_text(&worktree.parent_name),
+                sanitize_display_text(&worktree.path.display().to_string())
+            ));
+        }
         if current_session.as_deref() == Some(row.session_name.as_str()) {
             text.push(' ');
             text.push_str(CURRENT_SESSION_LABEL);

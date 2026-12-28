@@ -9,7 +9,9 @@ use zellij_integration_tests::{
 
 #[test]
 fn cannot_split_terminals_vertically_when_active_terminal_is_too_small() {
-    let mut zellij = TestRunner::new(Size { cols: 8, rows: 20 }).start();
+    let mut zellij = TestRunner::new(Size { cols: 8, rows: 20 })
+        .with_top_bar()
+        .start();
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("first terminal prompt rendered", |grid_snapshot| {
@@ -17,22 +19,12 @@ fn cannot_split_terminals_vertically_when_active_terminal_is_too_small() {
     });
     let (width_before_split, _) = terminal.wait_for_size("first terminal sized", |_, _| true);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
 
     terminal.output(b"done");
-    let tab_bar_glyph = '\u{e0b0}';
-    let grid_snapshot = zellij.wait_until(
-        "split attempt processed, chrome rendered",
-        |grid_snapshot| {
-            grid_snapshot.contains("done")
-                && grid_snapshot.contains("Ctrl +")
-                && grid_snapshot
-                    .lines()
-                    .first()
-                    .is_some_and(|first_line| first_line.contains(tab_bar_glyph))
-        },
-    );
+    let grid_snapshot = zellij.wait_until("original terminal can still render", |grid_snapshot| {
+        grid_snapshot.cursor_is_at(col(6).row(1)) && grid_snapshot.contains("done")
+    });
 
     assert_eq!(terminal.size().unwrap().0, width_before_split);
     assert_snapshot!(normalized(&grid_snapshot));
@@ -44,16 +36,15 @@ fn key_after_mode_switch_is_interpreted_in_new_mode_not_leaked_to_pane() {
     let mut zellij = start_zellij();
     let first_terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
 
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(PROMPT);
-    zellij.wait_until("split-right interpreted in pane mode", |grid_snapshot| {
+    zellij.wait_until("split-right interpreted in TMUX mode", |grid_snapshot| {
         grid_snapshot.cursor_is_at(col(62).row(2))
     });
 
-    assert!(!first_terminal.stdin_bytes().contains(&keys::key('r')[0]));
+    assert!(!first_terminal.stdin_bytes().contains(&b'v'));
     zellij.quit();
 }
 
@@ -63,12 +54,11 @@ fn toggle_pane_fullscreen() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'z']);
 
     let grid_snapshot = zellij.wait_until("focused pane is fullscreen", |grid_snapshot| {
         grid_snapshot.cursor_is_at(col(2).row(2))
-            && grid_snapshot.contains("LOCK")
+            && grid_snapshot.lines()[0].contains("NORMAL")
             && grid_snapshot.contains("(FULLSCREEN)")
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -81,13 +71,12 @@ fn new_pane_while_fullscreen_breaks_out_of_fullscreen() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'z']);
     zellij.wait_until("focused pane is fullscreen", |grid_snapshot| {
         grid_snapshot.contains("(FULLSCREEN)")
     });
 
-    zellij.send_stdin(&keys::alt('n'));
+    zellij.send_stdin(b"\x00\x1bn");
     let new_terminal = zellij.expect_pty_spawn();
     new_terminal.output(PROMPT);
 
@@ -95,7 +84,7 @@ fn new_pane_while_fullscreen_breaks_out_of_fullscreen() {
         "all three panes tiled after breaking out of fullscreen",
         |grid_snapshot| {
             !grid_snapshot.contains("(FULLSCREEN)")
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("Pane #1")
                 && grid_snapshot.contains("Pane #2")
                 && grid_snapshot.contains("Pane #3")
@@ -112,30 +101,29 @@ fn closing_the_fullscreen_pane_restores_the_remaining_layout() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
     let two_pane_state = zellij.wait_until("two panes settled", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(2))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(62).row(2))
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('d'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b's']);
     let third_terminal = zellij.expect_pty_spawn();
     third_terminal.output(PROMPT);
     zellij.wait_until("third pane split below the right pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(13))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(62).row(14))
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('f'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'z']);
     zellij.wait_until("third pane is fullscreen", |grid_snapshot| {
         grid_snapshot.contains("(FULLSCREEN)")
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('x'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'x']);
     let after_close = zellij.wait_until(
         "fullscreen pane closed, two panes restored",
         |grid_snapshot| {
             !grid_snapshot.contains("(FULLSCREEN)")
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.cursor_is_at(col(62).row(2))
         },
     );
@@ -154,12 +142,12 @@ fn close_pane() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('x'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'x']);
 
     let grid_snapshot =
         zellij.wait_until("right pane closed, focus back on first", |grid_snapshot| {
-            grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(1))
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+                && grid_snapshot.cursor_is_at(col(2).row(1))
         });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -170,8 +158,7 @@ fn closing_last_pane_exits_zellij() {
     let zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('x'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'x']);
 
     zellij.wait_until(
         "tessera exited after closing the last pane",
@@ -189,7 +176,8 @@ fn pane_closes_when_its_process_exits() {
 
     let grid_snapshot =
         zellij.wait_until("right pane closed, focus back on first", |grid_snapshot| {
-            grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(1))
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+                && grid_snapshot.cursor_is_at(col(2).row(1))
         });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -200,13 +188,12 @@ fn toggle_floating_panes() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating_terminal = zellij.expect_pty_spawn();
     floating_terminal.output(PROMPT);
 
     let grid_snapshot = zellij.wait_until("floating pane appeared", |grid_snapshot| {
-        grid_snapshot.cursor_is_at(col(33).row(8)) && grid_snapshot.contains("LOCK")
+        grid_snapshot.cursor_is_at(col(33).row(8)) && grid_snapshot.lines()[0].contains("NORMAL")
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -218,12 +205,11 @@ fn undo_rename_pane() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('c'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'.']);
     zellij.send_stdin(b"aa");
 
     zellij.wait_until("typed name applied in rename mode", |grid_snapshot| {
-        grid_snapshot.contains("aa") && grid_snapshot.contains("RENAMING PANE")
+        grid_snapshot.contains("aa") && grid_snapshot.contains("RENAME PANE")
     });
 
     zellij.send_stdin(&keys::ESC);
@@ -235,7 +221,7 @@ fn undo_rename_pane() {
     let grid_snapshot = zellij.wait_until("pane name reverted to default", |grid_snapshot| {
         grid_snapshot.contains("Pane #2")
             && !grid_snapshot.contains("aa")
-            && grid_snapshot.contains("LOCK")
+            && grid_snapshot.lines()[0].contains("NORMAL")
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -250,7 +236,7 @@ fn spawn_second_pane_and_wait_for_grid(
     zellij.wait_until(
         "second pane spawned and prompt rendered",
         move |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("Pane #2")
                 && grid_snapshot.cursor_is_at(prompt)
         },
@@ -272,39 +258,37 @@ fn appears_in_order(
 }
 
 #[test]
-fn move_focus_up_in_pane_mode() {
+fn move_focus_up_with_tmux() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_down_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('k'));
-    zellij.send_stdin(&keys::ENTER);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
 
     let grid_snapshot = zellij.wait_until("focus moved to the upper pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(2).row(2))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
 
 #[test]
-fn move_focus_down_in_pane_mode() {
+fn move_focus_down_with_tmux() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_down_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.wait_until("focus moved to the upper pane", |grid_snapshot| {
         grid_snapshot.cursor_is_at(col(2).row(2))
     });
 
-    zellij.send_stdin(&keys::key('j'));
-    zellij.send_stdin(&keys::ENTER);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'j']);
 
     let grid_snapshot = zellij.wait_until("focus moved back to the lower pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(13))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(2).row(14))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -321,12 +305,12 @@ fn move_pane_swaps_with_neighbor() {
         appears_in_order(grid_snapshot, &["AAA", "BBB"])
     });
 
-    zellij.send_stdin(&keys::ctrl('h'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(b"\x00mn");
     zellij.send_stdin(&keys::ENTER);
 
     let grid_snapshot = zellij.wait_until("focused pane swapped to the left", |grid_snapshot| {
-        appears_in_order(grid_snapshot, &["BBB", "AAA"]) && grid_snapshot.status_bar_appears()
+        appears_in_order(grid_snapshot, &["BBB", "AAA"])
+            && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -343,12 +327,12 @@ fn move_pane_backwards_swaps_with_neighbor() {
         appears_in_order(grid_snapshot, &["AAA", "BBB"])
     });
 
-    zellij.send_stdin(&keys::ctrl('h'));
-    zellij.send_stdin(&keys::key('p'));
+    zellij.send_stdin(b"\x00mp");
     zellij.send_stdin(&keys::ENTER);
 
     let grid_snapshot = zellij.wait_until("focused pane swapped backwards", |grid_snapshot| {
-        appears_in_order(grid_snapshot, &["BBB", "AAA"]) && grid_snapshot.status_bar_appears()
+        appears_in_order(grid_snapshot, &["BBB", "AAA"])
+            && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -365,12 +349,12 @@ fn move_pane_left() {
         appears_in_order(grid_snapshot, &["AAA", "BBB"])
     });
 
-    zellij.send_stdin(&keys::ctrl('h'));
-    zellij.send_stdin(&keys::key('h'));
+    zellij.send_stdin(b"\x00mh");
     zellij.send_stdin(&keys::ENTER);
 
     let grid_snapshot = zellij.wait_until("focused pane moved to the left", |grid_snapshot| {
-        appears_in_order(grid_snapshot, &["BBB", "AAA"]) && grid_snapshot.status_bar_appears()
+        appears_in_order(grid_snapshot, &["BBB", "AAA"])
+            && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -387,12 +371,12 @@ fn move_pane_down() {
         appears_in_order(grid_snapshot, &["AAA", "BBB"])
     });
 
-    zellij.send_stdin(&keys::ctrl('h'));
-    zellij.send_stdin(&keys::key('k'));
+    zellij.send_stdin(b"\x00mk");
     zellij.send_stdin(&keys::ENTER);
 
     let grid_snapshot = zellij.wait_until("focused pane moved upward", |grid_snapshot| {
-        appears_in_order(grid_snapshot, &["BBB", "AAA"]) && grid_snapshot.status_bar_appears()
+        appears_in_order(grid_snapshot, &["BBB", "AAA"])
+            && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -404,11 +388,10 @@ fn toggle_pane_embed_or_floating() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('e'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'F']);
 
     let grid_snapshot = zellij.wait_until("focused pane became floating", |grid_snapshot| {
-        grid_snapshot.contains("LOCK") && grid_snapshot.cursor_is_at(col(33).row(8))
+        grid_snapshot.lines()[0].contains("NORMAL") && grid_snapshot.cursor_is_at(col(33).row(8))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -419,20 +402,18 @@ fn toggle_pane_pinned() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating_terminal = zellij.expect_pty_spawn();
     floating_terminal.output(PROMPT);
     zellij.wait_until("floating pane appeared", |grid_snapshot| {
         grid_snapshot.cursor_is_at(col(33).row(8))
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('i'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'I']);
 
     let grid_snapshot = zellij.wait_until("floating pane pinned", |grid_snapshot| {
         grid_snapshot.contains("PIN [+]")
-            && grid_snapshot.contains("LOCK")
+            && grid_snapshot.lines()[0].contains("NORMAL")
             && grid_snapshot.cursor_is_at(col(33).row(8))
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -445,10 +426,11 @@ fn move_focus_or_tab_moves_focus_between_panes() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::alt('h'));
+    zellij.send_stdin(b"\x00\x1bh");
 
     let grid_snapshot = zellij.wait_until("focus moved to the left pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(2).row(2))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -463,42 +445,29 @@ fn move_focus_or_tab_switches_tab_when_single_pane() {
         grid_snapshot.contains("oneone")
     });
 
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(PROMPT);
     zellij.wait_until("second tab focused, first tab hidden", |grid_snapshot| {
         grid_snapshot.contains("Tab #2") && !grid_snapshot.contains("oneone")
     });
 
-    zellij.send_stdin(&keys::alt('h'));
+    zellij.send_stdin(b"\x00\x1bh");
 
-    let grid_snapshot = zellij
-        .wait_until("focus switched back to the first tab", |grid_snapshot| {
-            grid_snapshot.status_bar_appears() && grid_snapshot.contains("oneone")
+    let grid_snapshot =
+        zellij.wait_until("focus switched back to the first tab", |grid_snapshot| {
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0) && grid_snapshot.contains("oneone")
         });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
 
 #[test]
-fn new_pane_in_pane_mode() {
+fn new_pane_with_tmux() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('n'));
-    let grid_snapshot = spawn_second_pane_and_wait_for_grid(&zellij, col(62).row(2));
-    assert_snapshot!(normalized(&grid_snapshot));
-    zellij.quit();
-}
-
-#[test]
-fn new_pane_in_normal_mode() {
-    let mut zellij = start_zellij();
-    claim_first_terminal_and_wait_for_prompt(&zellij);
-
-    zellij.send_stdin(&keys::alt('n'));
+    zellij.send_stdin(b"\x00\x1bn");
     let grid_snapshot = spawn_second_pane_and_wait_for_grid(&zellij, col(62).row(2));
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
@@ -509,9 +478,8 @@ fn split_pane_downward() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('d'));
-    let grid_snapshot = spawn_second_pane_and_wait_for_grid(&zellij, col(2).row(13));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b's']);
+    let grid_snapshot = spawn_second_pane_and_wait_for_grid(&zellij, col(2).row(14));
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
@@ -521,72 +489,67 @@ fn new_stacked_pane() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'S']);
     let grid_snapshot = spawn_second_pane_and_wait_for_grid(&zellij, col(2).row(4));
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
 
 #[test]
-fn move_focus_left_in_pane_mode() {
+fn move_focus_left_with_tmux() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('h'));
-    zellij.send_stdin(&keys::ENTER);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'h']);
 
     let grid_snapshot = zellij.wait_until("focus moved to the left pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(2).row(2))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
 
 #[test]
-fn move_focus_right_in_pane_mode() {
+fn move_focus_right_with_tmux() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('h'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'h']);
     zellij.wait_until("focus moved to the left pane", |grid_snapshot| {
         grid_snapshot.cursor_is_at(col(2).row(2))
     });
 
-    zellij.send_stdin(&keys::key('l'));
-    zellij.send_stdin(&keys::ENTER);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'l']);
 
     let grid_snapshot = zellij.wait_until("focus moved back to the right pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(2))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(62).row(2))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
 
 #[test]
-fn switch_focus_in_pane_mode() {
+fn switch_focus_with_tmux() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('p'));
-    zellij.send_stdin(&keys::ENTER);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'w']);
 
     let grid_snapshot = zellij.wait_until("focus switched to the other pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.cursor_is_at(col(2).row(2))
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();
 }
 
 fn cycle_pane_frames(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('z'));
+    zellij.send_stdin(b"\x00\x1bz");
 }
 
 #[test]
@@ -603,7 +566,7 @@ fn toggle_pane_frames() {
 
     cycle_pane_frames(&zellij);
     zellij.wait_until("titles cycle to frameless", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && !grid_snapshot.contains("Pane #1")
             && !grid_snapshot.contains("Pane #2")
             && !grid_snapshot.contains("┌")
@@ -619,7 +582,7 @@ fn toggle_pane_frames() {
 
     cycle_pane_frames(&zellij);
     let grid_snapshot = zellij.wait_until("full frames cycle back to titles", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains("Pane #2")
             && !grid_snapshot.contains("┌")
@@ -636,7 +599,7 @@ fn toggle_frames_with_single_pane() {
     zellij.wait_until(
         "lone pane in titles mode omits its title",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && !grid_snapshot.contains("Pane #1")
                 && !grid_snapshot.contains("┌")
         },
@@ -644,7 +607,7 @@ fn toggle_frames_with_single_pane() {
 
     cycle_pane_frames(&zellij);
     zellij.wait_until("lone frameless pane stays untitled", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && !grid_snapshot.contains("Pane #1")
             && !grid_snapshot.contains("┌")
     });
@@ -652,7 +615,7 @@ fn toggle_frames_with_single_pane() {
     cycle_pane_frames(&zellij);
     let grid_snapshot =
         zellij.wait_until("lone pane gains a full frame and title", |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("┌")
                 && grid_snapshot.contains("Pane #1")
         });
@@ -665,8 +628,7 @@ fn toggle_frames_with_floating_pane() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating_terminal = zellij.expect_pty_spawn();
     floating_terminal.output(PROMPT);
     zellij.wait_until("floating pane appeared with a frame", |grid_snapshot| {
@@ -676,14 +638,16 @@ fn toggle_frames_with_floating_pane() {
     cycle_pane_frames(&zellij);
     zellij.wait_until(
         "floating pane keeps its frame in frameless mode",
-        |grid_snapshot| grid_snapshot.status_bar_appears() && grid_snapshot.contains("┌"),
+        |grid_snapshot| {
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0) && grid_snapshot.contains("┌")
+        },
     );
 
     cycle_pane_frames(&zellij);
     let grid_snapshot = zellij.wait_until(
         "floating pane keeps its frame in full mode",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears()
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && grid_snapshot.contains("┌")
                 && grid_snapshot.contains("Pane #1")
         },
@@ -697,8 +661,7 @@ fn toggle_frames_with_stacked_panes() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'S']);
     spawn_second_pane_and_wait_for_grid(&zellij, col(2).row(4));
 
     zellij.wait_until("stacked panes show their titles", |grid_snapshot| {
@@ -709,12 +672,12 @@ fn toggle_frames_with_stacked_panes() {
 
     cycle_pane_frames(&zellij);
     zellij.wait_until("stacked panes cycle to frameless", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && !grid_snapshot.contains("┌")
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0) && !grid_snapshot.contains("┌")
     });
 
     cycle_pane_frames(&zellij);
     let grid_snapshot = zellij.wait_until("stacked panes cycle to full frames", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("┌")
             && grid_snapshot.contains("Pane #1")
             && grid_snapshot.contains("Pane #2")
@@ -726,6 +689,7 @@ fn toggle_frames_with_stacked_panes() {
 #[test]
 fn start_without_pane_frames() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("pane_frames false")
         .start();
     let first_terminal = zellij.expect_pty_spawn();
@@ -733,21 +697,19 @@ fn start_without_pane_frames() {
     zellij.wait_until(
         "first frameless terminal prompt rendered",
         |grid_snapshot| {
-            grid_snapshot.tab_bar_appears()
-                && grid_snapshot.status_bar_appears()
-                && grid_snapshot.cursor_is_at(col(2).row(1))
+            grid_snapshot.tab_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(1))
         },
     );
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let right_terminal = zellij.expect_pty_spawn();
     right_terminal.output(PROMPT);
 
     let grid_snapshot = zellij.wait_until(
         "right frameless terminal prompt rendered",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(1))
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+                && grid_snapshot.cursor_is_at(col(62).row(1))
         },
     );
     assert_snapshot!(normalized(&grid_snapshot));

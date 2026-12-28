@@ -27,6 +27,7 @@ pub fn tab_style(
         is_dragged,
         dimmed,
         max_width,
+        powerline,
     } = appearance;
     let separator = tab_separator(capabilities);
 
@@ -48,6 +49,7 @@ pub fn tab_style(
             is_hovered,
             is_dragged,
             separator_width: zellij_tile::graphemes::display_width(separator),
+            powerline,
             dimmed,
             max_width,
         },

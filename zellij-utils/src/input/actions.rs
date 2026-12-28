@@ -815,11 +815,6 @@ pub enum Action {
     GoToPreviousSession,
     GoToNextSession,
     GoToNextAttention,
-    ToggleTrayIcon,
-    OpenSessionInTerminal,
-    PasteFromClipboardByPaneId {
-        pane_id: PaneId,
-    },
     WaitForPaneExit {
         pane_id: PaneId,
     },
@@ -2309,7 +2304,6 @@ impl Action {
             CliAction::GoToPreviousSession => Ok(vec![Action::GoToPreviousSession]),
             CliAction::GoToNextSession => Ok(vec![Action::GoToNextSession]),
             CliAction::GoToNextAttention => Ok(vec![Action::GoToNextAttention]),
-            CliAction::ToggleTrayIcon => Ok(vec![Action::ToggleTrayIcon]),
             CliAction::MarkPaneSeen { pane_id } => Ok(vec![Action::MarkPaneSeen {
                 session: None,
                 pane_id: pane_id.as_deref().map(parse_cli_pane_id).transpose()?,

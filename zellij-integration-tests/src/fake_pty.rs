@@ -21,6 +21,10 @@ pub(crate) struct FakePtyState {
     pub size_history: Vec<(u16, u16)>,
     pub quit_cb: Option<QuitCb>,
     pub exited: bool,
+    shutdown_gate: Option<(
+        crossbeam::channel::Sender<()>,
+        crossbeam::channel::Receiver<()>,
+    )>,
     pub echo: bool,
     pub stdin_tap: Option<crossbeam::channel::Sender<Vec<u8>>>,
     pub foreground: Vec<String>,
@@ -130,6 +134,7 @@ impl SharedPtys {
                     size_history: Vec::new(),
                     quit_cb,
                     exited: false,
+                    shutdown_gate: None,
                     echo: true,
                     stdin_tap: None,
                     foreground: Vec::new(),
@@ -162,6 +167,16 @@ impl SharedPtys {
     }
 
     pub(crate) fn exit_terminal(&self, terminal_id: u32, exit_status: Option<i32>) {
+        let gate = self.mutate(|registry| {
+            registry
+                .fake_pty_states
+                .get_mut(&terminal_id)
+                .and_then(|state| state.shutdown_gate.take())
+        });
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.recv_timeout(crate::hard_cap_timeout());
+        }
         let newly_exited = self.mutate(|fake_pty_registry| {
             let fake_pty_state = fake_pty_registry.fake_pty_states.get_mut(&terminal_id)?;
             if fake_pty_state.exited {
@@ -439,6 +454,21 @@ impl FakePtyHandle {
         receiver
     }
 
+    /// Pause the real PTY teardown path before the terminal is released.
+    /// Dropping the returned guard always unblocks shutdown after a test failure.
+    pub fn pause_shutdown(&self) -> ShutdownPause {
+        let (entered, started) = crossbeam::channel::bounded(1);
+        let (release, gate) = crossbeam::channel::bounded(1);
+        self.shared_ptys.mutate(|registry| {
+            registry
+                .fake_pty_states
+                .get_mut(&self.terminal_id)
+                .expect("terminal exists")
+                .shutdown_gate = Some((entered, gate));
+        });
+        ShutdownPause { started, release }
+    }
+
     pub fn exit(&self, exit_status: Option<i32>) {
         self.shared_ptys
             .exit_terminal(self.terminal_id, exit_status);
@@ -513,6 +543,25 @@ impl FakePtyHandle {
     pub fn wait_for_size_change(&self, last_seen: (u16, u16)) -> Option<(u16, u16)> {
         self.shared_ptys
             .wait_for_change(self.terminal_id, last_seen)
+    }
+}
+
+/// A bounded barrier for lifecycle assertions during production PTY shutdown.
+pub struct ShutdownPause {
+    started: crossbeam::channel::Receiver<()>,
+    release: crossbeam::channel::Sender<()>,
+}
+impl ShutdownPause {
+    pub fn wait_started(&self) {
+        self.started
+            .recv_timeout(crate::default_timeout())
+            .expect("PTY shutdown reached the barrier");
+    }
+    pub fn resume(self) {}
+}
+impl Drop for ShutdownPause {
+    fn drop(&mut self) {
+        let _ = self.release.try_send(());
     }
 }
 

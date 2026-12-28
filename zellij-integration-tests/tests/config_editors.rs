@@ -19,11 +19,10 @@ const KEYS_PAGE: (usize, usize) = (2, 0);
 const MOUSE_BINDINGS_PAGE: (usize, usize) = (3, 10);
 const MENU_PAGE: (usize, usize) = (3, 9);
 const THEMES_PAGE: (usize, usize) = (1, 4);
-const PLUGINS_PAGE: (usize, usize) = (10, 0);
+const PLUGINS_PAGE: (usize, usize) = (9, 0);
 
 fn open_settings(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    zellij.send_stdin(b"\x00\x1bc");
     zellij.wait_until("settings screen opened", |grid_snapshot| {
         grid_snapshot.contains("unsaved change")
     });
@@ -81,7 +80,7 @@ fn close_settings(zellij: &TestSession) {
     );
     zellij.send_stdin(&keys::ESC);
     zellij.wait_until("settings closed", |grid_snapshot| {
-        !grid_snapshot.contains("unsaved change") && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains("unsaved change") && grid_snapshot.workspace_interface_appears()
     });
 }
 
@@ -124,6 +123,7 @@ fn the_keys_page_shows_the_preset_above_the_keybindings() {
         cols: 120,
         rows: 50,
     })
+    .with_top_bar()
     .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     open_settings(&zellij);
@@ -195,12 +195,12 @@ fn a_removed_preset_key_is_written_as_unbind_and_reset_back() {
     type_text(&zellij, "alt n");
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("the preset key is found", |grid_snapshot| {
-        grid_snapshot.contains("Normal") && grid_snapshot.contains("Alt n")
+        grid_snapshot.contains("Tmux") && grid_snapshot.contains("Alt n")
     });
     zellij.send_stdin(DELETE);
     let grid_snapshot = zellij.wait_until("removal is confirmed first", |grid_snapshot| {
         let (Some(question_row), Some(toggle_row), Some(buttons_row)) = (
-            grid_snapshot.row_of_line("Delete Alt n from Normal mode?"),
+            grid_snapshot.row_of_line("Delete Alt n from Tmux mode?"),
             grid_snapshot.row_of_line("Don't ask again"),
             grid_snapshot.row_of_line("Cancel"),
         ) else {
@@ -228,7 +228,7 @@ fn a_removed_preset_key_is_written_as_unbind_and_reset_back() {
             && grid_snapshot.contains(PROMPT_MARKER)
     });
     let question_row = grid_snapshot
-        .row_of_line("Delete Alt n from Normal mode?")
+        .row_of_line("Delete Alt n from Tmux mode?")
         .unwrap();
     let toggle_row = grid_snapshot.row_of_line("Don't ask again").unwrap();
     let buttons_row = grid_snapshot.row_of_line("Cancel").unwrap();
@@ -260,7 +260,7 @@ fn a_removed_preset_key_is_written_as_unbind_and_reset_back() {
     save_and_wait(&zellij);
     let saved = std::fs::read_to_string(&config_file_path).unwrap();
     assert!(
-        saved.contains("    normal {\n        unbind \"Alt n\"\n    }\n"),
+        saved.contains("    tmux {\n        unbind \"Alt n\"\n    }\n"),
         "{}",
         saved
     );
@@ -283,10 +283,10 @@ fn binding_a_key_that_is_already_bound_warns_first() {
     open_keybindings(&zellij);
 
     zellij.send_stdin(&keys::key('a'));
-    capture_key(&zellij, &keys::alt('n'));
+    capture_key(&zellij, &[keys::TMUX_PREFIX]);
     zellij.wait_until("the conflict is reported", |grid_snapshot| {
         grid_snapshot.contains("Key already bound")
-            && grid_snapshot.contains("Alt n is already bound in Normal mode")
+            && grid_snapshot.contains("Ctrl SPACE is already bound in Normal mode")
             && grid_snapshot.contains("Replace")
     });
     zellij.send_stdin(&keys::ESC);
@@ -399,6 +399,7 @@ fn an_env_variable_added_at_runtime_reaches_new_panes_but_not_the_server() {
 #[test]
 fn an_env_variable_removed_at_runtime_is_not_set_in_new_panes() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(&format!("env {{\n    {} \"start\"\n}}", REMOVED_VARIABLE))
         .start();
     let first_terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -476,6 +477,7 @@ fn open_menu_page(zellij: &TestSession) {
 #[test]
 fn a_new_right_click_menu_item_shows_in_the_menu_with_its_shortcut() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -494,7 +496,7 @@ fn a_new_right_click_menu_item_shows_in_the_menu_with_its_shortcut() {
     zellij.wait_until("the item is listed with its shortcut", |grid_snapshot| {
         grid_snapshot
             .row_of_line("Hello")
-            .map(|row| grid_snapshot.lines()[row].contains("Ctrl t, n"))
+            .map(|row| grid_snapshot.lines()[row].contains("Ctrl SPACE, c"))
             .unwrap_or(false)
             && grid_snapshot.contains("1 unsaved change ")
     });
@@ -503,11 +505,11 @@ fn a_new_right_click_menu_item_shows_in_the_menu_with_its_shortcut() {
     right_click(&zellij, 30, 10);
     zellij.wait_until(
         "the menu shows the new item and its shortcut",
-        |grid_snapshot| grid_snapshot.contains("Hello") && grid_snapshot.contains("Ctrl t, n"),
+        |grid_snapshot| grid_snapshot.contains("Hello") && grid_snapshot.contains("Ctrl SPACE, c"),
     );
     zellij.send_stdin(&keys::ESC);
     zellij.wait_until("menu closed", |grid_snapshot| {
-        !grid_snapshot.contains("Hello") && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains("Hello") && grid_snapshot.workspace_interface_appears()
     });
 
     open_settings(&zellij);
@@ -515,7 +517,7 @@ fn a_new_right_click_menu_item_shows_in_the_menu_with_its_shortcut() {
     let saved = std::fs::read_to_string(&config_file_path).unwrap();
     assert!(!saved.contains("clear-defaults"), "{}", saved);
     assert!(
-        saved.contains("item \"Hello\" after=\"Paste\" { NewTab; }"),
+        saved.contains("item \"Hello\" after=\"New pane\" { NewTab; }"),
         "{}",
         saved
     );
@@ -525,6 +527,7 @@ fn a_new_right_click_menu_item_shows_in_the_menu_with_its_shortcut() {
 #[test]
 fn menu_items_and_separators_are_edited_with_the_mouse() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -540,19 +543,22 @@ fn menu_items_and_separators_are_edited_with_the_mouse() {
         grid_snapshot.contains("1 unsaved change ")
     });
 
+    zellij.send_stdin(END);
     let grid_snapshot = zellij.wait_until("the item is shown", |grid_snapshot| {
         grid_snapshot.contains("Show bars")
     });
-    let row_before = grid_snapshot.row_of_line("Show bars");
+    let (column, row) = grid_snapshot.position_of("Show bars").unwrap();
+    let before = grid_snapshot.cell_style(column, row);
     click_text(&zellij, &grid_snapshot, "Show bars", 0);
-    let grid_snapshot = zellij.wait_until(
-        "the item is selected and scrolled into view with its heading",
-        |grid_snapshot| {
-            grid_snapshot.row_of_line("Show bars").is_some()
-                && grid_snapshot.row_of_line("Show bars") != row_before
-        },
-    );
-    click_text(&zellij, &grid_snapshot, "Show bars", 0);
+    let grid_snapshot = zellij.wait_until("the item is selected", |grid_snapshot| {
+        grid_snapshot.contains("Edit Item")
+            || grid_snapshot
+                .position_of("Show bars")
+                .is_some_and(|(column, row)| grid_snapshot.cell_style(column, row) != before)
+    });
+    if !grid_snapshot.contains("Edit Item") {
+        click_text(&zellij, &grid_snapshot, "Show bars", 0);
+    }
     zellij.wait_until("the edit popup opened", |grid_snapshot| {
         grid_snapshot.contains("Edit Item") && grid_snapshot.contains("[ Done ]")
     });
@@ -599,6 +605,7 @@ fn column_of_text(grid_snapshot: &GridSnapshot, row_needle: &str, needle: &str) 
 #[test]
 fn menu_columns_line_up_and_rows_show_the_hover() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true\nadvanced_mouse_actions true\nmouse_hover_effects true")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -607,16 +614,16 @@ fn menu_columns_line_up_and_rows_show_the_hover() {
         grid_snapshot.contains("New pane") && grid_snapshot.contains("New floating pane")
     });
     assert_eq!(
-        column_of_text(&grid_snapshot, "New pane", "Alt n"),
-        column_of_text(&grid_snapshot, "New floating pane", "Ctrl p, a")
+        column_of_text(&grid_snapshot, "New pane", "Ctrl SPACE"),
+        column_of_text(&grid_snapshot, "New floating pane", "Ctrl SPACE")
     );
     assert_eq!(
         column_of_text(&grid_snapshot, "New pane", "NewPane"),
-        column_of_text(&grid_snapshot, "New floating pane", "NewFloati…")
+        column_of_text(&grid_snapshot, "New floating pane", "NewFloa")
     );
     assert!(
         column_of_text(&grid_snapshot, "New pane", "NewPane")
-            < column_of_text(&grid_snapshot, "New pane", "Alt n")
+            < column_of_text(&grid_snapshot, "New pane", "Ctrl SPACE")
     );
 
     let row = grid_snapshot.row_of_line("New floating pane").unwrap();
@@ -657,6 +664,7 @@ themes {
 #[test]
 fn a_colour_of_the_active_config_file_theme_applies_live_and_saves() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(THEME_CONFIG)
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -762,6 +770,12 @@ fn every_key_of_a_category_is_marked_and_deleted_together() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let config_file_path = zellij.config_file_path().unwrap();
     open_keybindings(&zellij);
+    zellij.send_stdin(&keys::key('/'));
+    type_text(&zellij, "newpane");
+    zellij.send_stdin(&keys::ENTER);
+    zellij.wait_until("the TMUX pane bindings are listed", |grid_snapshot| {
+        grid_snapshot.contains("Tmux") && grid_snapshot.contains("NewPane")
+    });
     zellij.send_stdin(&keys::key('C'));
     zellij.wait_until("the category is marked", |grid_snapshot| {
         grid_snapshot.contains("✓") && grid_snapshot.contains("delete marked")
@@ -772,7 +786,7 @@ fn every_key_of_a_category_is_marked_and_deleted_together() {
     });
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("the keys are unbound", |grid_snapshot| {
-        grid_snapshot.contains("(unbound)") && grid_snapshot.contains("1 unsaved change ")
+        !grid_snapshot.contains("Delete marked") && grid_snapshot.contains("1 unsaved change ")
     });
     save_and_wait(&zellij);
     let saved = std::fs::read_to_string(&config_file_path).unwrap();
@@ -786,19 +800,17 @@ fn menu_items_move_with_shift_arrows_and_the_menu_search_finds_them() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     open_menu_page(&zellij);
     let grid_snapshot = zellij.wait_until("pane items listed", |grid_snapshot| {
-        grid_snapshot.contains("Paste") && grid_snapshot.contains("New pane ")
+        grid_snapshot.contains("New pane ") && grid_snapshot.contains("New floating pane")
     });
-    let paste_row = grid_snapshot.row_of_line("Paste").unwrap();
     let new_pane_row = grid_snapshot.row_of_line("New pane ").unwrap();
-    assert!(paste_row < new_pane_row);
+    let floating_pane_row = grid_snapshot.row_of_line("New floating pane").unwrap();
+    assert!(new_pane_row < floating_pane_row);
     zellij.send_stdin(SHIFT_DOWN);
-    zellij.wait_until(
-        "the first item moved down",
-        |grid_snapshot| match grid_snapshot.row_of_line("Paste") {
-            Some(row) => row > paste_row && grid_snapshot.contains("1 unsaved change "),
-            None => false,
-        },
-    );
+    zellij.wait_until("the first item moved down", |grid_snapshot| {
+        grid_snapshot
+            .row_of_line("New pane ")
+            .is_some_and(|row| row > new_pane_row && grid_snapshot.contains("1 unsaved change "))
+    });
     zellij.send_stdin(&keys::key('/'));
     type_text(&zellij, "settings");
     zellij.wait_until("the search lists the matching item", |grid_snapshot| {
@@ -867,6 +879,7 @@ fn middle_click(zellij: &TestSession, column: usize, line: usize) {
 #[test]
 fn a_mouse_binding_added_in_normal_mode_works_live_and_saves_only_its_bind_line() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -1016,10 +1029,11 @@ fn switching_the_preset_updates_the_leader_keys_of_the_mouse_bindings() {
             "primary \"Ctrl\"\n        secondary \"Alt\"",
             "primary \"Alt\"\n        secondary \"Ctrl\"",
         )
-        .replace("name \"Default\"", "name \"Swapped\"");
+        .replace("name \"TMUX\"", "name \"Swapped\"");
     assert!(swapped_preset.contains("primary \"Alt\""));
     std::fs::write(keybinds_dir.path().join("swapped.kdl"), swapped_preset).unwrap();
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(&format!(
             "keybinds_dir \"{}\"",
             keybinds_dir.path().display()
@@ -1051,13 +1065,12 @@ fn switching_the_preset_updates_the_leader_keys_of_the_mouse_bindings() {
     open_link(&zellij, KEYS_PAGE.1, "Save as a preset");
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("preset list opened", |grid_snapshot| {
-        grid_snapshot.contains("unlock-first") && grid_snapshot.contains("swapped")
+        grid_snapshot.contains("default") && grid_snapshot.contains("swapped")
     });
-    zellij.send_stdin(ARROW_DOWN);
     zellij.send_stdin(ARROW_DOWN);
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("the swapped preset is applied", |grid_snapshot| {
-        grid_snapshot.contains("Alt +") && grid_snapshot.contains("[ swapped")
+        grid_snapshot.contains("1 unsaved change") && grid_snapshot.contains("swapped")
     });
 
     zellij.send_stdin(&keys::key('/'));

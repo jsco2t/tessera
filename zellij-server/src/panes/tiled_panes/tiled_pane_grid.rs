@@ -28,7 +28,7 @@ fn no_pane_id(pane_id: &PaneId) -> String {
 
 pub struct TiledPaneGrid<'a> {
     panes: Rc<RefCell<HashMap<PaneId, &'a mut Box<dyn Pane>>>>,
-    display_area: Size, // includes all panes (including eg. the status bar and tab bar in the default layout)
+    display_area: Size, // includes terminal panes and plugin UI panes such as the tab bar and sidebar
     viewport: Viewport, // includes all non-UI panes
 }
 

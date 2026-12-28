@@ -163,7 +163,7 @@ pane_frames false
 theme "default"
 // The name of the default layout to load on startup
 // Default: "default"
-default_layout "compact"
+default_layout "tab-bar-simple"
 // On certain configurations, or terminals mouse_mode can interfere with copying text.
 mouse_mode true
 // 100_000 should never exceed 6MB per shell pane, unless the lines are very long

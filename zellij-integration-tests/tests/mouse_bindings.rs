@@ -6,8 +6,16 @@ use zellij_integration_tests::{
 };
 
 const FULL_FRAMES_CONFIG: &str = "mouse_mode true\npane_frame_style \"full\"";
-const LOCKED_PASS_THROUGH_CONFIG: &str =
-    "mouse_mode true\nmousebinds {\n    locked clear-defaults=true {\n    }\n}";
+const LOCKED_PASS_THROUGH_CONFIG: &str = r#"
+    mouse_mode true
+    keybinds {
+        normal { bind "Ctrl g" { SwitchToMode "Locked"; }; }
+        locked { bind "Ctrl g" { SwitchToMode "Normal"; }; }
+    }
+    mousebinds {
+        locked clear-defaults=true {}
+    }
+"#;
 const COMMON_MENU_MARKER: &str = "Settings…";
 const ENABLE_MOUSE_REPORTING: &[u8] = b"\x1b[?1000h\x1b[?1006h";
 
@@ -37,6 +45,7 @@ fn column_of(grid_snapshot: &GridSnapshot, row: usize, needle: &str) -> Option<u
 
 fn start_with_full_frames() -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(FULL_FRAMES_CONFIG)
         .start()
 }
@@ -45,31 +54,27 @@ fn claim_framed_terminal(zellij: &TestSession, marker: &'static str) -> FakePtyH
     let terminal = zellij.expect_pty_spawn();
     terminal.output(marker.as_bytes());
     zellij.wait_until("framed terminal rendered", move |grid_snapshot| {
-        grid_snapshot.tab_bar_appears()
-            && grid_snapshot.status_bar_appears()
-            && grid_snapshot.contains(marker)
+        grid_snapshot.tab_bar_appears() && grid_snapshot.contains(marker)
     });
     terminal
 }
 
 fn split_right_framed(zellij: &TestSession, marker: &'static str) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(marker.as_bytes());
     zellij.wait_until("right terminal rendered", move |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains(marker)
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.contains(marker)
     });
     terminal
 }
 
 fn open_floating_framed(zellij: &TestSession, marker: &'static str) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(marker.as_bytes());
     zellij.wait_until("floating terminal rendered", move |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot.contains(marker)
             && grid_snapshot.contains("PIN [")
     });
@@ -136,20 +141,21 @@ fn double_clicking_a_floating_pane_frame_toggles_fullscreen() {
 fn lock_interface(zellij: &TestSession) {
     zellij.send_stdin(&keys::ctrl('g'));
     zellij.wait_until("interface locked", |grid_snapshot| {
-        grid_snapshot.contains("LOCK") && !grid_snapshot.contains("PANE")
+        grid_snapshot.lines()[0].contains(" LOCKED ")
     });
 }
 
 fn unlock_interface(zellij: &TestSession) {
     zellij.send_stdin(&keys::ctrl('g'));
     zellij.wait_until("interface unlocked", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.lines()[0].contains(" NORMAL ")
     });
 }
 
 #[test]
 fn cleared_locked_mouse_bindings_pass_clicks_and_scrolls_to_the_program() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(LOCKED_PASS_THROUGH_CONFIG)
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -172,19 +178,24 @@ fn cleared_locked_mouse_bindings_pass_clicks_and_scrolls_to_the_program() {
     terminal.wait_for_stdin("right click reported to the program", |stdin| {
         String::from_utf8_lossy(stdin).contains("\u{1b}[<2;")
     });
-    let grid_snapshot = zellij.snapshot();
+    let grid_snapshot = zellij.wait_until("top tab bar appears", |grid| grid.tab_bar_appears());
     assert!(
         !grid_snapshot.contains(COMMON_MENU_MARKER),
         "{}",
         grid_snapshot.text
     );
-    assert!(!grid_snapshot.contains("SCROLL:"), "{}", grid_snapshot.text);
+    assert!(
+        !grid_snapshot.contains("[ SCROLL: "),
+        "{}",
+        grid_snapshot.text
+    );
     zellij.kill_session();
 }
 
 #[test]
 fn cleared_locked_mouse_bindings_stop_right_click_from_opening_the_menu() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(LOCKED_PASS_THROUGH_CONFIG)
         .start();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -209,13 +220,14 @@ fn cleared_locked_mouse_bindings_stop_right_click_from_opening_the_menu() {
     });
     zellij.send_stdin(&keys::ESC);
     zellij.wait_until("menu closed", |grid_snapshot| {
-        !grid_snapshot.contains(COMMON_MENU_MARKER) && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains(COMMON_MENU_MARKER) && grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }
 
 fn start_with_mouse() -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mouse_mode true")
         .start()
 }
@@ -224,12 +236,14 @@ fn start_with_mouse() -> TestSession {
 fn double_clicking_a_tab_name_starts_renaming_the_tab() {
     let mut zellij = start_with_mouse();
     let terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
-    let grid_snapshot = zellij.snapshot();
+    let grid_snapshot = zellij.wait_until("the tab bar is drawn", |grid_snapshot| {
+        grid_snapshot.row_of_line("Tab #1") == Some(0)
+    });
     let tab_column = column_of(&grid_snapshot, 0, "Tab #1").expect("tab bar shows Tab #1");
 
     double_click(&zellij, tab_column + 2, 1);
     zellij.wait_until("rename tab mode entered", |grid_snapshot| {
-        grid_snapshot.contains("RENAMING TAB")
+        grid_snapshot.contains("RENAME TAB")
     });
     zellij.send_stdin(b"Renamed");
     zellij.send_stdin(&keys::ENTER);
@@ -238,7 +252,7 @@ fn double_clicking_a_tab_name_starts_renaming_the_tab() {
             .lines()
             .first()
             .is_some_and(|tab_bar| tab_bar.contains("Renamed") && !tab_bar.contains("Tab #1"))
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.workspace_interface_appears()
     });
     assert!(!String::from_utf8_lossy(&terminal.stdin_bytes()).contains("Renamed"));
     zellij.quit();
@@ -262,7 +276,7 @@ fn double_clicking_empty_tab_bar_space_opens_a_new_tab() {
     zellij.wait_until("a second tab opened", |grid_snapshot| {
         grid_snapshot.contains("Tab #1")
             && grid_snapshot.contains("Tab #2")
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }

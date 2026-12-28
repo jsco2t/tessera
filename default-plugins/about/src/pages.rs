@@ -5,13 +5,11 @@ use std::rc::Rc;
 
 use crate::active_component::{ActiveComponent, ClickAction};
 use crate::keybindings::{apply_missing_binds, ApplyStatus, Feature, KeybindingState};
-use crate::onboarding::DesktopFacts;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PageKind {
     MainScreen,
     UpdateKeybindings,
-    DesktopApp,
     Inbox,
     SessionPreviews,
     Other,
@@ -32,7 +30,6 @@ pub struct Page {
 pub struct Shared {
     pub link_executable: Rc<RefCell<String>>,
     pub keybinding_state: Rc<RefCell<KeybindingState>>,
-    pub facts: Rc<RefCell<DesktopFacts>>,
     pub main_screen: Rc<dyn Fn() -> Page>,
 }
 
@@ -49,7 +46,6 @@ impl Page {
         base_mode: Rc<RefCell<InputMode>>,
         is_release_notes: bool,
         keybinding_state: Rc<RefCell<KeybindingState>>,
-        facts: Rc<RefCell<DesktopFacts>>,
     ) -> Self {
         let has_missing_binds = keybinding_state.borrow().has_missing_binds();
         let main_screen_builder: Rc<dyn Fn() -> Page> = Rc::new({
@@ -57,7 +53,6 @@ impl Page {
             let zellij_version = zellij_version.clone();
             let base_mode = base_mode.clone();
             let keybinding_state = keybinding_state.clone();
-            let facts = facts.clone();
             move || {
                 Page::new_main_screen(
                     link_executable.clone(),
@@ -65,27 +60,20 @@ impl Page {
                     base_mode.clone(),
                     is_release_notes,
                     keybinding_state.clone(),
-                    facts.clone(),
                 )
             }
         });
         let shared = Shared {
             link_executable: link_executable.clone(),
             keybinding_state: keybinding_state.clone(),
-            facts: facts.clone(),
             main_screen: main_screen_builder,
         };
-        let mut page = Page::new()
+        Page::new()
             .main_screen()
             .with_kind(PageKind::MainScreen)
             .with_title(main_screen_title(zellij_version.clone(), is_release_notes))
             .with_bulletin_list(BulletinList::new(whats_new_title()).with_items(vec![
-                main_menu_entry(
-                    "Tessera Can Now be Your Terminal",
-                    &shared,
-                    Page::new_desktop_app,
-                ),
-                main_menu_entry("Inbox", &shared, Page::new_inbox),
+                main_menu_entry("Status", &shared, Page::new_inbox),
                 main_menu_entry("Session Previews", &shared, Page::new_session_previews),
                 main_menu_entry(
                     "Right-click Menu and Improved Mouse Control",
@@ -93,56 +81,42 @@ impl Page {
                     Page::new_mouse_control,
                 ),
                 main_menu_entry("Settings Screen", &shared, Page::new_settings_screen),
-            ]));
-        page = page.with_paragraph(vec![ComponentLine::new(vec![
-            ActiveComponent::new(TextOrCustomRender::Text(
-                Text::from("Use Tessera as your terminal app").color_range(2, ..),
-            ))
-            .with_hover(TextOrCustomRender::Text(
-                Text::from("Use Tessera as your terminal app")
-                    .color_range(2, ..)
-                    .selected(),
-            ))
-            .with_left_click_action(ClickAction::new_change_page({
-                let shared = shared.clone();
-                move || Page::new_desktop_app(&shared)
-            }))
-            .keyboard_selectable(),
-            ActiveComponent::new(TextOrCustomRender::Text(
-                Text::from(" · <s> Setup Tessera").color_substring(3, "<s>"),
-            )),
-        ])]);
-        page.with_paragraph(vec![ComponentLine::new(vec![
-            ActiveComponent::new(TextOrCustomRender::Text(Text::from("Fork Changelog: "))),
-            ActiveComponent::new(TextOrCustomRender::Text(changelog_link_unselected(
-                zellij_version.clone(),
-            )))
-            .with_hover(TextOrCustomRender::CustomRender(
-                Box::new(changelog_link_selected(zellij_version.clone())),
-                Box::new(changelog_link_selected_len(zellij_version.clone())),
-            ))
-            .with_left_click_action(ClickAction::new_open_link(
-                CHANGELOG_LINK.to_owned(),
-                link_executable.clone(),
-            )),
-        ])])
-        .with_paragraph(vec![ComponentLine::new(vec![
-            ActiveComponent::new(TextOrCustomRender::Text(support_the_developer_text())),
-            ActiveComponent::new(TextOrCustomRender::Text(sponsors_link_text_unselected()))
+            ]))
+            .with_paragraph(vec![ComponentLine::new(vec![
+                ActiveComponent::new(TextOrCustomRender::Text(Text::from("Fork Changelog: "))),
+                ActiveComponent::new(TextOrCustomRender::Text(changelog_link_unselected(
+                    zellij_version.clone(),
+                )))
                 .with_hover(TextOrCustomRender::CustomRender(
-                    Box::new(sponsors_link_text_selected),
-                    Box::new(sponsors_link_text_selected_len),
+                    Box::new(changelog_link_selected(zellij_version.clone())),
+                    Box::new(changelog_link_selected_len(zellij_version.clone())),
                 ))
                 .with_left_click_action(ClickAction::new_open_link(
-                    "https://github.com/sponsors/imsnif".to_owned(),
+                    CHANGELOG_LINK.to_owned(),
                     link_executable.clone(),
                 )),
-        ])])
-        .with_help(Box::new(
-            move |hovering_over_link, menu_item_is_selected| {
-                main_screen_help_text(hovering_over_link, menu_item_is_selected, has_missing_binds)
-            },
-        ))
+            ])])
+            .with_paragraph(vec![ComponentLine::new(vec![
+                ActiveComponent::new(TextOrCustomRender::Text(support_the_developer_text())),
+                ActiveComponent::new(TextOrCustomRender::Text(sponsors_link_text_unselected()))
+                    .with_hover(TextOrCustomRender::CustomRender(
+                        Box::new(sponsors_link_text_selected),
+                        Box::new(sponsors_link_text_selected_len),
+                    ))
+                    .with_left_click_action(ClickAction::new_open_link(
+                        "https://github.com/sponsors/imsnif".to_owned(),
+                        link_executable.clone(),
+                    )),
+            ])])
+            .with_help(Box::new(
+                move |hovering_over_link, menu_item_is_selected| {
+                    main_screen_help_text(
+                        hovering_over_link,
+                        menu_item_is_selected,
+                        has_missing_binds,
+                    )
+                },
+            ))
     }
     pub fn new_update_keybindings(shared: &Shared) -> Page {
         let keybinding_state = &shared.keybinding_state;
@@ -811,7 +785,7 @@ fn main_screen_help_text(
     if has_missing_binds {
         help_text.push_str(", <u> - Update Keybindings");
     }
-    help_text.push_str(", <s> - Setup, <ESC> - Dismiss");
+    help_text.push_str(", <ESC> - Dismiss");
     if !menu_item_is_selected {
         help_text.push_str(", <?> - Usage Tips");
     }
@@ -824,7 +798,6 @@ fn color_help_keys(help_text: String) -> Text {
         .color_substring(1, "<ENTER>")
         .color_substring(2, "Update Keybindings")
         .color_substring(1, "<u>")
-        .color_substring(1, "<s>")
         .color_substring(1, "<ESC>")
         .color_substring(1, "<?>")
 }

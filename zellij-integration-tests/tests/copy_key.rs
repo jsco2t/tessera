@@ -58,10 +58,7 @@ impl Window {
             .name("copy_key_window_reader".to_owned())
             .spawn(move || {
                 while let Some((message, _)) = receiver.recv_server_msg() {
-                    if matches!(
-                        message,
-                        ServerToClientMsg::Render { .. } | ServerToClientMsg::RenderFrame { .. }
-                    ) {
+                    if matches!(message, ServerToClientMsg::Render { .. }) {
                         let _ = drawn_sender.send(());
                     }
                 }

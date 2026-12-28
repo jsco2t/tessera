@@ -9,11 +9,10 @@ use super::options::{
     Clipboard, HostNotificationProtocol, NestedSessionHandling, OnForceClose, Options,
     PaneFrameStyle,
 };
-use super::terminal::TerminalConfig;
 use super::theme::{FrameConfig, UiConfig};
 use crate::data::{
-    join_setting_list, BorderStyleOverride, ConfigSettingState, ContextMenuEntry, InputMode,
-    LineStyle, SettingKey, SettingValueShape, ThemeHue,
+    BorderStyleOverride, ConfigSettingState, ContextMenuEntry, InputMode, LineStyle, SettingKey,
+    ThemeHue,
 };
 use crate::kdl::load_plugins_to_kdl;
 
@@ -78,6 +77,7 @@ fn line_style_text(value: &LineStyle) -> String {
 
 fn option_values(options: &Options, values: &mut BTreeMap<SettingKey, Option<String>>) {
     let Options {
+        reconnect_to_previous_session,
         window_title_hostname,
         simplified_ui,
         theme,
@@ -173,6 +173,10 @@ fn option_values(options: &Options, values: &mut BTreeMap<SettingKey, Option<Str
         (
             SettingKey::WindowTitleHostname,
             display_text(window_title_hostname),
+        ),
+        (
+            SettingKey::ReconnectToPreviousSession,
+            display_text(reconnect_to_previous_session),
         ),
         (SettingKey::PaneFrames, display_text(pane_frames)),
         (
@@ -410,112 +414,6 @@ fn ui_values(ui: &UiConfig, values: &mut BTreeMap<SettingKey, Option<String>>) {
     border_override_values(floating_border_style, FLOATING_BORDER_KEYS, values);
 }
 
-fn terminal_document(window: &TerminalConfig) -> KdlDocument {
-    let mut document = KdlDocument::new();
-    let node = window.to_kdl().unwrap_or_else(|| {
-        let mut node = KdlNode::new("terminal");
-        node.set_children(KdlDocument::new());
-        node
-    });
-    document.nodes_mut().push(node);
-    document
-}
-
-fn float_text(number: f64) -> String {
-    (number as f32).to_string()
-}
-
-fn kdl_value_text(value: &KdlValue) -> Option<String> {
-    match value {
-        KdlValue::Bool(flag) => Some(flag.to_string()),
-        KdlValue::Base10Float(number) => Some(float_text(*number)),
-        KdlValue::String(text) | KdlValue::RawString(text) => Some(text.clone()),
-        other => other.as_i64().map(|number| number.to_string()),
-    }
-}
-
-fn terminal_node_text(key: SettingKey, node: &KdlNode) -> Option<String> {
-    let arguments: Vec<&KdlValue> = node
-        .entries()
-        .iter()
-        .filter(|entry| entry.name().is_none())
-        .map(|entry| entry.value())
-        .collect();
-    match key.value_shape() {
-        SettingValueShape::List => {
-            let items: Vec<String> = arguments.iter().filter_map(|v| kdl_value_text(v)).collect();
-            Some(join_setting_list(&items))
-        },
-        SettingValueShape::Colour => {
-            let channels: Vec<i64> = arguments.iter().filter_map(|v| v.as_i64()).collect();
-            if arguments.len() == 3 && channels.len() == 3 {
-                Some(format!(
-                    "#{:02x}{:02x}{:02x}",
-                    channels[0], channels[1], channels[2]
-                ))
-            } else {
-                arguments.first().and_then(|value| kdl_value_text(value))
-            }
-        },
-        _ => arguments.first().and_then(|value| kdl_value_text(value)),
-    }
-}
-
-fn terminal_values(window: &TerminalConfig, values: &mut BTreeMap<SettingKey, Option<String>>) {
-    let document = terminal_document(window);
-    for key in SettingKey::all()
-        .into_iter()
-        .filter(|key| key.is_terminal())
-    {
-        let text =
-            setting_node_in_document(&document, key).and_then(|node| terminal_node_text(key, node));
-        values.insert(key, text);
-    }
-}
-
-fn copy_terminal_setting(target: &mut TerminalConfig, source: &TerminalConfig, key: SettingKey) {
-    let source_document = terminal_document(source);
-    let mut document = terminal_document(target);
-    let (parents, name) = setting_node_path(key);
-    let mut block = &mut document;
-    for parent in parents {
-        let position = match block
-            .nodes()
-            .iter()
-            .position(|n| n.name().value() == *parent)
-        {
-            Some(position) => position,
-            None => {
-                let mut node = KdlNode::new(*parent);
-                node.set_children(KdlDocument::new());
-                block.nodes_mut().push(node);
-                block.nodes().len() - 1
-            },
-        };
-        let node = &mut block.nodes_mut()[position];
-        if node.children().is_none() {
-            node.set_children(KdlDocument::new());
-        }
-        block = match node.children_mut().as_mut() {
-            Some(children) => children,
-            None => return,
-        };
-    }
-    block.nodes_mut().retain(|node| node.name().value() != name);
-    if let Some(node) = setting_node_in_document(&source_document, key) {
-        block.nodes_mut().push(node.clone());
-    }
-    match document
-        .get("terminal")
-        .map(TerminalConfig::from_kdl)
-        .transpose()
-    {
-        Ok(Some(window)) => *target = window,
-        Ok(None) => {},
-        Err(e) => log::error!("Failed to copy the {} setting: {}", key, e),
-    }
-}
-
 pub fn setting_values(config: &Config) -> BTreeMap<SettingKey, Option<String>> {
     let Config {
         keybinds: _keybinds_are_compared_directly,
@@ -528,13 +426,11 @@ pub fn setting_values(config: &Config) -> BTreeMap<SettingKey, Option<String>> {
         context_menu,
         keybinds_layers: _keybinds_layers_are_compared_directly,
         mousebinds: _mousebinds_are_compared_directly,
-        terminal,
         session_suggestions: _session_suggestions_are_read_by_the_server,
         attention,
     } = config;
     let mut values = BTreeMap::new();
     option_values(options, &mut values);
-    terminal_values(terminal, &mut values);
     let injected_default_mode = config.keybinds_layers.injected_default_mode;
     if injected_default_mode.is_some() && options.default_mode == injected_default_mode {
         values.insert(
@@ -676,62 +572,19 @@ fn attention_values(
         attention.startup_card.map(|v| v.as_str().to_owned()),
     );
     values.insert(
-        SettingKey::AttentionTrayIcon,
-        attention.tray_icon.map(|v| v.to_string()),
-    );
-    values.insert(
         SettingKey::AttentionEnabled,
         attention.enabled.map(|v| v.to_string()),
     );
-    values.insert(
-        SettingKey::AttentionNotificationDetails,
-        attention.notification_details.map(|v| v.to_string()),
-    );
     for status in crate::input::attention::BADGE_STATUSES {
-        if let Some(key) = popup_setting_key(status) {
-            values.insert(
-                key,
-                attention
-                    .desktop_notifications
-                    .get(status)
-                    .map(|v| v.to_string()),
-            );
-        }
-        if let Some(key) = badge_setting_key(status) {
-            values.insert(key, attention.tray_badge.get(status).map(|v| v.to_string()));
-        }
         if let Some(key) = badge_colour_setting_key(status) {
             values.insert(
                 key,
                 attention
-                    .tray_badge_colors
+                    .badge_colors
                     .get(status)
                     .map(crate::input::attention::colour_text),
             );
         }
-    }
-}
-
-pub fn popup_setting_key(status: crate::attention::AttentionStatus) -> Option<SettingKey> {
-    use crate::attention::AttentionStatus;
-    match status {
-        AttentionStatus::NeedsYou => Some(SettingKey::AttentionPopupNeedsYou),
-        AttentionStatus::Failed => Some(SettingKey::AttentionPopupFailed),
-        AttentionStatus::Done => Some(SettingKey::AttentionPopupDone),
-        _ => None,
-    }
-}
-
-pub fn badge_setting_key(status: crate::attention::AttentionStatus) -> Option<SettingKey> {
-    use crate::attention::AttentionStatus;
-    match status {
-        AttentionStatus::NeedsYou => Some(SettingKey::AttentionBadgeNeedsYou),
-        AttentionStatus::Failed => Some(SettingKey::AttentionBadgeFailed),
-        AttentionStatus::Done => Some(SettingKey::AttentionBadgeDone),
-        AttentionStatus::Working => Some(SettingKey::AttentionBadgeWorking),
-        AttentionStatus::Quiet => Some(SettingKey::AttentionBadgeQuiet),
-        AttentionStatus::NewOutput => Some(SettingKey::AttentionBadgeNewOutput),
-        AttentionStatus::Idle => None,
     }
 }
 
@@ -754,20 +607,10 @@ fn copy_status_setting(
     key: SettingKey,
 ) -> bool {
     for status in crate::input::attention::BADGE_STATUSES {
-        if popup_setting_key(status) == Some(key) {
-            target
-                .desktop_notifications
-                .set(status, source.desktop_notifications.get(status));
-            return true;
-        }
-        if badge_setting_key(status) == Some(key) {
-            target.tray_badge.set(status, source.tray_badge.get(status));
-            return true;
-        }
         if badge_colour_setting_key(status) == Some(key) {
             target
-                .tray_badge_colors
-                .set(status, source.tray_badge_colors.get(status));
+                .badge_colors
+                .set(status, source.badge_colors.get(status));
             return true;
         }
     }
@@ -816,16 +659,8 @@ pub fn copy_setting(target: &mut Config, source: &Config, key: SettingKey) {
             target.attention.startup_card = source.attention.startup_card;
             return;
         },
-        SettingKey::AttentionTrayIcon => {
-            target.attention.tray_icon = source.attention.tray_icon;
-            return;
-        },
         SettingKey::AttentionEnabled => {
             target.attention.enabled = source.attention.enabled;
-            return;
-        },
-        SettingKey::AttentionNotificationDetails => {
-            target.attention.notification_details = source.attention.notification_details;
             return;
         },
         _ => {},
@@ -854,6 +689,9 @@ pub fn copy_setting(target: &mut Config, source: &Config, key: SettingKey) {
         SettingKey::MouseMode => options.mouse_mode = from.mouse_mode,
         SettingKey::WindowTitleHostname => {
             options.window_title_hostname = from.window_title_hostname
+        },
+        SettingKey::ReconnectToPreviousSession => {
+            options.reconnect_to_previous_session = from.reconnect_to_previous_session
         },
         SettingKey::PaneFrames => options.pane_frames = from.pane_frames,
         SettingKey::PaneFrameStyle => options.pane_frame_style = from.pane_frame_style,
@@ -1015,9 +853,23 @@ pub fn copy_setting(target: &mut Config, source: &Config, key: SettingKey) {
         SettingKey::Env => target.env = source.env.clone(),
         SettingKey::Themes => copy_config_file_themes(&mut target.themes, &source.themes),
         SettingKey::ContextMenu => target.context_menu = source.context_menu.clone(),
-        terminal_key => {
-            debug_assert!(terminal_key.is_terminal());
-            copy_terminal_setting(&mut target.terminal, &source.terminal, terminal_key)
+        SettingKey::AttentionFrameMarkers
+        | SettingKey::AttentionHostStatus
+        | SettingKey::AttentionTabMarkers
+        | SettingKey::AttentionIdleRule
+        | SettingKey::AttentionDoneThresholdSecs
+        | SettingKey::AttentionTrackCommands
+        | SettingKey::AttentionIdleActivitySecs
+        | SettingKey::AttentionIdleSilenceSecs
+        | SettingKey::AttentionStartupCard
+        | SettingKey::AttentionEnabled
+        | SettingKey::AttentionBadgeColorNeedsYou
+        | SettingKey::AttentionBadgeColorFailed
+        | SettingKey::AttentionBadgeColorDone
+        | SettingKey::AttentionBadgeColorWorking
+        | SettingKey::AttentionBadgeColorQuiet
+        | SettingKey::AttentionBadgeColorNewOutput => {
+            unreachable!("attention settings handled above")
         },
     }
 }
@@ -1067,6 +919,18 @@ pub fn setting_is_default(config: &Config, key: SettingKey) -> bool {
 
 pub fn setting_node_in_document(document: &KdlDocument, key: SettingKey) -> Option<&KdlNode> {
     let (parents, name) = setting_node_path(key);
+    if parents == ["attention", "badge_colors"] {
+        return document
+            .nodes()
+            .iter()
+            .rev()
+            .filter(|node| node.name().value() == "attention")
+            .filter_map(KdlNode::children)
+            .flat_map(|children| children.nodes().iter().rev())
+            .filter(|node| super::attention::is_badge_colors_node(node.name().value()))
+            .filter_map(KdlNode::children)
+            .find_map(|children| children.get(name));
+    }
     let mut current = document;
     for parent in parents {
         current = current.get(parent)?.children()?;

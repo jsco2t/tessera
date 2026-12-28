@@ -37,7 +37,6 @@ pub fn generate(source_dir: &Path, out_dir: &Path, include_file: &str) -> std::i
         .out_dir(out_dir)
         .include_file(include_file)
         .boxed(".client_server_contract.Action.action_type.new_tab")
-        .boxed(".client_server_contract.AppControlRequest.request.open_window")
         .boxed(".api.action.Action.optional_payload.new_tab_payload")
         .boxed(".api.event.Event.payload.mode_update_payload")
         .boxed(".api.event.ContextMenuAction.action.plain")

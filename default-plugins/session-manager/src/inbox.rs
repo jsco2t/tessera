@@ -3,8 +3,6 @@ use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 use zellij_tile::prelude::*;
 
-use crate::app_panel::focus_session_pane;
-
 use crate::panel::truncate_plain;
 
 pub const JUST_NOW_SECONDS: u64 = 10;
@@ -14,7 +12,7 @@ pub const AGE_CLOCK_MAX_MS: u64 = 60_000;
 pub const AGE_CLOCK_SLACK_SECONDS: f64 = 0.05;
 pub const CARD_ITEM_LIMIT: usize = 5;
 pub const CARD_WIDTH: usize = 56;
-pub const OPEN_INBOX_TEXT: &str = "Open inbox ›";
+pub const OPEN_INBOX_TEXT: &str = "Open Status ›";
 pub const DONT_SHOW_AGAIN_TEXT: &str = " Don't show again ";
 pub const SESSION_MAX_WIDTH: usize = 16;
 pub const PANE_MAX_WIDTH: usize = 20;
@@ -22,7 +20,7 @@ pub const MIN_PANE_WIDTH: usize = 6;
 pub const MIN_TEXT_WIDTH: usize = 12;
 pub const TAB_SWITCH_HINT: &str = "<TAB> switch";
 pub const INBOX_DETAILS_ROOM: usize = 36;
-pub const EMPTY_INBOX_TEXT: &str = "Nothing in the inbox";
+pub const EMPTY_INBOX_TEXT: &str = "Nothing in Status";
 pub const LIST_MIN_COLS: usize = 20;
 pub const LIST_MAX_COLS: usize = 32;
 pub const LIST_SHARE: usize = 5;
@@ -33,7 +31,7 @@ pub const LIVE_VIEW_MIN_ROWS: usize = 8;
 pub const LIVE_VIEW_GAP: usize = 2;
 pub const SESSIONS_VIEW_MIN_COLS: usize = 20;
 pub const SESSIONS_VIEW_MIN_ROWS: usize = 3;
-pub const LIVE_VIEW_REFUSED_TEXT: &str = "Typing was refused: focus the inbox and try again";
+pub const LIVE_VIEW_REFUSED_TEXT: &str = "Typing was refused: focus Status and try again";
 pub const TYPE_KEY: &str = "<Alt ENTER>";
 pub const TYPE_INTO_IT_HINT: &str = "<Alt ENTER> type into it";
 pub const SESSION_COLUMN_MAX: usize = 12;
@@ -370,7 +368,6 @@ pub struct Inbox {
     pub selected_range: Range<usize>,
     pub item_ranges: Vec<Range<usize>>,
     pub help_hints: Vec<crate::help::Hint>,
-    pub offer_hints: Vec<crate::help::Hint>,
     pub select_newest_on_arrival: bool,
     pub live: Option<LiveViewStatus>,
     pub shortcut: Option<String>,
@@ -1248,7 +1245,7 @@ impl Inbox {
                 "While you were away · {}",
                 away_text(now.saturating_sub(since))
             ),
-            None => format!("Inbox ({})", self.counted_count()),
+            None => format!("Status ({})", self.counted_count()),
         };
         let (nothing, back_to) = if counted.is_empty() {
             (
@@ -1392,7 +1389,7 @@ impl Inbox {
 
     pub fn tab_titles(&self, sessions: usize) -> (String, String) {
         (
-            format!("Inbox ({})", self.counted_count()),
+            format!("Status ({})", self.counted_count()),
             format!("Sessions ({})", sessions),
         )
     }
@@ -2484,28 +2481,15 @@ impl Inbox {
             .collect();
         if live {
             let more = crate::help::hint("<?>", "more");
-            let mut lines: Vec<crate::help::BlockLine> = if self.offer_hints.is_empty() {
-                vec![]
-            } else {
-                crate::help::footer_lines(&self.offer_hints, &more, width, 1)
-                    .into_iter()
-                    .map(|text| crate::help::BlockLine {
-                        text,
-                        secondary: true,
-                    })
-                    .collect()
-            };
             let mut hints = primary;
             hints.push(more.clone());
-            lines.extend(
-                crate::help::footer_lines(&hints, &more, width, 1)
-                    .into_iter()
-                    .map(|text| crate::help::BlockLine {
-                        text,
-                        secondary: false,
-                    }),
-            );
-            return lines;
+            return crate::help::footer_lines(&hints, &more, width, 1)
+                .into_iter()
+                .map(|text| crate::help::BlockLine {
+                    text,
+                    secondary: false,
+                })
+                .collect();
         }
         crate::help::block_lines(
             &primary,
@@ -3461,7 +3445,7 @@ mod tests {
     fn the_card_lists_needs_and_offers_the_way_back_when_calm() {
         let inbox = sample();
         let content = inbox.card_content(200);
-        assert_eq!(content.title, "Inbox (2)");
+        assert_eq!(content.title, "Status (2)");
         assert_eq!(content.items.len(), 2);
         assert_eq!(content.activity, 2);
         assert_eq!(content.nothing, None);
@@ -4602,7 +4586,7 @@ mod tests {
             &["web"],
         ));
         assert_eq!(inbox.counted_count(), 2, "the count drops at once");
-        assert_eq!(inbox.tab_titles(1).0, "Inbox (2)");
+        assert_eq!(inbox.tab_titles(1).0, "Status (2)");
         assert_eq!(
             sessions_in_order(&inbox),
             vec!["api", "web", "docs"],
@@ -5014,7 +4998,7 @@ mod tests {
             ],
             &["web", "docs"],
         ));
-        assert_eq!(inbox.tab_titles(1).0, "Inbox (2)");
+        assert_eq!(inbox.tab_titles(1).0, "Status (2)");
         assert_eq!(sessions_in_order(&inbox), vec!["web", "docs", "api", "zed"]);
         let lines = contents(&inbox.block_lines(60, 1000, false));
         assert!(lines.contains(&"Done (2)".to_owned()), "{:?}", lines);

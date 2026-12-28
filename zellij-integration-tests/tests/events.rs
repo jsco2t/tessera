@@ -66,8 +66,7 @@ fn osc7(path: &str) -> Vec<u8> {
 }
 
 fn open_new_tab_and_wait_for_prompt(zellij: &TestSession) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     terminal
@@ -113,11 +112,11 @@ fn splitting_a_pane_streams_mode_open_and_focus_events() {
         is_event(e, "pane_focused") && e["pane_id"] == new_pane_id.as_str()
     });
     assert_eq!(focused["previous_pane_id"], first_pane_id.as_str());
-    wait_for_event(&events, "pane mode entered", |e| {
-        is_event(e, "mode_changed") && e["mode"] == "pane"
+    wait_for_event(&events, "TMUX mode entered", |e| {
+        is_event(e, "mode_changed") && e["mode"] == "tmux"
     });
     wait_for_event(&events, "back to normal mode", |e| {
-        is_event(e, "mode_changed") && e["mode"] == "normal" && e["previous_mode"] == "pane"
+        is_event(e, "mode_changed") && e["mode"] == "normal" && e["previous_mode"] == "tmux"
     });
 
     let all_events = quit_and_collect_events(zellij, events);
@@ -266,7 +265,7 @@ fn cancelling_a_pane_rename_streams_the_restored_title() {
     client.send_action(Action::SwitchToMode {
         input_mode: InputMode::RenamePane,
     });
-    wait_for_event(&events, "rename pane mode entered", |e| {
+    wait_for_event(&events, "rename TMUX mode entered", |e| {
         is_event(e, "mode_changed") && e["mode"] == "renamepane"
     });
     client.send_action(Action::PaneNameInput {

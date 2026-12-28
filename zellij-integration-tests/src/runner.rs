@@ -18,7 +18,7 @@ use crate::deadline::{ProgressDeadline, SERIALIZATION_PROGRESS};
 use crate::fake_client_os_api::{FakeClientHandle, FakeClientOsApi};
 use crate::fake_pty::FakePtyHandle;
 use crate::fake_server_os_api::FakeServerOsApi;
-use crate::{keys, test_env};
+use crate::test_env;
 
 const GUEST_MODAL_TITLE: &str = "Nested Tessera session detected";
 
@@ -75,6 +75,10 @@ impl TestRunner {
         self.extra_config_kdl.push('\n');
         self.extra_config_kdl.push_str(extra_config_kdl);
         self
+    }
+
+    pub fn with_top_bar(self) -> Self {
+        self.with_layout(LayoutInfo::BuiltIn("tab-bar".to_owned()))
     }
 
     pub fn with_cli_options(mut self, options: Options) -> Self {
@@ -182,10 +186,11 @@ impl TestRunner {
             .clone()
             .unwrap_or_else(test_env::unique_session_name);
         let data_dir = test_env::init().join("data");
-        test_env::prepare_setup_wizard(self.setup_wizard);
-
         let cli_args = if self.without_config_file {
             let mut options = test_env::default_test_options();
+            if self.setup_wizard {
+                options.show_setup_screen = None;
+            }
             if let Some(cli_options) = self.cli_options.clone() {
                 options = options.merge(cli_options);
             }
@@ -602,12 +607,6 @@ impl TestClient {
         self.fake_client_handle.received_server_messages()
     }
 
-    pub fn received_terminal_settings(
-        &self,
-    ) -> Vec<zellij_utils::input::terminal::TerminalSettings> {
-        self.fake_client_handle.received_terminal_settings()
-    }
-
     pub fn send_action(&self, action: zellij_utils::input::actions::Action) {
         self.fake_client_handle.send_action(action);
     }
@@ -619,18 +618,21 @@ impl TestClient {
             .unwrap_or(true)
     }
 
+    pub fn expect_session_switch(mut self) -> ConnectToSession {
+        self.join().expect("client requested a session switch")
+    }
+
     pub fn wait_for_client_to_exit(mut self) {
         self.join();
     }
 
     pub fn quit(mut self) {
-        self.send_stdin(&keys::ctrl('q'));
+        self.send_action(Action::Quit);
         self.join();
     }
 
     pub fn detach(mut self) {
-        self.send_stdin(&keys::ctrl('o'));
-        self.send_stdin(&keys::key('d'));
+        self.send_action(Action::Detach);
         self.join();
     }
 
@@ -865,33 +867,9 @@ impl TestSession {
         self.main_client.received_server_messages()
     }
 
-    pub fn wait_for_terminal_settings(
-        &self,
-        what: &str,
-        predicate: impl Fn(&zellij_utils::input::terminal::TerminalSettings) -> bool,
-    ) -> zellij_utils::input::terminal::TerminalSettings {
-        let deadline = std::time::Instant::now() + crate::default_timeout();
-        loop {
-            if let Some(found) = self
-                .main_client
-                .received_terminal_settings()
-                .into_iter()
-                .rev()
-                .find(|settings| predicate(settings))
-            {
-                return found;
-            }
-            if std::time::Instant::now() >= deadline {
-                panic!("timed out waiting for window settings: {}", what);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-
     pub fn wait_for_app_load(&self) -> GridSnapshot {
         self.main_client.wait_until("app to load", |grid_snapshot| {
-            (grid_snapshot.status_bar_appears() || grid_snapshot.contains("Descend:"))
-                && grid_snapshot.tab_bar_appears()
+            grid_snapshot.workspace_interface_appears()
                 && (grid_snapshot.cursor.is_some() || grid_snapshot.contains(GUEST_MODAL_TITLE))
         })
     }
@@ -954,6 +932,35 @@ impl TestSession {
             fake_client_handle,
             thread: Some(thread),
         }
+    }
+
+    pub fn query_cli(&self, action: Action) -> String {
+        use zellij_utils::{
+            ipc::{ClientToServerMsg, ServerToClientMsg},
+            session_link::SessionLink,
+        };
+        let mut link = SessionLink::open_path(&zellij_utils::consts::session_id_socket_path(
+            &self.session_id(),
+        ))
+        .unwrap();
+        link.send(ClientToServerMsg::Action {
+            action,
+            terminal_id: None,
+            client_id: None,
+            is_cli_client: true,
+        })
+        .unwrap();
+        let mut output = vec![];
+        loop {
+            match link.recv(Duration::from_secs(2)).unwrap() {
+                ServerToClientMsg::Log { lines } => output.extend(lines),
+                ServerToClientMsg::UnblockInputThread => break,
+                ServerToClientMsg::LogError { lines } => panic!("{lines:?}"),
+                _ => {},
+            }
+        }
+        link.send(ClientToServerMsg::ClientExited).unwrap();
+        output.join("\n")
     }
 
     pub fn run_cli_action(&self, cli_action: CliAction) -> i32 {
@@ -1080,6 +1087,10 @@ impl TestSession {
     }
 
     pub fn wait_for_serialized_session(&self) {
+        self.wait_for_serialized_session_matching(|_| true);
+    }
+
+    pub fn wait_for_serialized_session_matching(&self, matches: impl Fn(&str) -> bool) {
         // The session-info cache is keyed by session id, not the display name.
         let layout_path = zellij_utils::consts::session_layout_cache_file_name(&self.session_id());
         let session_dir = layout_path.parent().map(|parent| parent.to_path_buf());
@@ -1090,7 +1101,7 @@ impl TestSession {
                 let referenced_contents_files_exist = session_dir.as_ref().is_none_or(|dir| {
                     referenced_contents_files(&layout).all(|name| dir.join(name).exists())
                 });
-                if referenced_contents_files_exist {
+                if referenced_contents_files_exist && matches(&layout) {
                     return;
                 }
             }
@@ -1207,11 +1218,24 @@ impl TestSession {
         )
     }
 
+    /// Follow a switch requested by another attached client after this runner's
+    /// previous session stopped, preserving the native reconnect payload.
+    pub fn follow_client_switch(&mut self, client: TestClient) -> ConnectToSession {
+        assert!(
+            self.main_client.thread.is_none(),
+            "previous client must be joined before transfer"
+        );
+        self.main_client = client;
+        self.follow_switch()
+    }
+
     pub fn follow_switch(&mut self) -> ConnectToSession {
         let connect_to_session = self
             .main_client
             .join()
             .expect("the client exited without switching sessions");
+        let mut reconnect_args = self.cli_args.clone();
+        reconnect_args.managed_worktree_id = connect_to_session.managed_worktree_id.clone();
         let session_name = connect_to_session
             .name
             .clone()
@@ -1230,7 +1254,7 @@ impl TestSession {
         let is_a_reconnect = true;
         let client_thread = spawn_client_thread_with_reconnect(
             fake_client_os_api,
-            self.cli_args.clone(),
+            reconnect_args,
             self.config.clone(),
             config_options.clone(),
             ClientInfo::New(
@@ -1366,8 +1390,7 @@ impl TestSession {
 
     pub fn detach_main_client(&mut self) {
         let connected_clients_before_detach = self.fake_server_os_api.connected_client_count();
-        self.send_stdin(&keys::ctrl('o'));
-        self.send_stdin(&keys::key('d'));
+        self.main_client.send_action(Action::Detach);
         self.main_client.join();
         self.wait_for_server_to_release_a_client(connected_clients_before_detach);
     }
@@ -1387,7 +1410,7 @@ impl TestSession {
 
     pub fn quit(&mut self) {
         if self.main_client.thread.is_some() {
-            self.send_stdin(&keys::ctrl('q'));
+            self.main_client.send_action(Action::Quit);
             self.main_client.join();
         }
         if let Some(server_thread) = self.server_thread.lock().unwrap().take() {
@@ -1410,20 +1433,12 @@ impl TestSession {
             join_server_thread_with_timeout(server_thread);
         }
     }
-
-    fn send_quit_without_joining(&self) {
-        let _ = self
-            .main_client
-            .fake_client_handle
-            .stdin_tx
-            .send(keys::ctrl('q').to_vec());
-    }
 }
 
 impl Drop for TestSession {
     fn drop(&mut self) {
         if self.main_client.thread.is_some() {
-            self.send_quit_without_joining();
+            self.main_client.send_action(Action::Quit);
         }
     }
 }
@@ -1431,7 +1446,6 @@ impl Drop for TestSession {
 pub fn normalized(grid_snapshot: &GridSnapshot) -> String {
     let text = replace_unique_session_name(&grid_snapshot.text);
     let text = strip_swap_layout_indication(&text);
-    let text = strip_tip_indication(&text);
     strip_trailing_whitespace(&text)
 }
 
@@ -1444,41 +1458,21 @@ pub fn assert_same_rendered_grid(actual: &GridSnapshot, expected: &GridSnapshot,
     );
 }
 
-fn strip_tip_indication(text: &str) -> String {
-    regex::Regex::new(r" Tip: [^\n]*")
-        .unwrap()
-        .replace_all(text, "")
-        .to_string()
-}
-
 fn replace_unique_session_name(text: &str) -> String {
-    regex::Regex::new(r"Tessera \(test-\d+\)")
+    regex::Regex::new(r"(Tessera (?: [A-Z]+(?: [A-Z]+)* )?)\(test-\d+\)")
         .unwrap()
-        .replace_all(text, "Tessera (test)")
+        .replace_all(text, "${1}(test)")
         .to_string()
 }
 
 fn strip_swap_layout_indication(text: &str) -> String {
     let swap_layout_name = "BASE|VERTICAL|HORIZONTAL|STACKED|STAGGERED|ENLARGED|SPREAD";
-    let powerline_separated_or_plain = |prefix: &str| {
-        regex::Regex::new(&format!(
-            "{} [\u{e0b0}]? ?(?:{}) ?[\u{e0b0}]?[ ]*\n",
-            prefix, swap_layout_name
-        ))
-        .unwrap()
-    };
-    let normal_mode = powerline_separated_or_plain("Alt <\\[\\]>");
-    let tmux_mode_1 = powerline_separated_or_plain("Alt \\[\\|SPACE\\|Alt \\]");
-    let tmux_mode_2 = powerline_separated_or_plain("Alt \\[\\|Alt \\]\\|SPACE");
     let tab_bar = regex::Regex::new(&format!(
         " {{2,}}[\u{e0b0}]? ?(?:{}) ?[\u{e0b0}]?[ ]*\n",
         swap_layout_name
     ))
     .unwrap();
-    let text = normal_mode.replace_all(text, "\n");
-    let text = tmux_mode_1.replace_all(&text, "\n");
-    let text = tmux_mode_2.replace_all(&text, "\n");
-    tab_bar.replace_all(&text, "\n").to_string()
+    tab_bar.replace_all(text, "\n").to_string()
 }
 
 fn strip_trailing_whitespace(text: &str) -> String {

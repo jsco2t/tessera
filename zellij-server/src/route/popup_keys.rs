@@ -213,6 +213,23 @@ pub struct PopupKeyState {
     pub popup_takes_all_keys: bool,
 }
 
+pub(crate) fn contextual_help_paging_key(
+    keybinds: &Keybinds,
+    mode: &InputMode,
+    key: &KeyWithModifier,
+    in_key_passthrough: bool,
+    has_focused_popup: bool,
+    live_view_capture: bool,
+) -> bool {
+    !in_key_passthrough
+        && !has_focused_popup
+        && !live_view_capture
+        && keybinds.get_actions_for_key_in_mode(mode, key).is_none()
+        && [BareKey::PageDown, BareKey::PageUp]
+            .iter()
+            .any(|bare| *key == KeyWithModifier::new(*bare).with_alt_modifier())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,6 +241,70 @@ mod tests {
 
     fn ctrl(c: char) -> KeyWithModifier {
         KeyWithModifier::new(BareKey::Char(c)).with_ctrl_modifier()
+    }
+
+    #[test]
+    fn help_paging_preserves_explicit_bindings_and_every_input_capture() {
+        let mut bindings = Keybinds::default();
+        let page = KeyWithModifier::new(BareKey::PageDown).with_alt_modifier();
+        assert!(contextual_help_paging_key(
+            &bindings,
+            &InputMode::Normal,
+            &page,
+            false,
+            false,
+            false
+        ));
+        for (passthrough, focused, captured) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            assert!(!contextual_help_paging_key(
+                &bindings,
+                &InputMode::Normal,
+                &page,
+                passthrough,
+                focused,
+                captured
+            ));
+        }
+        bindings
+            .get_input_mode_mut(&InputMode::Normal)
+            .insert(page.clone(), vec![Action::Quit]);
+        assert!(!contextual_help_paging_key(
+            &bindings,
+            &InputMode::Normal,
+            &page,
+            false,
+            false,
+            false
+        ));
+        bindings
+            .get_input_mode_mut(&InputMode::Normal)
+            .insert(page.clone(), vec![]);
+        assert!(!contextual_help_paging_key(
+            &bindings,
+            &InputMode::Normal,
+            &page,
+            false,
+            false,
+            false
+        ));
+        for other in [
+            KeyWithModifier::new(BareKey::PageDown),
+            page.with_ctrl_modifier(),
+            key('a'),
+        ] {
+            assert!(!contextual_help_paging_key(
+                &Keybinds::default(),
+                &InputMode::Normal,
+                &other,
+                false,
+                false,
+                false
+            ));
+        }
     }
 
     fn switch_to(input_mode: InputMode) -> Action {

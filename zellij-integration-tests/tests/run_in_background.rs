@@ -19,13 +19,15 @@ fn start_with_background_binding(env_file: &Path) -> TestSession {
                         background true;
                     }};
                 }}
-                bind "Alt n" {{ NewPane; }}
             }}
         }}
         "#,
         env_file.display()
     );
-    TestRunner::new(TERMINAL_SIZE).with_config(&config).start()
+    TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
+        .with_config(&config)
+        .start()
 }
 
 fn wait_for_env_file(env_file: &Path) -> HashMap<String, String> {
@@ -65,7 +67,7 @@ fn a_background_command_runs_without_a_pane_and_knows_the_focused_terminal() {
         Some(&second_terminal.terminal_id().to_string())
     );
 
-    zellij.send_stdin(&keys::alt('n'));
+    zellij.send_stdin(b"\x00\x1bn");
     let next_terminal = zellij.expect_pty_spawn();
     assert_eq!(
         next_terminal.terminal_id(),
@@ -80,8 +82,7 @@ fn a_background_command_from_a_focused_plugin_pane_has_no_terminal_pane_id() {
     let env_file = temp_dir.path().join("env");
     let mut zellij = start_with_background_binding(&env_file);
     claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('a'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'A']);
     zellij.wait_until("about plugin shown", |grid_snapshot| {
         grid_snapshot.contains("About Tessera")
     });

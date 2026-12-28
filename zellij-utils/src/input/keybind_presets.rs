@@ -17,6 +17,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 pub const DEFAULT_KEYBIND_PRESET: &str = "default";
+const RETIRED_BUILTIN_KEYBIND_PRESET: &str = "unlock-first";
 pub const LEADER_PLACEHOLDERS: [&str; 3] = ["primary", "secondary", "unlock"];
 
 pub const DEFAULT_KEYBIND_PRESET_ASSET: &str = include_str!(concat!(
@@ -25,16 +26,8 @@ pub const DEFAULT_KEYBIND_PRESET_ASSET: &str = include_str!(concat!(
     "assets/keybinds/default.kdl"
 ));
 
-pub const UNLOCK_FIRST_KEYBIND_PRESET_ASSET: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/",
-    "assets/keybinds/unlock-first.kdl"
-));
-
-pub const BUILTIN_KEYBIND_PRESETS: [(&str, &str); 2] = [
-    (DEFAULT_KEYBIND_PRESET, DEFAULT_KEYBIND_PRESET_ASSET),
-    ("unlock-first", UNLOCK_FIRST_KEYBIND_PRESET_ASSET),
-];
+pub const BUILTIN_KEYBIND_PRESETS: [(&str, &str); 1] =
+    [(DEFAULT_KEYBIND_PRESET, DEFAULT_KEYBIND_PRESET_ASSET)];
 
 pub fn builtin_keybind_preset_text(name: &str) -> Option<&'static str> {
     crate::distribution::builtin_keybind_preset(name)
@@ -662,7 +655,13 @@ pub fn find_keybind_preset(
     }
     builtin_keybind_preset_text(value)
         .map(|text| (text.to_owned(), KeybindPresetSource::BuiltIn, None))
-        .ok_or_else(|| format!("The keybinding preset '{}' was not found", value))
+        .ok_or_else(|| {
+            if value == RETIRED_BUILTIN_KEYBIND_PRESET {
+                "The built-in unlock-first preset was retired. Select the default TMUX preset or a custom preset file.".to_owned()
+            } else {
+                format!("The keybinding preset '{}' was not found", value)
+            }
+        })
 }
 
 #[derive(Debug, Clone)]
@@ -1037,7 +1036,13 @@ impl Config {
                     error
                 );
                 let mut fallback = builtin_default_preset(&self.options);
-                fallback.active = *active;
+                if preset_name == RETIRED_BUILTIN_KEYBIND_PRESET
+                    && active.info.source == KeybindPresetSource::BuiltIn
+                {
+                    fallback.active.error = active.error;
+                } else {
+                    fallback.active = *active;
+                }
                 fallback
             },
         };
@@ -1089,6 +1094,48 @@ impl Config {
             self.keybinds_layers.injected_default_mode = resolved.default_mode;
         }
         self.keybinds_layers.active = resolved.active;
+        if let Some(mode) = self.options.default_mode {
+            let normalized = self.normalized_initial_input_mode(mode);
+            if mode != normalized {
+                self.options.default_mode = Some(normalized);
+                self.keybinds_layers.injected_default_mode = Some(normalized);
+            }
+        }
+    }
+    pub fn apply_explicit_initial_input_mode(&mut self, requested_mode: InputMode) {
+        let mode = self.normalized_initial_input_mode(requested_mode);
+        self.options.default_mode = Some(mode);
+        self.keybinds_layers.injected_default_mode = (mode != requested_mode).then_some(mode);
+    }
+    pub fn resolve_keybinds_for_startup(&mut self) -> bool {
+        let requested_mode = self.options.default_mode;
+        self.resolve_keybinds();
+        if let Some(mode) = requested_mode.filter(|mode| self.options.default_mode != Some(*mode)) {
+            self.apply_explicit_initial_input_mode(mode);
+            return self.options.default_mode == Some(mode);
+        }
+        false
+    }
+    fn normalized_initial_input_mode(&self, requested_mode: InputMode) -> InputMode {
+        let active = &self.keybinds_layers.active;
+        let uses_bundled_preset = (active.info.name == DEFAULT_KEYBIND_PRESET
+            && active.info.source == KeybindPresetSource::BuiltIn)
+            || active.error.is_some();
+        if uses_bundled_preset
+            && matches!(
+                requested_mode,
+                InputMode::Locked | InputMode::Pane | InputMode::Tab | InputMode::Session
+            )
+            && self
+                .keybinds
+                .0
+                .get(&requested_mode)
+                .is_none_or(HashMap::is_empty)
+        {
+            InputMode::Normal
+        } else {
+            requested_mode
+        }
     }
     pub fn apply_keybinds_selection(&mut self, layer: KeybindsLayer, selection: KeybindsSelection) {
         self.keybinds_layers.layer_mut(layer).merge(selection);

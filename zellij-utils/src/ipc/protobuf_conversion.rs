@@ -7,28 +7,26 @@ use crate::{
         client_to_server_msg, server_to_client_msg, ActionMsg, AdoptSessionHistoryMsg,
         AttachClientMsg, AttachWatcherClientMsg, BackgroundColorMsg, CliPipeOutputMsg,
         ClientExitedMsg, ClientPaneMirrorMsg, ClientToServerMsg as ProtoClientToServerMsg,
-        ClipboardPasteSupportMsg, ColorRegistersMsg, ConfigFileUpdatedMsg, ConnStatusMsg,
-        ConnectedMsg, DesktopNotificationResponseMsg, DetachSessionMsg, EmitNestedSessionFrameMsg,
-        ExitMsg, ExitReason as ProtoExitReason, FirstClientConnectedMsg, FontFamiliesMsg,
-        ForegroundColorMsg, ForwardQueryToHostMsg, ForwardedReplyFromHostMsg,
+        ColorRegistersMsg, ConfigFileUpdatedMsg, ConnStatusMsg, ConnectedMsg,
+        DesktopNotificationResponseMsg, DetachSessionMsg, EmitNestedSessionFrameMsg, ExitMsg,
+        ExitReason as ProtoExitReason, FirstClientConnectedMsg, ForegroundColorMsg,
+        ForwardQueryToHostMsg, ForwardedReplyFromHostMsg,
         HostProgramStatus as ProtoHostProgramStatus, HostProgramStatusMsg,
         HostTerminalFocusChangedMsg, HostTerminalThemeChangedMsg,
-        HostTerminalThemeIndication as ProtoHostTerminalThemeIndication, HostThemeModeMsg,
+        HostTerminalThemeIndication as ProtoHostTerminalThemeIndication,
         InputMode as ProtoInputMode, KeyMsg, KillSessionMsg, KittyGraphicsSupportMsg,
         KittyZlibSupportMsg, LayoutMetadata as ProtoLayoutMetadata, LogErrorMsg, LogMsg,
         NestedSessionFrameFromHostMsg, PaneMetadata as ProtoPaneMetadata, PaneRenderUpdateMsg,
-        PasteFromClipboardMsg, PeerAttentionChangedMsg, QueryTerminalSizeMsg, RenamedSessionMsg,
-        RenderFrameAckMsg, RenderFrameMsg, RenderMsg, RequestSessionAttentionMsg,
-        RequestSessionPreviewMsg, ServerPaneMirrorMsg, ServerToClientMsg as ProtoServerToClientMsg,
-        SessionAttentionMsg, SessionEventMsg, SessionPreviewMsg, SixelSupportMsg,
-        StructuredRenderSupportMsg, SubscribeToEventsMsg, SubscribeToPaneRendersMsg,
+        PeerAttentionChangedMsg, QueryTerminalSizeMsg, RenamedSessionMsg, RenderMsg,
+        RequestSessionAttentionMsg, RequestSessionPreviewMsg, ServerPaneMirrorMsg,
+        ServerToClientMsg as ProtoServerToClientMsg, SessionAttentionMsg, SessionEventMsg,
+        SessionPreviewMsg, SixelSupportMsg, SubscribeToEventsMsg, SubscribeToPaneRendersMsg,
         SubscribedPaneClosedMsg, SwitchSessionMsg, TabMetadata as ProtoTabMetadata,
-        TerminalPixelDimensionsMsg, TerminalResizeMsg, TerminalSettingsMsg, UnblockCliPipeInputMsg,
+        TerminalPixelDimensionsMsg, TerminalResizeMsg, UnblockCliPipeInputMsg,
         UnblockInputThreadMsg,
     },
     data::{HostTerminalThemeMode, InputMode, PaneId},
     errors::prelude::*,
-    input::terminal::TerminalSettings,
     ipc::{
         ClientToServerMsg, ColorRegister, ExitReason, PaneReference, PixelDimensions,
         ServerToClientMsg,
@@ -37,6 +35,9 @@ use crate::{
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+// Older clients ignore this payload and still handle the exit as intentional.
+const INTENTIONAL_QUIT_PAYLOAD: &str = "intentional_quit";
 
 // Convert Rust ClientToServerMsg to protobuf
 impl From<ClientToServerMsg> for ProtoClientToServerMsg {
@@ -149,13 +150,11 @@ impl From<ClientToServerMsg> for ProtoClientToServerMsg {
                     NestedSessionFrameFromHostMsg { payload_bytes },
                 )
             },
-            ClientToServerMsg::KittyGraphicsSupport {
-                supported,
-                local_media,
-            } => client_to_server_msg::Message::KittyGraphicsSupport(KittyGraphicsSupportMsg {
-                supported,
-                local_media,
-            }),
+            ClientToServerMsg::KittyGraphicsSupport { supported } => {
+                client_to_server_msg::Message::KittyGraphicsSupport(KittyGraphicsSupportMsg {
+                    supported,
+                })
+            },
             ClientToServerMsg::KittyZlibSupport { supported } => {
                 client_to_server_msg::Message::KittyZlibSupport(KittyZlibSupportMsg { supported })
             },
@@ -190,28 +189,6 @@ impl From<ClientToServerMsg> for ProtoClientToServerMsg {
                 client_to_server_msg::Message::HostTerminalFocusChanged(
                     HostTerminalFocusChangedMsg { focused },
                 )
-            },
-            ClientToServerMsg::StructuredRenderSupport {
-                supported,
-                row_shifts,
-            } => {
-                client_to_server_msg::Message::StructuredRenderSupport(StructuredRenderSupportMsg {
-                    supported,
-                    row_shifts,
-                })
-            },
-            ClientToServerMsg::ClipboardPasteSupport {
-                supported,
-                shortcut,
-            } => client_to_server_msg::Message::ClipboardPasteSupport(ClipboardPasteSupportMsg {
-                supported,
-                shortcut,
-            }),
-            ClientToServerMsg::RenderFrameAck { seq } => {
-                client_to_server_msg::Message::RenderFrameAck(RenderFrameAckMsg { seq })
-            },
-            ClientToServerMsg::FontFamilies { families } => {
-                client_to_server_msg::Message::FontFamilies(FontFamiliesMsg { families })
             },
             ClientToServerMsg::PaneMirror { payload } => {
                 client_to_server_msg::Message::PaneMirror(ClientPaneMirrorMsg { payload })
@@ -374,7 +351,6 @@ impl TryFrom<ProtoClientToServerMsg> for ClientToServerMsg {
             Some(client_to_server_msg::Message::KittyGraphicsSupport(msg)) => {
                 Ok(ClientToServerMsg::KittyGraphicsSupport {
                     supported: msg.supported,
-                    local_media: msg.local_media,
                 })
             },
             Some(client_to_server_msg::Message::KittyZlibSupport(msg)) => {
@@ -411,26 +387,6 @@ impl TryFrom<ProtoClientToServerMsg> for ClientToServerMsg {
             Some(client_to_server_msg::Message::HostTerminalFocusChanged(msg)) => {
                 Ok(ClientToServerMsg::HostTerminalFocusChanged {
                     focused: msg.focused,
-                })
-            },
-            Some(client_to_server_msg::Message::StructuredRenderSupport(msg)) => {
-                Ok(ClientToServerMsg::StructuredRenderSupport {
-                    supported: msg.supported,
-                    row_shifts: msg.row_shifts,
-                })
-            },
-            Some(client_to_server_msg::Message::ClipboardPasteSupport(msg)) => {
-                Ok(ClientToServerMsg::ClipboardPasteSupport {
-                    supported: msg.supported,
-                    shortcut: msg.shortcut,
-                })
-            },
-            Some(client_to_server_msg::Message::RenderFrameAck(msg)) => {
-                Ok(ClientToServerMsg::RenderFrameAck { seq: msg.seq })
-            },
-            Some(client_to_server_msg::Message::FontFamilies(msg)) => {
-                Ok(ClientToServerMsg::FontFamilies {
-                    families: msg.families,
                 })
             },
             Some(client_to_server_msg::Message::PaneMirror(msg)) => {
@@ -475,9 +431,6 @@ impl From<ServerToClientMsg> for ProtoServerToClientMsg {
             ServerToClientMsg::Render { content } => {
                 server_to_client_msg::Message::Render(RenderMsg { content })
             },
-            ServerToClientMsg::RenderFrame { frame } => {
-                server_to_client_msg::Message::RenderFrame(RenderFrameMsg { frame })
-            },
             ServerToClientMsg::UnblockInputThread => {
                 server_to_client_msg::Message::UnblockInputThread(UnblockInputThreadMsg {})
             },
@@ -487,6 +440,10 @@ impl From<ServerToClientMsg> for ProtoServerToClientMsg {
                     ExitReason::CustomExitStatus(status) => {
                         (ProtoExitReason::CustomExitStatus, Some(status.to_string()))
                     },
+                    ExitReason::IntentionalQuit => (
+                        ProtoExitReason::NormalDetached,
+                        Some(INTENTIONAL_QUIT_PAYLOAD.to_owned()),
+                    ),
                     other => (ProtoExitReason::from(other), None),
                 };
                 server_to_client_msg::Message::Exit(ExitMsg {
@@ -527,17 +484,6 @@ impl From<ServerToClientMsg> for ProtoServerToClientMsg {
             ServerToClientMsg::ConfigFileUpdated => {
                 server_to_client_msg::Message::ConfigFileUpdated(ConfigFileUpdatedMsg {})
             },
-            ServerToClientMsg::TerminalSettingsChanged { settings } => {
-                server_to_client_msg::Message::TerminalSettings(TerminalSettingsMsg {
-                    settings_json: settings.to_json().unwrap_or_default(),
-                })
-            },
-            ServerToClientMsg::HostTerminalThemeChanged { mode } => {
-                let proto_mode: ProtoHostTerminalThemeIndication = mode.into();
-                server_to_client_msg::Message::HostThemeMode(HostThemeModeMsg {
-                    mode: proto_mode as i32,
-                })
-            },
             ServerToClientMsg::PaneRenderUpdate {
                 pane_id,
                 viewport,
@@ -564,11 +510,6 @@ impl From<ServerToClientMsg> for ProtoServerToClientMsg {
                 query_bytes,
                 resolve_async,
             }),
-            ServerToClientMsg::PasteFromClipboard { pane_id } => {
-                server_to_client_msg::Message::PasteFromClipboard(PasteFromClipboardMsg {
-                    pane_id: pane_id.map(Into::into),
-                })
-            },
             ServerToClientMsg::EmitNestedSessionFrame { payload_bytes } => {
                 server_to_client_msg::Message::EmitNestedSessionFrame(EmitNestedSessionFrameMsg {
                     payload_bytes,
@@ -617,9 +558,6 @@ impl TryFrom<ProtoServerToClientMsg> for ServerToClientMsg {
             Some(server_to_client_msg::Message::Render(render)) => Ok(ServerToClientMsg::Render {
                 content: render.content,
             }),
-            Some(server_to_client_msg::Message::RenderFrame(msg)) => {
-                Ok(ServerToClientMsg::RenderFrame { frame: msg.frame })
-            },
             Some(server_to_client_msg::Message::UnblockInputThread(_)) => {
                 Ok(ServerToClientMsg::UnblockInputThread)
             },
@@ -640,6 +578,11 @@ impl TryFrom<ProtoServerToClientMsg> for ServerToClientMsg {
                             .parse::<i32>()
                             .map_err(|_| anyhow!("Invalid custom exit status: {}", status_str))?;
                         ExitReason::CustomExitStatus(status)
+                    },
+                    ProtoExitReason::NormalDetached
+                        if exit.payload.as_deref() == Some(INTENTIONAL_QUIT_PAYLOAD) =>
+                    {
+                        ExitReason::IntentionalQuit
                     },
                     other => other.try_into()?,
                 };
@@ -681,23 +624,8 @@ impl TryFrom<ProtoServerToClientMsg> for ServerToClientMsg {
             Some(server_to_client_msg::Message::RenamedSession(renamed)) => {
                 Ok(ServerToClientMsg::RenamedSession { name: renamed.name })
             },
-            Some(server_to_client_msg::Message::HostThemeMode(msg)) => {
-                let proto_mode = ProtoHostTerminalThemeIndication::try_from(msg.mode)
-                    .ok()
-                    .ok_or_else(|| anyhow!("Unknown HostTerminalThemeIndication: {}", msg.mode))?;
-                Ok(ServerToClientMsg::HostTerminalThemeChanged {
-                    mode: proto_mode.into(),
-                })
-            },
             Some(server_to_client_msg::Message::ConfigFileUpdated(_)) => {
                 Ok(ServerToClientMsg::ConfigFileUpdated)
-            },
-            Some(server_to_client_msg::Message::TerminalSettings(msg)) => {
-                let settings = TerminalSettings::from_json(&msg.settings_json)
-                    .map_err(|e| anyhow!("Unreadable window settings: {}", e))?;
-                Ok(ServerToClientMsg::TerminalSettingsChanged {
-                    settings: Box::new(settings),
-                })
             },
             Some(server_to_client_msg::Message::PaneRenderUpdate(msg)) => {
                 let pane_id: PaneId = msg
@@ -728,11 +656,6 @@ impl TryFrom<ProtoServerToClientMsg> for ServerToClientMsg {
                     token: msg.token,
                     query_bytes: msg.query_bytes,
                     resolve_async: msg.resolve_async,
-                })
-            },
-            Some(server_to_client_msg::Message::PasteFromClipboard(msg)) => {
-                Ok(ServerToClientMsg::PasteFromClipboard {
-                    pane_id: msg.pane_id.map(TryInto::try_into).transpose()?,
                 })
             },
             Some(server_to_client_msg::Message::EmitNestedSessionFrame(msg)) => {
@@ -976,6 +899,7 @@ impl From<crate::input::options::Options>
         };
 
         Self {
+            reconnect_to_previous_session: options.reconnect_to_previous_session,
             window_title_hostname: options.window_title_hostname,
             simplified_ui: options.simplified_ui,
             theme: options.theme,
@@ -1108,6 +1032,7 @@ impl TryFrom<crate::client_server_contract::client_server_contract::Options>
         };
 
         Ok(Self {
+            reconnect_to_previous_session: options.reconnect_to_previous_session,
             window_title_hostname: options.window_title_hostname,
             simplified_ui: options.simplified_ui,
             theme: options.theme,
@@ -1368,7 +1293,6 @@ impl From<crate::input::actions::Action>
             NextSwapLayoutByTabIdAction,
             NoOpAction,
             OpenContextMenuAction,
-            OpenSessionInTerminalAction,
             OverrideLayoutAction,
             PageScrollDownAction,
             PageScrollDownByPaneIdAction,
@@ -1377,7 +1301,6 @@ impl From<crate::input::actions::Action>
             PaneIdWithPlugin,
             PaneNameInputAction,
             PasteAction,
-            PasteFromClipboardByPaneIdAction,
             PreviousSwapLayoutAction,
             PreviousSwapLayoutByTabIdAction,
             QueryTabNamesAction,
@@ -1456,7 +1379,6 @@ impl From<crate::input::actions::Action>
             ToggleStackListOrientationByPaneIdAction,
             ToggleTabAction,
             ToggleThemeAction,
-            ToggleTrayIconAction,
             UndoRenamePaneAction,
             UndoRenamePaneByPaneIdAction,
             UndoRenameSessionAction,
@@ -1925,12 +1847,6 @@ impl From<crate::input::actions::Action>
             crate::input::actions::Action::GoToNextAttention => {
                 ActionType::GoToNextAttention(GoToNextAttentionAction {})
             },
-            crate::input::actions::Action::ToggleTrayIcon => {
-                ActionType::ToggleTrayIcon(ToggleTrayIconAction {})
-            },
-            crate::input::actions::Action::OpenSessionInTerminal => {
-                ActionType::OpenSessionInTerminal(OpenSessionInTerminalAction {})
-            },
             crate::input::actions::Action::WaitForPaneExit { pane_id } => {
                 ActionType::WaitForPaneExit(WaitForPaneExitAction {
                     pane_id: Some(pane_id.into()),
@@ -1986,11 +1902,6 @@ impl From<crate::input::actions::Action>
             crate::input::actions::Action::ShowBars => ActionType::ShowBars(ShowBarsAction {}),
             crate::input::actions::Action::HideBarByPaneId { pane_id } => {
                 ActionType::HideBarByPaneId(HideBarByPaneIdAction {
-                    pane_id: Some(pane_id.into()),
-                })
-            },
-            crate::input::actions::Action::PasteFromClipboardByPaneId { pane_id } => {
-                ActionType::PasteFromClipboardByPaneId(PasteFromClipboardByPaneIdAction {
                     pane_id: Some(pane_id.into()),
                 })
             },
@@ -3033,10 +2944,6 @@ impl TryFrom<crate::client_server_contract::client_server_contract::Action>
             ActionType::GoToNextAttention(_) => {
                 Ok(crate::input::actions::Action::GoToNextAttention)
             },
-            ActionType::ToggleTrayIcon(_) => Ok(crate::input::actions::Action::ToggleTrayIcon),
-            ActionType::OpenSessionInTerminal(_) => {
-                Ok(crate::input::actions::Action::OpenSessionInTerminal)
-            },
             ActionType::WaitForPaneExit(a) => Ok(crate::input::actions::Action::WaitForPaneExit {
                 pane_id: a
                     .pane_id
@@ -3101,14 +3008,6 @@ impl TryFrom<crate::client_server_contract::client_server_contract::Action>
                     .ok_or_else(|| anyhow!("HideBarByPaneId missing pane_id"))?
                     .try_into()?,
             }),
-            ActionType::PasteFromClipboardByPaneId(a) => {
-                Ok(crate::input::actions::Action::PasteFromClipboardByPaneId {
-                    pane_id: a
-                        .pane_id
-                        .ok_or_else(|| anyhow!("PasteFromClipboardByPaneId missing pane_id"))?
-                        .try_into()?,
-                })
-            },
             ActionType::ToggleSessionCard(_) => {
                 Ok(crate::input::actions::Action::ToggleSessionCard)
             },
@@ -3849,6 +3748,7 @@ impl From<crate::data::ConnectToSession>
     fn from(connect: crate::data::ConnectToSession) -> Self {
         Self {
             name: connect.name,
+            managed_worktree_id: connect.managed_worktree_id,
             tab_position: connect.tab_position.map(|p| p as u32),
             pane_id: connect.pane_id.map(|(id, is_plugin)| {
                 crate::client_server_contract::client_server_contract::PaneIdWithPlugin {
@@ -3873,6 +3773,7 @@ impl TryFrom<crate::client_server_contract::client_server_contract::ConnectToSes
     ) -> Result<Self> {
         Ok(Self {
             name: connect.name,
+            managed_worktree_id: connect.managed_worktree_id,
             tab_position: connect.tab_position.map(|p| p as usize),
             pane_id: connect.pane_id.map(|p| (p.pane_id, p.is_plugin)),
             layout: connect.layout.map(|l| l.try_into()).transpose()?,
@@ -4007,7 +3908,9 @@ impl From<ExitReason> for ProtoExitReason {
     fn from(reason: ExitReason) -> Self {
         match reason {
             ExitReason::Normal => ProtoExitReason::Normal,
-            ExitReason::NormalDetached => ProtoExitReason::NormalDetached,
+            ExitReason::NormalDetached | ExitReason::IntentionalQuit => {
+                ProtoExitReason::NormalDetached
+            },
             ExitReason::ForceDetached => ProtoExitReason::ForceDetached,
             ExitReason::CannotAttach => ProtoExitReason::CannotAttach,
             ExitReason::Disconnect => ProtoExitReason::Disconnect,

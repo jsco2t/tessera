@@ -13,7 +13,10 @@ const ADD_SERVER: &str = "+ Add a server…";
 const FORM_TITLE: &str = "Add a remote server";
 
 fn session() -> TestSession {
-    let zellij = TestRunner::new(TALL).with_config(ATTENTION_CONFIG).start();
+    let zellij = TestRunner::new(TALL)
+        .with_top_bar()
+        .with_config(ATTENTION_CONFIG)
+        .start();
     let terminal = zellij.expect_pty_spawn();
     terminal.disable_echo();
     terminal.output(b"$ ");

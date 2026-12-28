@@ -35,16 +35,7 @@ pub fn make(sh: &Shell, flags: flags::Make) -> anyhow::Result<()> {
                 },
             )
         })
-        .and_then(|_| {
-            test::test(
-                sh,
-                flags::Test {
-                    args: vec![],
-
-                    no_terminal: false,
-                },
-            )
-        })
+        .and_then(|_| test::test(sh, flags::Test { args: vec![] }))
         .with_context(err_context)
 }
 

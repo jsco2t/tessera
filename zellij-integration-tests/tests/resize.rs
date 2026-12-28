@@ -4,29 +4,50 @@ use insta::assert_snapshot;
 use zellij_integration_tests::{
     claim_first_terminal_and_wait_for_prompt, col, keys, normalized,
     split_down_and_wait_for_prompt, split_right_and_wait_for_prompt, start_zellij, FakePtyHandle,
-    GridSnapshot, TestSession,
+    GridSnapshot, TestRunner, TestSession, TERMINAL_SIZE,
 };
 
 fn focus_left_pane(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('h'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'h']);
     zellij.wait_until("focus moved to the left pane", |grid_snapshot| {
         grid_snapshot.cursor_is_at(col(2).row(2))
     });
 }
 
 fn focus_upper_pane(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('k'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'k']);
     zellij.wait_until("focus moved to the upper pane", |grid_snapshot| {
         grid_snapshot.cursor_is_at(col(2).row(2))
     });
 }
 
 fn resize_in_resize_mode(zellij: &TestSession, key: &[u8]) {
-    zellij.send_stdin(&keys::ctrl('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'r']);
     zellij.send_stdin(key);
     zellij.send_stdin(&keys::ENTER);
+}
+
+fn start_with_custom_normal_resize_keys() -> TestSession {
+    TestRunner::new(TERMINAL_SIZE)
+        .with_config(
+            r#"
+            default_layout "tab-bar"
+            keybinds {
+                normal {
+                    bind "Alt =" { Resize "Increase"; }
+                    bind "Alt -" { Resize "Decrease"; }
+                }
+            }
+            "#,
+        )
+        .start()
+}
+
+fn top_bar_shows_normal_mode(grid: &GridSnapshot) -> bool {
+    grid.text
+        .lines()
+        .next()
+        .is_some_and(|top| top.contains(" NORMAL "))
 }
 
 fn width(terminal: &FakePtyHandle, what: &str) -> u16 {
@@ -74,7 +95,7 @@ fn resize_increase_right() {
         cols > initial_cols
     });
     let grid_snapshot = zellij.wait_until("pane boundary moved right", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_column(grid_snapshot).is_some_and(|column| column > initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -93,7 +114,7 @@ fn resize_decrease_left() {
 
     right_terminal.wait_for_size("right terminal shrank", |cols, _| cols < initial_cols);
     let grid_snapshot = zellij.wait_until("pane boundary moved right", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_column(grid_snapshot).is_some_and(|column| column > initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -113,7 +134,7 @@ fn resize_decrease_right() {
 
     left_terminal.wait_for_size("left terminal shrank", |cols, _| cols < initial_cols);
     let grid_snapshot = zellij.wait_until("pane boundary moved left", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_column(grid_snapshot).is_some_and(|column| column < initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -135,7 +156,7 @@ fn resize_increase_down() {
         rows > initial_rows
     });
     let grid_snapshot = zellij.wait_until("pane boundary moved down", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_row(grid_snapshot).is_some_and(|row| row > initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -154,7 +175,7 @@ fn resize_increase_up() {
 
     lower_terminal.wait_for_size("lower terminal grew upward", |_, rows| rows > initial_rows);
     let grid_snapshot = zellij.wait_until("pane boundary moved up", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_row(grid_snapshot).is_some_and(|row| row < initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -174,7 +195,7 @@ fn resize_decrease_down() {
 
     upper_terminal.wait_for_size("upper terminal shrank", |_, rows| rows < initial_rows);
     let grid_snapshot = zellij.wait_until("pane boundary moved up", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_row(grid_snapshot).is_some_and(|row| row < initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -193,7 +214,7 @@ fn resize_decrease_up() {
 
     lower_terminal.wait_for_size("lower terminal shrank", |_, rows| rows < initial_rows);
     let grid_snapshot = zellij.wait_until("pane boundary moved down", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_row(grid_snapshot).is_some_and(|row| row > initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -212,7 +233,7 @@ fn resize_increase_in_resize_mode() {
 
     right_terminal.wait_for_size("right terminal grew", |cols, _| cols > initial_cols);
     let grid_snapshot = zellij.wait_until("pane boundary moved left", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_column(grid_snapshot).is_some_and(|column| column < initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -231,7 +252,7 @@ fn resize_decrease_in_resize_mode() {
 
     right_terminal.wait_for_size("right terminal shrank", |cols, _| cols < initial_cols);
     let grid_snapshot = zellij.wait_until("pane boundary moved right", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_column(grid_snapshot).is_some_and(|column| column > initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -240,7 +261,7 @@ fn resize_decrease_in_resize_mode() {
 
 #[test]
 fn resize_increase_in_normal_mode() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_custom_normal_resize_keys();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let right_terminal = split_right_and_wait_for_prompt(&zellij);
     let initial_cols = width(&right_terminal, "right terminal initial width");
@@ -250,7 +271,7 @@ fn resize_increase_in_normal_mode() {
 
     right_terminal.wait_for_size("right terminal grew", |cols, _| cols > initial_cols);
     let grid_snapshot = zellij.wait_until("pane boundary moved left", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_column(grid_snapshot).is_some_and(|column| column < initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));
@@ -259,7 +280,7 @@ fn resize_increase_in_normal_mode() {
 
 #[test]
 fn resize_decrease_in_normal_mode() {
-    let mut zellij = start_zellij();
+    let mut zellij = start_with_custom_normal_resize_keys();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let right_terminal = split_right_and_wait_for_prompt(&zellij);
     let initial_cols = width(&right_terminal, "right terminal initial width");
@@ -269,7 +290,7 @@ fn resize_decrease_in_normal_mode() {
 
     right_terminal.wait_for_size("right terminal shrank", |cols, _| cols < initial_cols);
     let grid_snapshot = zellij.wait_until("pane boundary moved right", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        top_bar_shows_normal_mode(grid_snapshot)
             && pane_two_header_column(grid_snapshot).is_some_and(|column| column > initial_boundary)
     });
     assert_snapshot!(normalized(&grid_snapshot));

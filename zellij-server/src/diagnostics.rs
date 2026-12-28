@@ -109,11 +109,6 @@ pub(crate) struct ClientObservation {
     pub is_watcher: bool,
     /// Watchers: the client they mirror.
     pub watching: Option<ClientId>,
-    /// It reported `ZELLIJ_DESKTOP_TERMINAL` in its host environment.
-    pub in_desktop_window: bool,
-    pub structured_frames: bool,
-    pub last_frame_ack: Option<Duration>,
-    pub frame_awaiting_ack: Option<Duration>,
     pub output_backlog: Option<usize>,
 }
 
@@ -123,8 +118,6 @@ fn client_kind(client: &ClientObservation) -> ClientKind {
     }
     if !client.attached {
         ClientKind::Cli
-    } else if client.in_desktop_window {
-        ClientKind::DesktopWindow
     } else {
         ClientKind::Terminal
     }
@@ -135,18 +128,14 @@ pub(crate) fn collect_clients(
     clients: BTreeMap<ClientId, ClientObservation>,
     output_backlog_limit: usize,
 ) -> Vec<ClientDiagnostics> {
-    let micros = |duration: Duration| duration.as_micros().min(u64::MAX as u128) as u64;
     clients
         .into_iter()
         .map(|(client_id, client)| ClientDiagnostics {
             client_id,
             kind: client_kind(&client),
             watching: client.watching,
-            structured_frames: client.structured_frames,
             output_backlog: client.output_backlog.map(|backlog| backlog as u64),
             output_backlog_limit: output_backlog_limit as u64,
-            last_frame_ack_us: client.last_frame_ack.map(micros),
-            frame_awaiting_ack_us: client.frame_awaiting_ack.map(micros),
         })
         .collect()
 }
@@ -379,10 +368,6 @@ mod tests {
         clients.insert(
             2,
             ClientObservation {
-                in_desktop_window: true,
-                structured_frames: true,
-                last_frame_ack: Some(Duration::from_micros(1_850)),
-                frame_awaiting_ack: Some(Duration::from_millis(3)),
                 output_backlog: Some(4),
                 ..attached()
             },
@@ -408,16 +393,13 @@ mod tests {
             kinds,
             vec![
                 ClientKind::Terminal,
-                ClientKind::DesktopWindow,
+                ClientKind::Terminal,
                 ClientKind::Watcher,
                 ClientKind::Cli,
             ]
         );
         assert_eq!(rows[1].output_backlog, Some(4));
         assert_eq!(rows[1].output_backlog_limit, 5_000);
-        assert_eq!(rows[1].last_frame_ack_us, Some(1_850));
-        assert_eq!(rows[1].frame_awaiting_ack_us, Some(3_000));
-        assert!(rows[1].structured_frames && !rows[0].structured_frames);
         assert_eq!(rows[0].output_backlog, None, "no buffer was seen for it");
         assert_eq!(rows[2].watching, Some(1));
         assert_eq!(rows[0].watching, None);

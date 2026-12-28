@@ -13,6 +13,7 @@ mod host_status;
 mod input_handler;
 mod keyboard_parser;
 mod nested_reannounce;
+pub mod previous_session;
 pub mod remote_attach;
 mod server_launch;
 pub mod session_resolution;
@@ -197,6 +198,7 @@ pub(crate) enum ClientInstruction {
     Render(String),
     UnblockInputThread,
     Exit(ExitReason),
+    TransportDisconnected,
     Connected,
     Log(Vec<String>),
     LogError(Vec<String>),
@@ -252,24 +254,15 @@ impl From<ServerToClientMsg> for ClientInstruction {
             ServerToClientMsg::EmitNestedSessionFrame { payload_bytes } => {
                 ClientInstruction::EmitNestedSessionFrame(payload_bytes)
             },
-            ServerToClientMsg::RenderFrame { .. } => ClientInstruction::UnblockInputThread,
-            // Subscribe-only messages — not handled by regular interactive clients
             ServerToClientMsg::PaneRenderUpdate { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::SubscribedPaneClosed { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::SessionEvent { .. } => ClientInstruction::UnblockInputThread,
-            ServerToClientMsg::HostTerminalThemeChanged { .. } => {
-                ClientInstruction::UnblockInputThread
-            },
-            ServerToClientMsg::TerminalSettingsChanged { .. } => {
-                ClientInstruction::UnblockInputThread
-            },
             ServerToClientMsg::HostProgramStatus { status } => {
                 ClientInstruction::HostProgramStatus(status)
             },
             ServerToClientMsg::SessionAttention { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::SessionPreview { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::PaneMirror { .. } => ClientInstruction::UnblockInputThread,
-            ServerToClientMsg::PasteFromClipboard { .. } => ClientInstruction::UnblockInputThread,
         }
     }
 }
@@ -278,7 +271,9 @@ impl From<&ClientInstruction> for ClientContext {
     fn from(client_instruction: &ClientInstruction) -> Self {
         match *client_instruction {
             ClientInstruction::Exit(_) => ClientContext::Exit,
-            ClientInstruction::Error(_) => ClientContext::Error,
+            ClientInstruction::Error(_) | ClientInstruction::TransportDisconnected => {
+                ClientContext::Error
+            },
             ClientInstruction::Render(_) => ClientContext::Render,
             ClientInstruction::UnblockInputThread => ClientContext::UnblockInputThread,
             ClientInstruction::Connected => ClientContext::Connected,
@@ -412,6 +407,23 @@ fn exit_after_startup_error(teardown: Option<TerminalTeardown>, message: String)
     std::process::exit(1);
 }
 
+pub fn exit_after_managed_startup_error(
+    os_input: &dyn ClientOsApi,
+    options: &Options,
+    terminal_is_active: bool,
+    error: String,
+) -> ! {
+    let teardown = terminal_is_active.then(|| {
+        let _ = os_input.disable_mouse();
+        let _ = os_input.unset_raw_mode();
+        os_input.restore_console_mode();
+        TerminalTeardown {
+            include_kitty_exit: options.support_kitty_keyboard_protocol != Some(false),
+        }
+    });
+    exit_after_startup_error(teardown, format!("Cannot open managed worktree: {error}"));
+}
+
 fn spawn_server_error_message(e: io::Error) -> String {
     format!(
         "Error: failed to start the {} server process:\n\n\
@@ -476,28 +488,11 @@ fn prepare_sock_dir(teardown: Option<TerminalTeardown>) {
     }
 }
 
-fn prepare_parent_dir(teardown: Option<TerminalTeardown>, path: &Path) {
-    let sock_dir = &*ZELLIJ_SOCK_DIR;
-    if let Some(parent) = path.parent().filter(|parent| *parent != sock_dir.as_path()) {
-        if let Err(e) = zellij_utils::consts::prepare_private_dir(parent) {
-            exit_after_startup_error(
-                teardown,
-                format!(
-                    "Error: failed to create the folder {}: {}",
-                    parent.display(),
-                    e
-                ),
-            );
-        }
-    }
-}
-
 /// IPC pipe path for a NEW session: register it in the session index under a
 /// fresh id and return `ZELLIJ_SOCK_DIR/<id>`.
 fn create_ipc_pipe(name: &str, teardown: Option<TerminalTeardown>) -> PathBuf {
     prepare_sock_dir(teardown);
     let path = zellij_utils::consts::new_session_socket_path_in(&ZELLIJ_SOCK_DIR, name);
-    prepare_parent_dir(teardown, &path);
     check_ipc_pipe_length(&path);
     path
 }
@@ -506,9 +501,60 @@ fn create_ipc_pipe(name: &str, teardown: Option<TerminalTeardown>) -> PathBuf {
 /// falling back to the name-based path of sessions from before ids.
 fn resolve_ipc_pipe(name: &str, teardown: Option<TerminalTeardown>) -> PathBuf {
     prepare_sock_dir(teardown);
-    let path = zellij_utils::consts::session_socket_path(name);
-    prepare_parent_dir(teardown, &path);
-    path
+    zellij_utils::consts::session_socket_path(name)
+}
+
+/// Resolve managed intent without weakening it to an ordinary session request.
+pub fn managed_worktree_endpoint(id: &str) -> Result<PathBuf, String> {
+    ready_managed_worktree(id)?;
+    Ok(zellij_utils::consts::session_id_socket_path(id))
+}
+
+fn ready_managed_worktree(id: &str) -> Result<zellij_utils::worktrees::WorktreeSession, String> {
+    if !zellij_utils::data::session_management_id_is_valid(id) {
+        return Err("Invalid managed worktree identity".into());
+    }
+    zellij_utils::worktrees::WorktreeStore::open_default()?.ready_for_open(id)
+}
+
+fn endpoint_has_managed_identity(endpoint: &Path) -> Result<bool, String> {
+    match endpoint.file_name().and_then(|name| name.to_str()) {
+        Some(id) => zellij_utils::worktrees::WorktreeStore::has_managed_identity_default(id),
+        None => Ok(false),
+    }
+}
+
+pub fn managed_worktree_connection(
+    target: &ConnectToSession,
+    options: &Options,
+) -> Result<ClientInfo, String> {
+    if target.remote_url.is_some() {
+        return Err("Managed worktree intent must target a local session".into());
+    }
+    let id = target
+        .managed_worktree_id
+        .as_deref()
+        .ok_or("Missing exact managed worktree identity")?;
+    let record = ready_managed_worktree(id)?;
+    let endpoint = zellij_utils::consts::session_id_socket_path(id);
+    let name = zellij_utils::session_index::session_name_for_id(id).unwrap_or(record.name);
+    if zellij_utils::consts::ipc_connect(&endpoint).is_ok() {
+        Ok(ClientInfo::Attach(name, options.clone()))
+    } else if zellij_utils::sessions::resurrection_layout_by_id(id)?.is_some() {
+        Ok(ClientInfo::Resurrect(
+            name,
+            zellij_utils::consts::session_layout_cache_file_name(id),
+            false,
+            Some(record.path),
+        ))
+    } else {
+        Ok(ClientInfo::New(
+            name,
+            target.layout.clone(),
+            Some(record.path),
+            None,
+        ))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -797,8 +843,6 @@ pub async fn run_remote_client_terminal_loop(
                             Ok(ServerToClientControlMessage::MobileState{ .. }) => {
                                 // no-op
                             }
-                            Ok(ServerToClientControlMessage::HostTerminalThemeChanged{ .. }) => {
-                            }
                             Ok(ServerToClientControlMessage::ForwardQueryToHost{ .. }) => {
                             }
                             Ok(ServerToClientControlMessage::Exit{ .. }) => {
@@ -916,7 +960,6 @@ pub fn start_remote_client_switch(
             size: Some(os_input.get_terminal_size()),
             focus: target.pane_id,
             came_from: remote_attach::came_from_label(target.switch_context.as_ref()),
-            ..Default::default()
         },
     )) {
         Ok(connections) => connections,
@@ -1166,13 +1209,118 @@ pub(crate) fn says_goodbye_to_host(host_contacted: bool, switching_sessions: boo
 }
 
 pub fn start_client(
-    mut os_input: Box<dyn ClientOsApi>,
+    os_input: Box<dyn ClientOsApi>,
     cli_args: CliArgs,
     config: Config,
     config_options: Options,
     info: ClientInfo,
     startup: ClientStartup,
 ) -> Option<ConnectToSession> {
+    start_client_with_history(
+        os_input,
+        cli_args,
+        config,
+        config_options,
+        info,
+        startup,
+        &mut previous_session::ReconnectHistory::default(),
+    )
+}
+
+/// Retain this history across explicit local session switches in the same client process.
+pub fn start_client_with_history(
+    os_input: Box<dyn ClientOsApi>,
+    mut cli_args: CliArgs,
+    config: Config,
+    config_options: Options,
+    mut info: ClientInfo,
+    mut startup: ClientStartup,
+    history: &mut previous_session::ReconnectHistory,
+) -> Option<ConnectToSession> {
+    if let Some(id) = &cli_args.managed_worktree_id {
+        let layout = match &info {
+            ClientInfo::New(_, layout, _, _) => layout.clone(),
+            _ => None,
+        };
+        info = managed_worktree_connection(
+            &ConnectToSession {
+                managed_worktree_id: Some(id.clone()),
+                layout,
+                ..Default::default()
+            },
+            &config_options,
+        )
+        .unwrap_or_else(|error| {
+            exit_after_managed_startup_error(
+                &*os_input,
+                &config_options,
+                startup.is_a_reconnect,
+                error,
+            )
+        });
+    }
+    let mut automatic = None;
+    let mut recovery_origin = None;
+    loop {
+        let from = info.get_session_name().to_owned();
+        let previous_context = startup.focus.switch_context.clone().unwrap_or_default();
+        let next = start_client_once(
+            os_input.clone(),
+            cli_args.clone(),
+            config.clone(),
+            config_options.clone(),
+            info,
+            startup,
+            (history, automatic.as_ref()),
+        );
+        let destination = match next {
+            ClientRunExit::Finished(manual) => return manual.map(|request| *request),
+            ClientRunExit::Recover(destination) => {
+                recovery_origin = Some((from, previous_context));
+                destination
+            },
+            ClientRunExit::RetryRecovery(destination) => destination,
+        };
+        let (from, previous_context) = recovery_origin.as_ref().expect("missing recovery origin");
+        cli_args.managed_worktree_id = destination.managed_worktree_id.clone();
+        info = ClientInfo::Attach(destination.name.clone(), config_options.clone());
+        startup = ClientStartup {
+            focus: SessionFocus {
+                tab_position_to_focus: None,
+                pane_id_to_focus: None,
+                switch_context: Some(zellij_utils::session_history::SwitchContext::local_switch(
+                    &previous_context.history,
+                    from,
+                    &destination.name,
+                    zellij_utils::session_history::SessionArrival::Switch,
+                )),
+            },
+            is_a_reconnect: true,
+            start_detached_and_exit: false,
+        };
+        automatic = Some(destination);
+    }
+}
+
+enum ClientRunExit {
+    Finished(Option<Box<ConnectToSession>>),
+    Recover(previous_session::Destination),
+    RetryRecovery(previous_session::Destination),
+}
+
+fn start_client_once(
+    mut os_input: Box<dyn ClientOsApi>,
+    cli_args: CliArgs,
+    config: Config,
+    config_options: Options,
+    info: ClientInfo,
+    startup: ClientStartup,
+    recovery: (
+        &mut previous_session::ReconnectHistory,
+        Option<&previous_session::Destination>,
+    ),
+) -> ClientRunExit {
+    let (history, automatic) = recovery;
     let ClientStartup {
         focus,
         is_a_reconnect,
@@ -1185,18 +1333,20 @@ pub fn start_client(
     } = focus;
     if start_detached_and_exit {
         start_server_detached(os_input, cli_args, config, config_options, info);
-        return None;
+        return ClientRunExit::Finished(None);
     }
+    history
+        .intent
+        .intentional
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    history
+        .intent
+        .user_input
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut usable_attachment = false;
+    let mut automatic_destination = None;
     info!("Starting Tessera client!");
 
-    let reminders = zellij_utils::desktop_integration::ReminderContext {
-        show_startup_tips: config_options.show_startup_tips.unwrap_or(true),
-        show_release_notes: config_options.show_release_notes.unwrap_or(true),
-        inside_desktop_terminal: std::env::var_os(
-            zellij_utils::input::cli_assets::DESKTOP_TERMINAL_ENV_KEY,
-        )
-        .is_some(),
-    };
     let own_session_name = info.get_session_name().to_owned();
     if let Some(message) = sock_dir_ipc_pipe_length_error(&ZELLIJ_SOCK_DIR) {
         eprintln!("{}", message);
@@ -1267,21 +1417,105 @@ pub fn start_client(
     envs::set_session_name(own_session_name.clone());
     os_input.update_session_name(own_session_name.clone());
     // A session we start gets a freshly registered id; an existing one is resolved by name.
-    let ipc_pipe = if starts_server {
+    let ipc_pipe = if let Some(destination) = automatic {
+        if previous_session::resolve_available(destination).is_none() {
+            if let Some(older) = history.next_available(previous_session::resolve_available) {
+                return ClientRunExit::RetryRecovery(older);
+            }
+            exit_after_startup_error(
+                Some(terminal_teardown),
+                "The previous session is no longer available".to_owned(),
+            );
+        }
+        destination.endpoint.clone()
+    } else if let Some(id) = cli_args.managed_worktree_id.as_deref() {
+        match managed_worktree_endpoint(id) {
+            Ok(path) => {
+                prepare_sock_dir(Some(terminal_teardown));
+                check_ipc_pipe_length(&path);
+                path
+            },
+            Err(error) => {
+                exit_after_managed_startup_error(&*os_input, &config_options, true, error)
+            },
+        }
+    } else if starts_server {
         create_ipc_pipe(&own_session_name, Some(terminal_teardown))
     } else {
         resolve_ipc_pipe(&own_session_name, Some(terminal_teardown))
     };
 
+    let starts_managed_server = starts_server
+        && (cli_args.managed_worktree_id.is_some()
+            || endpoint_has_managed_identity(&ipc_pipe).unwrap_or_else(|error| {
+                exit_after_managed_startup_error(&*os_input, &config_options, true, error)
+            }));
     if starts_server {
         if let Err(e) = os_input.spawn_server(&ipc_pipe, cli_args.debug) {
+            if starts_managed_server {
+                exit_after_managed_startup_error(
+                    &*os_input,
+                    &config_options,
+                    true,
+                    spawn_server_error_message(e),
+                );
+            }
             exit_after_startup_error(Some(terminal_teardown), spawn_server_error_message(e));
         }
     }
 
-    if let Err(e) = os_input.connect_to_server(&ipc_pipe) {
-        exit_after_startup_error(Some(terminal_teardown), connect_error_message(e));
+    let connection = if automatic.is_some() {
+        os_input.connect_to_running_server(&ipc_pipe)
+    } else if starts_managed_server {
+        os_input.connect_to_managed_server(&ipc_pipe)
+    } else if cli_args.managed_worktree_id.is_some() {
+        os_input.connect_to_running_server(&ipc_pipe)
+    } else {
+        os_input.connect_to_server(&ipc_pipe)
+    };
+    if let Err(error) = connection {
+        if automatic.is_some()
+            && matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            )
+        {
+            if let Some(older) = history.next_available(previous_session::resolve_available) {
+                return ClientRunExit::RetryRecovery(older);
+            }
+        }
+        if automatic.is_none() && (starts_managed_server || cli_args.managed_worktree_id.is_some())
+        {
+            exit_after_managed_startup_error(
+                &*os_input,
+                &config_options,
+                true,
+                connect_error_message(error),
+            );
+        }
+        exit_after_startup_error(Some(terminal_teardown), connect_error_message(error));
     }
+    let stdin_ansi_parser = Arc::new(Mutex::new(StdinAnsiParser::new()));
+    let mut attachment_deadline = automatic.map(|_| {
+        let os_input = os_input.clone();
+        let stdin_ansi_parser = stdin_ansi_parser.clone();
+        previous_session::AttachmentDeadline::start(move || {
+            // Another thread may hold the IPC sender in write_all. Restore the
+            // controlling terminal and exit without waiting for that connection.
+            quiet_host_input(
+                &*os_input,
+                &stdin_ansi_parser,
+                !explicitly_disable_kitty_keyboard_protocol,
+                EXIT_DRAIN_TIMEOUT,
+            );
+            let _ = os_input.unset_raw_mode();
+            os_input.restore_console_mode();
+            exit_after_startup_error(
+                Some(terminal_teardown),
+                "Automatic attachment did not become usable within five seconds".to_owned(),
+            );
+        })
+    });
     os_input.send_to_server(first_msg);
 
     let mut command_is_executing = CommandIsExecuting::new();
@@ -1338,8 +1572,9 @@ pub fn start_client(
         });
     }
 
+    let reconnect_enabled = config_options.reconnect_to_previous_session == Some(true);
     let on_force_close = config_options.on_force_close.unwrap_or_default();
-    let stdin_ansi_parser = Arc::new(Mutex::new(StdinAnsiParser::new()));
+    let exit_intent = history.intent.clone();
 
     let (resize_sender, resize_receiver) = std::sync::mpsc::channel::<()>();
 
@@ -1388,10 +1623,12 @@ pub fn start_client(
             let os_input = os_input.clone();
             let default_mode = config_options.default_mode.unwrap_or_default();
             let nested_reannounce = nested_reannounce.clone();
+            let exit_intent = exit_intent.clone();
             move || {
                 input_loop(
                     os_input,
                     crate::input_handler::InputHandlerSettings {
+                        exit_intent: exit_intent.clone(),
                         config,
                         options: config_options,
                         mode: default_mode,
@@ -1404,52 +1641,47 @@ pub fn start_client(
             }
         });
 
-    let _signal_thread = thread::Builder::new()
-        .name("signal_listener".to_string())
-        .spawn({
-            let os_input = os_input.clone();
-            let stdin_ansi_parser = stdin_ansi_parser.clone();
-            move || {
-                os_input.handle_signals(
-                    Box::new({
-                        let os_api = os_input.clone();
-                        let stdin_ansi_parser = stdin_ansi_parser.clone();
-                        move || {
-                            os_api.send_to_server(ClientToServerMsg::TerminalResize {
-                                new_size: os_api.get_terminal_size(),
-                            });
-                            #[cfg(not(windows))]
-                            {
-                                let mut stdin_ansi_parser = stdin_ansi_parser.lock().unwrap();
-                                if !stdin_ansi_parser.is_exit_draining() {
-                                    stdin_ansi_parser.open_own_query_batch();
-                                    let mut stdout = os_api.get_stdout_writer();
-                                    let _ = stdout.write_all(
-                                        crate::stdin_handler::PIXEL_SIZE_QUERY.as_bytes(),
-                                    );
-                                    let _ = stdout.write_all(stdin_ansi_parser::PRIMARY_DA_QUERY);
-                                    let _ = stdout.flush();
-                                }
-                            }
-                            #[cfg(windows)]
-                            let _ = &stdin_ansi_parser;
+    let signal_listener = os_input
+        .start_signal_listener(
+            Box::new({
+                let os_api = os_input.clone();
+                let stdin_ansi_parser = stdin_ansi_parser.clone();
+                move || {
+                    os_api.send_to_server(ClientToServerMsg::TerminalResize {
+                        new_size: os_api.get_terminal_size(),
+                    });
+                    #[cfg(not(windows))]
+                    {
+                        let mut stdin_ansi_parser = stdin_ansi_parser.lock().unwrap();
+                        if !stdin_ansi_parser.is_exit_draining() {
+                            stdin_ansi_parser.open_own_query_batch();
+                            let mut stdout = os_api.get_stdout_writer();
+                            let _ =
+                                stdout.write_all(crate::stdin_handler::PIXEL_SIZE_QUERY.as_bytes());
+                            let _ = stdout.write_all(stdin_ansi_parser::PRIMARY_DA_QUERY);
+                            let _ = stdout.flush();
                         }
-                    }),
-                    Box::new({
-                        let os_api = os_input.clone();
-                        move || {
-                            os_api.send_to_server(ClientToServerMsg::Action {
-                                action: on_force_close.into(),
-                                terminal_id: None,
-                                client_id: None,
-                                is_cli_client: false,
-                            });
-                        }
-                    }),
-                    Some(resize_receiver),
-                );
-            }
-        })
+                    }
+                    #[cfg(windows)]
+                    let _ = &stdin_ansi_parser;
+                }
+            }),
+            Box::new({
+                let os_api = os_input.clone();
+                move || {
+                    exit_intent
+                        .intentional
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    os_api.send_to_server(ClientToServerMsg::Action {
+                        action: on_force_close.into(),
+                        terminal_id: None,
+                        client_id: None,
+                        is_cli_client: false,
+                    });
+                }
+            }),
+            Some(resize_receiver),
+        )
         .unwrap();
 
     let router_thread = thread::Builder::new()
@@ -1477,9 +1709,7 @@ pub fn start_client(
                             .send(ClientInstruction::UnblockInputThread)
                             .unwrap();
                         send_client_instructions
-                            .send(ClientInstruction::Error(
-                                "Lost connection to the Tessera server".to_string(),
-                            ))
+                            .send(ClientInstruction::TransportDisconnected)
                             .unwrap();
                         break;
                     },
@@ -1549,13 +1779,57 @@ pub fn start_client(
                 if let ExitReason::Error(_) = reason {
                     handle_error(reason.to_string(), outer_grapheme_cluster_mode.is_enabled());
                 }
+                if reconnect_enabled
+                    && matches!(
+                        reason,
+                        ExitReason::Normal | ExitReason::Disconnect | ExitReason::ForceDetached
+                    )
+                {
+                    automatic_destination = history.recover(
+                        &ipc_pipe,
+                        usable_attachment,
+                        previous_session::resolve_available,
+                    );
+                }
                 exit_msg = reason.to_string();
+                break;
+            },
+            ClientInstruction::TransportDisconnected => {
+                let message = "Lost connection to the Tessera server";
+                if reconnect_enabled {
+                    automatic_destination = history.recover(
+                        &ipc_pipe,
+                        usable_attachment,
+                        previous_session::resolve_available,
+                    );
+                }
+                if automatic_destination.is_none() {
+                    handle_error(message.to_owned(), outer_grapheme_cluster_mode.is_enabled());
+                }
+                exit_msg = message.to_owned();
                 break;
             },
             ClientInstruction::Error(backtrace) => {
                 handle_error(backtrace, outer_grapheme_cluster_mode.is_enabled());
             },
             ClientInstruction::Render(output) => {
+                if !usable_attachment {
+                    attachment_deadline.take();
+                    usable_attachment = true;
+                    history
+                        .intent
+                        .user_input
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                    history.attached(
+                        previous_session::Destination {
+                            name: own_session_name.clone(),
+                            endpoint: ipc_pipe.clone(),
+                            managed_worktree_id: cli_args.managed_worktree_id.clone(),
+                        },
+                        automatic.is_some(),
+                        previous_session::recordable_destination,
+                    );
+                }
                 let mut stdout = os_input.get_stdout_writer();
                 if let Err(e) = write_render_output(&mut *stdout, &output, synchronised_output) {
                     let message = format!("Failed to write to the terminal: {}", e);
@@ -1582,7 +1856,7 @@ pub fn start_client(
                 }
             },
             ClientInstruction::SwitchSession(connect_to_session) => {
-                reconnect_to_session = Some(*connect_to_session);
+                reconnect_to_session = Some(connect_to_session);
                 os_input.send_to_server(ClientToServerMsg::ClientExited);
                 break;
             },
@@ -1731,13 +2005,15 @@ pub fn start_client(
     nested_reannounce.stop();
 
     router_thread.join().unwrap();
+    drop(signal_listener);
+    attachment_deadline.take();
 
-    if reconnect_to_session.is_none() {
+    if reconnect_to_session.is_none() && automatic_destination.is_none() {
         os_input.forget_host_state();
     }
     if says_goodbye_to_host(
         nested_reannounce.host_contacted(),
-        reconnect_to_session.is_some(),
+        reconnect_to_session.is_some() || automatic_destination.is_some(),
     ) {
         let mut stdout = os_input.get_stdout_writer();
         let _ = stdout.write_all(&nested_session::encode_frame(
@@ -1746,7 +2022,7 @@ pub fn start_client(
         let _ = stdout.flush();
     }
 
-    if reconnect_to_session.is_none() {
+    if reconnect_to_session.is_none() && automatic_destination.is_none() {
         let goodbye_message = terminal_teardown_message(
             &exit_msg,
             full_screen_ws.rows,
@@ -1770,11 +2046,6 @@ pub fn start_client(
         let mut stdout = os_input.get_stdout_writer();
         terminal_title::disarm();
         let _ = stdout.write_all(goodbye_message.as_bytes());
-        if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-            if let Some(line) = exit_line_once(&reminders) {
-                let _ = stdout.write_all(line.as_bytes());
-            }
-        }
         let _ = stdout.flush();
     } else {
         let clear_screen = "\u{1b}[2J";
@@ -1788,7 +2059,21 @@ pub fn start_client(
 
     let _ = send_input_instructions.send(InputInstruction::Exit);
 
-    reconnect_to_session
+    match automatic_destination {
+        Some(destination) => ClientRunExit::Recover(destination),
+        None => ClientRunExit::Finished(reconnect_to_session),
+    }
+}
+
+fn options_for_detached_startup(
+    cli_args: &CliArgs,
+    effective_options: &Options,
+) -> Option<Options> {
+    let mut options = zellij_utils::setup::command_line_options(cli_args)?;
+    if options.default_mode.is_some() || options.keybinds_preset.is_some() {
+        options.default_mode = effective_options.default_mode;
+    }
+    Some(options)
 }
 
 pub fn start_server_detached(
@@ -1826,12 +2111,13 @@ pub fn start_server_detached(
                 switch_context: None,
             };
 
-            let ipc_pipe = create_ipc_pipe(&name, None);
+            let ipc_pipe = if let Some(id) = cli_args.managed_worktree_id.as_deref() {
+                managed_worktree_endpoint(id)
+                    .unwrap_or_else(|error| exit_after_startup_error(None, error))
+            } else {
+                create_ipc_pipe(&name, None)
+            };
             os_input.update_session_name(name);
-
-            if let Err(e) = os_input.spawn_server(&ipc_pipe, cli_args.debug) {
-                exit_after_startup_error(None, spawn_server_error_message(e));
-            }
 
             (
                 ClientToServerMsg::FirstClientConnected { cli_assets },
@@ -1845,8 +2131,8 @@ pub fn start_server_detached(
                 config_file_path: Config::config_file_path(&cli_args),
                 config_dir: cli_args.config_dir.clone(),
                 should_ignore_config: cli_args.is_setup_clean(),
-                // Only the command line's options: the server reads the config file itself.
-                configuration_options: zellij_utils::setup::command_line_options(&cli_args),
+                // The server reads the config file itself.
+                configuration_options: options_for_detached_startup(&cli_args, &config_options),
                 layout: layout_info.or_else(|| {
                     cli_args
                         .layout
@@ -1877,12 +2163,13 @@ pub fn start_server_detached(
                 switch_context: None,
             };
 
-            let ipc_pipe = create_ipc_pipe(&name, None);
+            let ipc_pipe = if let Some(id) = cli_args.managed_worktree_id.as_deref() {
+                managed_worktree_endpoint(id)
+                    .unwrap_or_else(|error| exit_after_startup_error(None, error))
+            } else {
+                create_ipc_pipe(&name, None)
+            };
             os_input.update_session_name(name);
-
-            if let Err(e) = os_input.spawn_server(&ipc_pipe, cli_args.debug) {
-                exit_after_startup_error(None, spawn_server_error_message(e));
-            }
 
             (
                 ClientToServerMsg::FirstClientConnected { cli_assets },
@@ -1895,9 +2182,28 @@ pub fn start_server_detached(
         },
     };
 
-    if let Err(e) = os_input.connect_to_server(&ipc_pipe) {
-        eprintln!("{}", connect_error_message(e));
-        std::process::exit(1);
+    let managed = cli_args.managed_worktree_id.is_some()
+        || endpoint_has_managed_identity(&ipc_pipe).unwrap_or_else(|error| {
+            exit_after_managed_startup_error(&*os_input, &config_options, false, error)
+        });
+    if let Err(error) = os_input.spawn_server(&ipc_pipe, cli_args.debug) {
+        exit_after_startup_error(None, spawn_server_error_message(error));
+    }
+    let connection = if managed {
+        os_input.connect_to_managed_server(&ipc_pipe)
+    } else {
+        os_input.connect_to_server(&ipc_pipe)
+    };
+    if let Err(error) = connection {
+        if managed {
+            exit_after_managed_startup_error(
+                &*os_input,
+                &config_options,
+                false,
+                connect_error_message(error),
+            );
+        }
+        exit_after_startup_error(None, connect_error_message(error));
     }
     os_input.send_to_server(first_msg);
 }
@@ -1915,48 +2221,6 @@ fn write_render_output(
         stdout.write_all(sync.end_seq())?;
     }
     stdout.flush()
-}
-
-fn exit_line_once(
-    reminders: &zellij_utils::desktop_integration::ReminderContext,
-) -> Option<String> {
-    use zellij_utils::desktop_integration::{update, Flag};
-    let shown = update(|state| {
-        if state.has(Flag::ExitLineShown) || !state.reminders_allowed(reminders) {
-            return false;
-        }
-        state.set(Flag::ExitLineShown);
-        state.set(Flag::DesktopAppIntroduced);
-        true
-    })
-    .ok()?;
-    shown.then(exit_line)
-}
-
-fn exit_line() -> String {
-    let name = zellij_utils::distribution::name();
-    let mut line = format!("Tessera can also run as its own app: {} terminal\n", name);
-    if launcher_missing() {
-        line.push_str(&format!(
-            "Add it to your app menu with: {} setup --install-desktop-entry\n",
-            name
-        ));
-    }
-    line
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn launcher_missing() -> bool {
-    use zellij_utils::desktop_integration::location;
-    let user = location::data_home()
-        .map(|home| location::user_launcher_path(&home).is_file())
-        .unwrap_or(false);
-    !user && location::system_launcher().is_none()
-}
-
-#[cfg(not(all(unix, not(target_os = "macos"))))]
-fn launcher_missing() -> bool {
-    false
 }
 
 fn input_reporting_off_sequence(include_kitty_exit: bool) -> String {

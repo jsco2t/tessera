@@ -12,9 +12,11 @@ const COMMON_MENU_MARKER: &str = "Settings…";
 const LAST_COMMON_MENU_ITEM: &str = "Settings…";
 
 fn start_zellij() -> TestSession {
-    TestRunner::new(TERMINAL_SIZE)
-        .with_config("mouse_mode true")
-        .start()
+    context_menu_runner().start()
+}
+
+fn context_menu_runner() -> TestRunner {
+    TestRunner::new(TERMINAL_SIZE).with_config("mouse_mode true\ndefault_layout \"tab-bar\"")
 }
 
 fn sgr_press(column: usize, line: usize, button: u8) -> Vec<u8> {
@@ -51,7 +53,7 @@ fn wait_for_menu_to_close(zellij: &TestSession) -> GridSnapshot {
     zellij.wait_until("context menu closed", |grid_snapshot| {
         !grid_snapshot.contains(COMMON_MENU_MARKER)
             && !grid_snapshot.contains(LAST_COMMON_MENU_ITEM)
-            && grid_snapshot.status_bar_appears()
+            && grid_snapshot.workspace_interface_appears()
     })
 }
 
@@ -82,7 +84,9 @@ fn right_click_on_a_pane_opens_the_pane_menu_and_esc_closes_it() {
 fn right_click_on_a_tab_opens_the_tab_menu() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
-    let grid_snapshot = zellij.snapshot();
+    let grid_snapshot = zellij.wait_until("the top bar displays the first tab", |grid| {
+        grid.tab_bar_appears()
+    });
     let tab_column = column_of(&grid_snapshot, 0, "Tab #1").expect("tab bar shows Tab #1");
 
     right_click(&zellij, tab_column + 2, 1);
@@ -97,11 +101,11 @@ fn right_click_on_a_tab_opens_the_tab_menu() {
 }
 
 #[test]
-fn right_click_on_the_status_bar_opens_the_bar_menu() {
+fn right_click_on_empty_tab_bar_space_opens_the_bar_menu() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    right_click(&zellij, 60, TERMINAL_SIZE.rows);
+    right_click(&zellij, 60, 1);
     let grid_snapshot = zellij.wait_until("bar context menu opened", |grid_snapshot| {
         grid_snapshot.contains(COMMON_MENU_MARKER) && grid_snapshot.contains("Detach")
     });
@@ -181,7 +185,7 @@ fn choosing_rename_pane_renames_the_clicked_pane_and_not_the_focused_one() {
     let grid_snapshot = wait_for_pane_menu(&zellij);
     click_menu_item(&zellij, &grid_snapshot, "Rename pane…");
     zellij.wait_until("rename pane mode entered", |grid_snapshot| {
-        !grid_snapshot.contains(COMMON_MENU_MARKER) && grid_snapshot.contains("RENAMING PANE")
+        !grid_snapshot.contains(COMMON_MENU_MARKER) && grid_snapshot.contains("RENAME PANE")
     });
     for character in "CLICKED".chars() {
         zellij.send_stdin(&keys::key(character));
@@ -191,7 +195,7 @@ fn choosing_rename_pane_renames_the_clicked_pane_and_not_the_focused_one() {
     // The tab bar can briefly repeat the rename draft in its global hint.
     // Verify actual pane titles after their repaint, together with both pane bodies.
     zellij.wait_until("only the clicked pane title is renamed", |grid_snapshot| {
-        !grid_snapshot.contains("RENAMING PANE")
+        !grid_snapshot.contains("RENAME PANE")
             && grid_snapshot.contains("LEFT-MARKER")
             && grid_snapshot.contains("RIGHT-MARKER")
             && pane_titles_on_row(grid_snapshot, frame_row)
@@ -212,12 +216,11 @@ fn tab_names_in_tab_bar(grid_snapshot: &GridSnapshot) -> usize {
 fn choosing_close_tab_closes_the_clicked_tab_and_not_the_active_one() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_tab_terminal = zellij.expect_pty_spawn();
     second_tab_terminal.output(b"SECOND-TAB-MARKER");
     let grid_snapshot = zellij.wait_until("second tab is active", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
             && grid_snapshot.contains("SECOND-TAB-MARKER")
             && tab_names_in_tab_bar(grid_snapshot) == 2
     });
@@ -269,14 +272,14 @@ fn click_outside_the_menu_closes_it_and_does_nothing_else() {
     left_click(&zellij, 10, 12);
     wait_for_menu_to_close(&zellij);
     zellij.wait_until("focus stayed on the right pane", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(2))
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.cursor_is_at(col(62).row(2))
     });
 
     left_click(&zellij, 10, 12);
     zellij.wait_until(
         "a later click focuses the left pane as usual",
         |grid_snapshot| {
-            grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
+            grid_snapshot.workspace_interface_appears() && grid_snapshot.cursor_is_at(col(2).row(2))
         },
     );
     zellij.quit();
@@ -287,8 +290,7 @@ fn opening_the_menu_keeps_floating_panes_hidden_or_visible() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating_terminal = zellij.expect_pty_spawn();
     floating_terminal.output(b"FLOAT-MARKER");
     zellij.wait_until("floating pane visible", |grid_snapshot| {
@@ -301,10 +303,9 @@ fn opening_the_menu_keeps_floating_panes_hidden_or_visible() {
     zellij.send_stdin(&keys::ESC);
     wait_for_menu_to_close(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     zellij.wait_until("floating pane hidden", |grid_snapshot| {
-        !grid_snapshot.contains("FLOAT-MARKER") && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains("FLOAT-MARKER") && grid_snapshot.workspace_interface_appears()
     });
 
     right_click(&zellij, 30, 10);
@@ -322,11 +323,11 @@ fn a_second_attached_user_does_not_see_the_menu() {
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("first terminal prompt rendered", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
+        grid_snapshot.tab_bar_appears() && grid_snapshot.contains("$ ")
     });
     let second_client = zellij.attach_client(TERMINAL_SIZE);
     second_client.wait_until("second client loaded", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
+        grid_snapshot.tab_bar_appears() && grid_snapshot.contains("$ ")
     });
 
     right_click(&zellij, 30, 10);
@@ -374,13 +375,10 @@ fn the_default_menu_shows_the_keyboard_shortcuts_of_its_items() {
     right_click(&zellij, 30, 10);
     zellij.wait_until("pane menu shows its shortcuts", |grid_snapshot| {
         grid_snapshot.contains(PANE_MENU_MARKER)
-            && grid_snapshot.contains("Alt n")
-            && grid_snapshot.contains("Ctrl p, f")
-            && grid_snapshot.contains("Ctrl p, e")
-            && grid_snapshot.contains("Ctrl p, c")
-            && grid_snapshot.contains("Ctrl p, x")
-            && grid_snapshot.contains("Ctrl p, v")
-            && grid_snapshot.contains("Ctrl p, a")
+            && grid_snapshot.contains("Ctrl SPACE, Alt c")
+            && grid_snapshot.contains("Ctrl SPACE, u")
+            && grid_snapshot.contains("Ctrl SPACE, x")
+            && grid_snapshot.contains("Ctrl SPACE, a")
     });
     zellij.send_stdin(&keys::ESC);
     wait_for_menu_to_close(&zellij);
@@ -391,47 +389,51 @@ fn the_default_menu_shows_the_keyboard_shortcuts_of_its_items() {
 fn menu_shortcuts_follow_a_change_of_keybinding_preset() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
+    zellij.wait_until("the original session name is visible", |grid| {
+        grid.lines()[0].contains(zellij.session_name())
+    });
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
-    zellij.wait_until("configuration plugin opened", |grid_snapshot| {
-        grid_snapshot.contains("unsaved change")
-    });
-    zellij.send_stdin(b"\x1b[B");
-    zellij.send_stdin(b"\x1b[B");
-    zellij.wait_until("keyboard settings shown", |grid_snapshot| {
-        grid_snapshot.contains("Key bindings and preset…")
-    });
-    zellij.send_stdin(&keys::TAB);
-    zellij.send_stdin(&keys::ENTER);
-    zellij.wait_until("keys screen opened", |grid_snapshot| {
-        grid_snapshot.contains("Save as a preset") && grid_snapshot.contains("Preset")
-    });
-    zellij.send_stdin(&keys::ENTER);
-    zellij.wait_until("preset list opened", |grid_snapshot| {
-        grid_snapshot.contains("unlock-first") && grid_snapshot.contains("default")
-    });
-    zellij.send_stdin(b"\x1b[B");
-    zellij.send_stdin(&keys::ENTER);
-    zellij.wait_until("unlock-first preset applied", |grid_snapshot| {
-        grid_snapshot.contains("UNLOCK")
-    });
-    zellij.send_stdin(&keys::ctrl('c'));
-    zellij.wait_until("back on the keyboard settings", |grid_snapshot| {
-        grid_snapshot.contains("Opens the key bindings page")
+    right_click(&zellij, 30, 10);
+    zellij.wait_until("default shortcut visible", |grid| {
+        grid.contains("Ctrl SPACE, u")
     });
     zellij.send_stdin(&keys::ESC);
-    zellij.wait_until("configuration plugin closed", |grid_snapshot| {
-        !grid_snapshot.contains("unsaved change")
+    wait_for_menu_to_close(&zellij);
+
+    let preset_dir = tempfile::tempdir().unwrap();
+    let preset = preset_dir.path().join("menu-keys.kdl");
+    std::fs::write(
+        &preset,
+        r#"
+            keybinds {
+                normal {
+                    bind "F6" { MutePane; }
+                }
+            }
+        "#,
+    )
+    .unwrap();
+    let config = zellij.config_file_path().unwrap();
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "{original}\nui {{ pane_frames {{ hide_session_name true; }}; }}\nkeybinds preset=\"{}\"\n",
+            preset.display()
+        ),
+    )
+    .unwrap();
+    zellij.wait_until("the new configuration hid the session name", |grid| {
+        grid.workspace_interface_appears() && !grid.lines()[0].contains(zellij.session_name())
     });
 
     right_click(&zellij, 30, 10);
     zellij.wait_until(
-        "pane menu shows the unlock-first shortcuts",
+        "pane menu shows the custom preset shortcut",
         |grid_snapshot| {
             grid_snapshot.contains(PANE_MENU_MARKER)
-                && grid_snapshot.contains("p, f")
-                && !grid_snapshot.contains("Ctrl p, f")
+                && grid_snapshot.contains("F6")
+                && !grid_snapshot.contains("Ctrl SPACE, u")
         },
     );
     zellij.send_stdin(&keys::ESC);
@@ -447,15 +449,12 @@ fn turning_the_menu_off_in_the_settings_stops_right_clicks_from_opening_it() {
     let mut zellij = start_zellij();
     let left_terminal = claim_first_terminal_and_wait_for_prompt(&zellij);
     let right_terminal = split_right_and_wait_for_prompt(&zellij);
-    right_terminal.output(b"\x1b[?1000h\x1b[?1006h");
-
     right_click(&zellij, 30, 10);
     wait_for_pane_menu(&zellij);
     zellij.send_stdin(&keys::ESC);
     wait_for_menu_to_close(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('c'));
+    zellij.send_stdin(b"\x00\x1bc");
     zellij.wait_until("settings screen opened", |grid_snapshot| {
         grid_snapshot.contains("unsaved change")
     });
@@ -475,9 +474,13 @@ fn turning_the_menu_off_in_the_settings_stops_right_clicks_from_opening_it() {
     });
     zellij.send_stdin(&keys::ESC);
     zellij.wait_until("settings screen closed", |grid_snapshot| {
-        !grid_snapshot.contains("unsaved change") && grid_snapshot.status_bar_appears()
+        !grid_snapshot.contains("unsaved change") && grid_snapshot.workspace_interface_appears()
     });
 
+    right_terminal.output(b"\x1b[?1000h\x1b[?1006hright mouse ready");
+    zellij.wait_until("right pane has enabled mouse reporting", |grid_snapshot| {
+        grid_snapshot.contains("right mouse ready")
+    });
     right_click(&zellij, 30, 10);
     right_click(&zellij, 90, 10);
     right_terminal.wait_for_stdin("right click on the focused pane reached it", |stdin| {
@@ -502,26 +505,13 @@ fn keybindings_work_while_the_menu_is_open() {
     right_click(&zellij, 30, 10);
     wait_for_pane_menu(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('g'));
-    zellij.wait_until("interface locked with the menu open", |grid_snapshot| {
-        grid_snapshot.contains("LOCK")
-            && !grid_snapshot.contains("PANE")
-            && grid_snapshot.contains(COMMON_MENU_MARKER)
+    zellij.send_stdin(&[keys::TMUX_PREFIX]);
+    zellij.wait_until("TMUX mode with the menu open", |grid_snapshot| {
+        grid_snapshot.contains("TMUX") && grid_snapshot.contains(COMMON_MENU_MARKER)
     });
-    zellij.send_stdin(&keys::ctrl('g'));
-    zellij.wait_until("interface unlocked with the menu open", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains(COMMON_MENU_MARKER)
-    });
-
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.wait_until("pane mode with the menu open", |grid_snapshot| {
-        grid_snapshot.contains("PANE")
-            && !grid_snapshot.contains("LOCK")
-            && grid_snapshot.contains(COMMON_MENU_MARKER)
-    });
-    zellij.send_stdin(&keys::ctrl('p'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX]);
     zellij.wait_until("back to normal mode with the menu open", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains(COMMON_MENU_MARKER)
+        grid_snapshot.contains("NORMAL") && grid_snapshot.contains(COMMON_MENU_MARKER)
     });
 
     zellij.send_stdin(&keys::ESC);
@@ -533,18 +523,16 @@ fn keybindings_work_while_the_menu_is_open() {
 fn switching_tabs_with_keys_closes_the_menu() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second_terminal = zellij.expect_pty_spawn();
     second_terminal.output(PROMPT);
     zellij.wait_until("second tab opened", |grid_snapshot| {
-        grid_snapshot.contains("Tab #2") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("Tab #2") && grid_snapshot.workspace_interface_appears()
     });
 
     right_click(&zellij, 30, 10);
     wait_for_pane_menu(&zellij);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('1'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'1']);
     wait_for_menu_to_close(&zellij);
     zellij.quit();
 }
@@ -560,7 +548,7 @@ fn detaching_with_keys_works_while_the_menu_is_open() {
 
     let reattached_client = zellij.attach_client(TERMINAL_SIZE);
     reattached_client.wait_until("reattached without the menu", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && !grid_snapshot.contains(COMMON_MENU_MARKER)
+        grid_snapshot.workspace_interface_appears() && !grid_snapshot.contains(COMMON_MENU_MARKER)
     });
     reattached_client.quit();
     zellij.quit();
@@ -583,7 +571,7 @@ fn the_open_context_menu_cli_action_opens_the_menu_of_the_focused_pane() {
 
 #[test]
 fn a_key_bound_to_open_context_menu_opens_the_menu_of_the_focused_pane() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = context_menu_runner()
         .with_config(
             r#"
             keybinds {
@@ -636,20 +624,17 @@ fn right_click_on_a_watched_pane_offers_stop_watching() {
 
 #[test]
 fn the_menu_offers_back_to_the_previous_session() {
-    let other = TestRunner::new(TERMINAL_SIZE)
-        .with_config("mouse_mode true\nsession_indicator true")
+    let other = context_menu_runner()
+        .with_config("session_indicator true")
         .skip_concurrency_slot()
         .start_in_background();
     let other_terminal = other.expect_pty_spawn();
     other_terminal.output(PROMPT);
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
-        .with_config("mouse_mode true\nsession_indicator true")
+    let mut zellij = context_menu_runner()
+        .with_config("session_indicator true")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let first = zellij.session_name().to_owned();
-    zellij.wait_until("both sessions are known", |grid_snapshot| {
-        grid_snapshot.lines()[0].contains("2 running")
-    });
     zellij
         .main_client()
         .send_action(zellij_utils::input::actions::Action::SwitchSession {
@@ -662,10 +647,10 @@ fn the_menu_offers_back_to_the_previous_session() {
         });
     let (_switch, first_session) = zellij.follow_switch_into(other);
     zellij.wait_until("the switched client is attached", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     let back = format!("Back to {}", first);
-    right_click(&zellij, 60, TERMINAL_SIZE.rows);
+    right_click(&zellij, 60, 1);
     let grid_snapshot = zellij.wait_until("the bar menu offers the way back", |grid_snapshot| {
         grid_snapshot.contains(COMMON_MENU_MARKER) && grid_snapshot.contains(&back)
     });

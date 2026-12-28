@@ -429,11 +429,11 @@ mod tests {
         };
         assert_eq!(
             shortcut(&config.context_menu.common, "Show bars").as_deref(),
-            Some("Ctrl p, Shift z")
+            Some("Ctrl SPACE, Alt b")
         );
         assert_eq!(
             shortcut(&config.context_menu.bar, "Hide all bars").as_deref(),
-            Some("Ctrl p, Shift z")
+            Some("Ctrl SPACE, Alt b")
         );
     }
 

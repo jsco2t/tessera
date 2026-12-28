@@ -1,6 +1,5 @@
 #![cfg(unix)]
 
-use std::time::Duration;
 use zellij_integration_tests::{keys, FakePtyHandle, LayoutInfo, Size, TestRunner, TestSession};
 use zellij_utils::{
     data::{Direction, InputMode},
@@ -8,39 +7,18 @@ use zellij_utils::{
 };
 
 fn inventory(session: &TestSession) -> Vec<serde_json::Value> {
-    use zellij_utils::{
-        ipc::{ClientToServerMsg, ServerToClientMsg},
-        session_link::SessionLink,
-    };
-    let mut link = SessionLink::open_path(&zellij_utils::consts::session_id_socket_path(
-        &session.session_id(),
-    ))
-    .unwrap();
-    link.send(ClientToServerMsg::Action {
-        action: Action::ListPanes {
-            show_tab: false,
-            show_command: false,
-            show_state: false,
-            show_geometry: false,
-            show_all: true,
-            output_json: true,
-        },
-        terminal_id: None,
-        client_id: None,
-        is_cli_client: true,
-    })
-    .unwrap();
-    let mut lines = vec![];
-    loop {
-        match link.recv(Duration::from_secs(2)).unwrap() {
-            ServerToClientMsg::Log { lines: output } => lines.extend(output),
-            ServerToClientMsg::LogError { lines } => panic!("{lines:?}"),
-            ServerToClientMsg::UnblockInputThread => break,
-            _ => {},
-        }
+    let response = session.query_cli(Action::ListPanes {
+        show_tab: false,
+        show_command: false,
+        show_state: false,
+        show_geometry: false,
+        show_all: true,
+        output_json: true,
+    });
+    if response.is_empty() {
+        return Vec::new();
     }
-    link.send(ClientToServerMsg::ClientExited).unwrap();
-    serde_json::from_str(&lines.join("\n")).unwrap()
+    serde_json::from_str(&response).unwrap()
 }
 
 fn sidebars(session: &TestSession) -> Vec<serde_json::Value> {
@@ -73,7 +51,7 @@ fn geometry(
                     .map(|line| line.chars().take(22).collect::<String>())
                     .collect::<Vec<_>>()
                     .join("\n");
-                panel.contains("Inbox") && panel.contains("NORMAL")
+                panel.contains("Status") && panel.contains("NORMAL")
             },
         );
     }
@@ -81,14 +59,15 @@ fn geometry(
         "configured sidebar leaves the exact terminal remainder",
         |c, _| usize::from(c) == columns - width,
     );
+    let mut panes = Vec::new();
     zellij_integration_tests::wait_for(
         "visible full-height sidebar panes use configured width",
         || {
-            let panes = sidebars(session);
+            panes = sidebars(session);
             panes.len() == count && panes.iter().all(|p| p["pane_columns"] == width)
         },
     );
-    sidebars(session)
+    panes
 }
 
 fn start(columns: usize, options: &str) -> (TestSession, FakePtyHandle) {
@@ -136,8 +115,7 @@ fn rail(session: &TestSession, width: usize) {
 fn configured_width_applies_to_bundled_startup_and_new_tabs_without_layout_edits() {
     let (mut session, first) = start(120, "width \"30\"");
     let original = geometry(&session, &first, 120, 30, 1)[0]["id"].clone();
-    session.send_stdin(&keys::ctrl('t'));
-    session.send_stdin(b"n");
+    session.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second = session.expect_pty_spawn();
     second.disable_echo();
     second.output(b"SECOND CONTENT");
@@ -184,10 +162,10 @@ fn custom_expansion_width_coexists_with_rail_width_and_automatic_collapsed_openi
     let (mut session, terminal) = start(120, "width \"30\"\n collapsed_width \"3\"");
     let original = geometry(&session, &terminal, 120, 30, 1)[0]["id"].clone();
     focus_sidebar(&session);
-    session.send_stdin(&keys::TAB);
+    session.send_stdin(&keys::SHIFT_TAB);
     assert_eq!(geometry(&session, &terminal, 120, 3, 1)[0]["id"], original);
     rail(&session, 3);
-    session.send_stdin(&keys::TAB);
+    session.send_stdin(&keys::SHIFT_TAB);
     assert_eq!(geometry(&session, &terminal, 120, 30, 1)[0]["id"], original);
     session.quit();
 
@@ -195,7 +173,7 @@ fn custom_expansion_width_coexists_with_rail_width_and_automatic_collapsed_openi
     let original = geometry(&session, &terminal, 52, 4, 1)[0]["id"].clone();
     rail(&session, 4);
     focus_sidebar(&session);
-    session.send_stdin(&keys::TAB);
+    session.send_stdin(&keys::SHIFT_TAB);
     assert_eq!(geometry(&session, &terminal, 52, 30, 1)[0]["id"], original);
     session.quit();
 }
@@ -213,13 +191,13 @@ fn attached_clients_share_the_configured_sidebar_geometry() {
     });
     assert_eq!(geometry(&session, &terminal, 120, 30, 1)[0]["id"], original);
     focus_sidebar(&session);
-    session.send_stdin(&keys::TAB);
+    session.send_stdin(&keys::SHIFT_TAB);
     assert_eq!(geometry(&session, &terminal, 120, 4, 1)[0]["id"], original);
     rail(&session, 4);
     peer.wait_until("attached client sees the same applied compact rail", |g| {
         g.lines().iter().any(|line| line.starts_with("[N]"))
     });
-    session.send_stdin(&keys::TAB);
+    session.send_stdin(&keys::SHIFT_TAB);
     assert_eq!(geometry(&session, &terminal, 120, 30, 1)[0]["id"], original);
     // A terminal-size change can reapply the existing layout. Observe its
     // actual shared width rather than promise continuous width enforcement.
@@ -266,10 +244,10 @@ fn attached_clients_share_the_configured_sidebar_geometry() {
         b.ends_with(b"resize-content-probe")
     });
     focus_sidebar(&session);
-    session.send_stdin(&keys::TAB);
+    session.send_stdin(&keys::SHIFT_TAB);
     assert_eq!(geometry(&session, &terminal, 100, 4, 1)[0]["id"], original);
     rail(&session, 4);
-    session.send_stdin(&keys::TAB);
+    session.send_stdin(&keys::SHIFT_TAB);
     assert_eq!(geometry(&session, &terminal, 100, 30, 1)[0]["id"], original);
     peer.detach();
     session.quit();

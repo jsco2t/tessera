@@ -13,9 +13,6 @@ layout {
             plugin location="tab-bar"
         }
         children
-        pane size=1 borderless=true {
-            plugin location="status-bar"
-        }
     }
     tab name="alpha" {
         pane
@@ -37,11 +34,11 @@ fn resolved(target: AttachTarget) -> Result<ClientInfo, ResolutionFailure> {
 }
 
 fn start_named_session() -> TestSession {
-    let zellij = TestRunner::new(TERMINAL_SIZE).start();
+    let zellij = TestRunner::new(TERMINAL_SIZE).with_top_bar().start();
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("the session is up", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.tab_bar_appears()
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.tab_bar_appears()
     });
     zellij
 }
@@ -80,10 +77,9 @@ fn a_dead_session_with_a_serialized_layout_resolves_to_a_resurrection_that_opens
         .with_layout(LayoutInfo::Stringified(RESURRECT_LAYOUT.to_string()))
         .start();
     zellij.wait_until("the layout is up", |grid_snapshot| {
-        grid_snapshot.contains("alpha") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("alpha") && grid_snapshot.workspace_interface_appears()
     });
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let new_pane = zellij.expect_pty_spawn();
     new_pane.output(PROMPT);
     zellij.wait_until("a second pane exists to be serialized", |grid_snapshot| {
@@ -110,7 +106,7 @@ fn a_dead_session_with_a_serialized_layout_resolves_to_a_resurrection_that_opens
 
     zellij.resurrect(TERMINAL_SIZE);
     zellij.wait_until("the resurrected session is up", |grid_snapshot| {
-        grid_snapshot.contains("alpha") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("alpha") && grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }

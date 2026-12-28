@@ -1,18 +1,16 @@
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Range;
-use zellij_tile::graphemes::display_width;
 use zellij_tile::prelude::*;
 
 const OTHER_COMPONENT: char = '\u{fffc}';
-const RIBBON_FLAGS: [char; 8] = ['x', 'z', 'd', 'h', 'a', 'o', 'n', 'b'];
+const RIBBON_FLAGS: [char; 10] = ['x', 'z', 'd', 'h', 'a', 'o', 'n', 'b', 'P', 'S'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ink {
     Base,
     Emphasis(usize),
     Default,
-    Separator,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +73,6 @@ impl PaintStyle {
             Ink::Base => text,
             Ink::Emphasis(level) => text.color_range(level, range.clone()),
             Ink::Default => text.default_color_range(range.clone()),
-            Ink::Separator => text.separator_color_range(range.clone()),
         };
         if !self.bold {
             text = text.unbold_range(range.clone());
@@ -138,14 +135,6 @@ impl<'a, 'b> fmt::Display for PaintedLine<'a, 'b> {
         }
         write!(f, "{}", serialize_text(&self.text()))
     }
-}
-
-pub fn plain_text(line: &PaintedLine) -> String {
-    line.0.iter().map(|painted| painted.text.as_str()).collect()
-}
-
-pub fn plain_width(line: &PaintedLine) -> usize {
-    display_width(&plain_text(line))
 }
 
 pub fn fill_line() -> String {
@@ -268,7 +257,8 @@ mod tests {
             PaintStyle::new().bold().paint("日本"),
             PaintStyle::new().paint(" a"),
         ];
-        assert_eq!(plain_text(&PaintedLine(&parts)), "日本 a");
-        assert_eq!(plain_width(&PaintedLine(&parts)), 6);
+        let text = visible_text(&PaintedLine(&parts).opaque());
+        assert_eq!(text, "日本 a");
+        assert_eq!(zellij_tile::graphemes::display_width(&text), 6);
     }
 }

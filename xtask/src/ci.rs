@@ -151,7 +151,7 @@ fn e2e_test(sh: &Shell, args: Vec<OsString>) -> anyhow::Result<()> {
 
     let _pd = sh.push_dir(crate::project_root());
 
-    // Exercise the minimal native application feature set.
+    // Exercise the build without vendored curl.
     crate::cargo()
         .and_then(|cargo| {
             // e2e tests

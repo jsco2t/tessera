@@ -2,6 +2,7 @@ use super::interaction::{Gesture, Outcome, Target};
 use super::layout::{self, DisplayRow};
 use super::model::{self, HelpEntry};
 use super::state::{automatic_mode, Visit};
+use crate::Role;
 use std::collections::{BTreeMap, BTreeSet};
 use zellij_tile::prelude::*;
 
@@ -22,6 +23,7 @@ pub enum Effect {
 #[derive(Default)]
 struct BarConfig {
     enabled: bool,
+    requires_sidebar_focus: bool,
     delay_ms: u64,
 }
 
@@ -100,15 +102,13 @@ impl ContextualHelp {
         self.next_token
     }
 
-    fn config(slot: &Slot) -> BarConfig {
+    fn config(configuration: &BTreeMap<String, String>, sidebar: bool) -> BarConfig {
+        let alongside_content =
+            configuration.get("contextual_help").map(String::as_str) == Some("true");
         BarConfig {
-            enabled: slot
-                .configuration
-                .get("contextual_help")
-                .map(String::as_str)
-                == Some("true"),
-            delay_ms: slot
-                .configuration
+            enabled: sidebar || alongside_content,
+            requires_sidebar_focus: sidebar && !alongside_content,
+            delay_ms: configuration
                 .get("contextual_help_delay_ms")
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(0)
@@ -117,24 +117,17 @@ impl ContextualHelp {
     }
 
     pub fn slot_added(&mut self, slot: &Slot) {
-        match slot.configuration.get("role").map(String::as_str) {
-            Some("sidebar") if slot.kind == SlotKind::Pane => {
+        match Role::from_configuration(&slot.configuration) {
+            Role::Sidebar if slot.kind == SlotKind::Pane => {
                 self.sidebar_slots.insert(slot.id);
-                self.bars.insert(
-                    slot.id,
-                    BarConfig {
-                        enabled: true,
-                        delay_ms: 0,
-                    },
-                );
+                self.bars
+                    .insert(slot.id, Self::config(&slot.configuration, true));
             },
-            Some("compact-bar")
-                if slot.kind == SlotKind::Pane
-                    && slot.configuration.get("is_tooltip").map(String::as_str) != Some("true") =>
-            {
-                self.bars.insert(slot.id, Self::config(slot));
+            Role::TabBar if slot.kind == SlotKind::Pane => {
+                self.bars
+                    .insert(slot.id, Self::config(&slot.configuration, false));
             },
-            Some(ROLE) => {
+            Role::ContextualHelp => {
                 let owner = slot
                     .configuration
                     .get("owner_client")
@@ -228,6 +221,28 @@ impl ContextualHelp {
         if client.visit.mode == InputMode::Normal {
             if let Some((rename, create)) = client.sidebar_actions {
                 client.entries.clear();
+                for (key, label) in [
+                    (BareKey::Tab, "Select next session (wraps)"),
+                    (BareKey::Enter, "Activate selected session, tab or pane"),
+                ] {
+                    let key = KeyWithModifier::new(key);
+                    if client
+                        .keybinds
+                        .as_ref()
+                        .and_then(|modes| modes.iter().find(|(mode, _)| *mode == InputMode::Normal))
+                        .is_some_and(|(_, bindings)| {
+                            bindings.iter().any(|(bound_key, _)| bound_key == &key)
+                        })
+                    {
+                        continue;
+                    }
+                    client.entries.push(HelpEntry {
+                        keys: vec![key],
+                        actions: vec![],
+                        label: label.into(),
+                        category: model::Category::Session,
+                    });
+                }
                 for (available, key, label, category) in [
                     (
                         rename,
@@ -265,7 +280,7 @@ impl ContextualHelp {
             .find(|(id, c)| {
                 c.enabled
                     && self.slot_tabs.get(id) == Some(&tab)
-                    && (!self.sidebar_slots.contains(id) || self.sidebar_clients.contains(&client))
+                    && (!c.requires_sidebar_focus || self.sidebar_clients.contains(&client))
             })
             .map(|(_, c)| c.delay_ms)
     }
@@ -345,18 +360,9 @@ impl ContextualHelp {
             }
         }
         if let Event::PluginConfigurationChanged(configuration) = event {
-            if let Some(slot) = context
-                .slot_id
-                .filter(|slot| self.bars.contains_key(slot) && !self.sidebar_slots.contains(slot))
-            {
-                self.bars.insert(
-                    slot,
-                    Self::config(&Slot {
-                        id: slot,
-                        kind: SlotKind::Pane,
-                        configuration: configuration.clone(),
-                    }),
-                );
+            if let Some(slot) = context.slot_id.filter(|slot| self.bars.contains_key(slot)) {
+                let sidebar = self.sidebar_slots.contains(&slot);
+                self.bars.insert(slot, Self::config(configuration, sidebar));
             }
             // Shared alias reloads have a slot but no acting client. Closing
             // existing views is safe here; opening a view still needs that
@@ -433,6 +439,20 @@ impl ContextualHelp {
                     if self.popup_owners.get(&slot) == Some(&client_id) {
                         self.mouse(client_id, mouse);
                     }
+                }
+            },
+            Event::Key(key)
+                if context
+                    .slot_id
+                    .is_some_and(|slot| self.popup_owners.get(&slot) == Some(&client_id)) =>
+            {
+                if let Some(forward) = [(BareKey::PageDown, true), (BareKey::PageUp, false)]
+                    .into_iter()
+                    .find_map(|(bare, forward)| {
+                        (*key == KeyWithModifier::new(bare).with_alt_modifier()).then_some(forward)
+                    })
+                {
+                    self.page(client_id, forward);
                 }
             },
             Event::ActionComplete(_, _, completion) => {
@@ -625,12 +645,42 @@ impl ContextualHelp {
                 set_popup_size(wanted.0, wanted.1);
             }
         }
+        let last = (client.scroll + capacity).min(client.rows.len());
+        let first = if client.rows.is_empty() {
+            0
+        } else {
+            client.scroll + 1
+        };
+        let range = format!("{first}-{last}/{}", client.rows.len());
+        let paging_hints: Vec<_> = [
+            (BareKey::PageDown, "Alt-PgDn"),
+            (BareKey::PageUp, "Alt-PgUp"),
+        ]
+        .into_iter()
+        .filter_map(|(bare, label)| {
+            let key = KeyWithModifier::new(bare).with_alt_modifier();
+            let bound = client
+                .keybinds
+                .as_ref()
+                .and_then(|modes| modes.iter().find(|(mode, _)| *mode == client.visit.mode))
+                .is_some_and(|(_, bindings)| bindings.iter().any(|(bound, _)| *bound == key));
+            (client.keybinds.is_some() && !bound).then_some(label)
+        })
+        .collect();
+        let hints_fit_footer = "< > Hide ".len()
+            + range.len()
+            + paging_hints
+                .iter()
+                .map(|hint| hint.len() + 1)
+                .sum::<usize>()
+            <= width;
         let mut title =
             if client.visit.mode == InputMode::Normal && client.sidebar_actions.is_some() {
                 "SIDEBAR".to_owned()
             } else {
                 format!("{:?}", client.visit.mode).to_uppercase()
             };
+        let mode_title = title.clone();
         if let Some(keys) = client
             .keybinds
             .as_ref()
@@ -639,6 +689,18 @@ impl ContextualHelp {
             if let Some((key, _)) = keys.1.iter().find(|(_, actions)| actions.iter().any(|action|
                 matches!(action, actions::Action::SwitchToMode { input_mode } if *input_mode == client.visit.mode))) {
                 title.push_str(" · "); title.push_str(&model::key_label(key));
+            }
+        }
+        if !hints_fit_footer {
+            if let Some(hint) = paging_hints.first() {
+                // Keep pointer controls in the footer. A narrow title can still
+                // advertise an available key without hiding Hide.
+                let mode_width = cols.saturating_sub(hint.len() + 5);
+                title = if mode_width == 0 {
+                    (*hint).to_owned()
+                } else {
+                    format!("{} {hint}", layout::fit_cells(&mode_title, mode_width))
+                };
             }
         }
         if cols < 5 || rows < 4 {
@@ -693,6 +755,12 @@ impl ContextualHelp {
         }
         client.footer.clear();
         let mut footer = String::new();
+        if hints_fit_footer {
+            for label in paging_hints {
+                footer.push_str(label);
+                footer.push(' ');
+            }
+        }
         for (label, target) in [
             ("<", Target::Previous),
             (">", Target::Next),
@@ -708,13 +776,9 @@ impl ContextualHelp {
                 .push((start + 2, start + label.len() + 2, target));
             footer.push(' ');
         }
-        let last = (client.scroll + capacity).min(client.rows.len());
-        let first = if client.rows.is_empty() {
-            0
-        } else {
-            client.scroll + 1
-        };
-        footer.push_str(&format!("{first}-{last}/{}", client.rows.len()));
+        if footer.len() + range.len() <= width {
+            footer.push_str(&range);
+        }
         if client.rows.len() > capacity {
             footer.push_str(" drag/wheel");
         }
@@ -788,15 +852,21 @@ mod tests {
         })
     }
     fn setup(delay: u64) -> ContextualHelp {
+        setup_with_role(delay, Some("tab-bar"))
+    }
+    fn setup_with_role(delay: u64, role: Option<&str>) -> ContextualHelp {
         let mut help = ContextualHelp::default();
+        let mut configuration = BTreeMap::from([
+            ("contextual_help".into(), "true".into()),
+            ("contextual_help_delay_ms".into(), delay.to_string()),
+        ]);
+        if let Some(role) = role {
+            configuration.insert("role".into(), role.into());
+        }
         help.slot_added(&Slot {
             id: 10,
             kind: SlotKind::Pane,
-            configuration: BTreeMap::from([
-                ("role".into(), "compact-bar".into()),
-                ("contextual_help".into(), "true".into()),
-                ("contextual_help_delay_ms".into(), delay.to_string()),
-            ]),
+            configuration,
         });
         help.update(
             &Event::PaneUpdate(PaneManifest {
@@ -826,6 +896,35 @@ mod tests {
         help.update(&mode(InputMode::Normal), context(1), 0);
         help.take_effects();
         help
+    }
+    #[test]
+    fn supported_top_bar_can_open_contextual_help() {
+        for role in [Some("tab-bar"), None] {
+            let mut help = setup_with_role(0, role);
+            help.update(&mode(InputMode::Tmux), context(1), 1);
+            assert!(
+                help.enabled(1),
+                "the top bar with role {role:?} should help"
+            );
+            assert!(help
+                .take_effects()
+                .iter()
+                .any(|effect| matches!(effect, Effect::Open(..))));
+        }
+    }
+    #[test]
+    fn supported_sidebar_can_offer_contextual_help_from_a_terminal_pane() {
+        let mut help = setup_with_role(0, Some("sidebar"));
+        help.update(&mode(InputMode::Tmux), context(1), 1);
+        assert!(!help.sidebar_focused(1));
+        assert!(
+            help.enabled(1),
+            "a configured sidebar should serve content panes"
+        );
+        assert!(help
+            .take_effects()
+            .iter()
+            .any(|effect| matches!(effect, Effect::Open(..))));
     }
     fn open(help: &mut ContextualHelp) -> BTreeMap<String, String> {
         help.take_effects()
@@ -973,7 +1072,7 @@ mod tests {
         let pending = open(&mut help);
         help.update(
             &Event::PluginConfigurationChanged(BTreeMap::from([
-                ("role".into(), "compact-bar".into()),
+                ("role".into(), "tab-bar".into()),
                 ("contextual_help".into(), "false".into()),
             ])),
             EventContext {
@@ -1034,6 +1133,143 @@ mod tests {
                     .map(|region| ((row + 1) as isize, region.start + 2))
             })
             .expect("a command is laid out")
+    }
+
+    fn paging_key(help: &mut ContextualHelp, bare_key: BareKey) {
+        help.update(
+            &Event::Key(KeyWithModifier::new(bare_key).with_alt_modifier()),
+            EventContext {
+                client_id: Some(1),
+                slot_id: Some(20),
+            },
+            3,
+        );
+    }
+
+    #[test]
+    fn keyboard_paging_matches_pointer_rows_and_reaches_the_partial_last_page() {
+        let _host = crate::test_host::bind();
+        for (rows, cols) in [(12, 40), (6, 14)] {
+            let mut keyboard = displayed();
+            let mut pointer = displayed();
+            keyboard.render(rows, cols, 20, 1);
+            pointer.render(rows, cols, 20, 1);
+            let capacity = rows - 3;
+            let last = keyboard.clients[&1].rows.len().saturating_sub(capacity);
+            assert!(last > capacity, "fixture must have multiple pages");
+            let mut expected = 0;
+            while expected < last {
+                paging_key(&mut keyboard, BareKey::PageDown);
+                mouse(&mut pointer, Mouse::ScrollDown(capacity));
+                expected = (expected + capacity).min(last);
+                assert_eq!(keyboard.clients[&1].scroll, expected);
+                assert_eq!(keyboard.clients[&1].scroll, pointer.clients[&1].scroll);
+                assert!(keyboard.take_effects().is_empty());
+            }
+            paging_key(&mut keyboard, BareKey::PageDown);
+            assert_eq!(keyboard.clients[&1].scroll, last, "last page must clamp");
+            paging_key(&mut keyboard, BareKey::PageUp);
+            assert_eq!(keyboard.clients[&1].scroll, last.saturating_sub(capacity));
+        }
+    }
+
+    #[test]
+    fn keyboard_paging_cancels_a_pending_tap_and_single_page_input_is_harmless() {
+        let _host = crate::test_host::bind();
+        let mut help = displayed();
+        let (row, col) = first_cell(&help);
+        mouse(&mut help, Mouse::LeftClick(row, col));
+        paging_key(&mut help, BareKey::PageDown);
+        assert!(help.clients[&1].scroll > 0);
+        mouse(&mut help, Mouse::Release(row, col));
+        assert!(
+            help.take_effects().is_empty(),
+            "paging must cancel the old tap"
+        );
+
+        let state = help.clients.get_mut(&1).unwrap();
+        state.entries.truncate(1);
+        state.dirty = true;
+        help.render(24, 104, 20, 1);
+        let rows = help.clients[&1].rows.clone();
+        paging_key(&mut help, BareKey::PageDown);
+        paging_key(&mut help, BareKey::PageUp);
+        assert_eq!(help.clients[&1].scroll, 0);
+        assert_eq!(help.clients[&1].rows, rows);
+        assert!(help.take_effects().is_empty());
+    }
+
+    #[test]
+    fn keyboard_paging_belongs_only_to_the_owning_popup_and_advertises_available_keys() {
+        let _host = crate::test_host::bind();
+        let mut help = displayed();
+        let key = KeyWithModifier::new(BareKey::PageDown).with_alt_modifier();
+        for context in [
+            EventContext {
+                client_id: Some(2),
+                slot_id: Some(20),
+            },
+            EventContext {
+                client_id: Some(1),
+                slot_id: Some(10),
+            },
+            EventContext {
+                client_id: Some(1),
+                slot_id: None,
+            },
+        ] {
+            help.update(&Event::Key(key.clone()), context, 3);
+            assert_eq!(help.clients[&1].scroll, 0);
+        }
+        for cols in [12, 14, 20, 24, 40, 80] {
+            crate::output::take_captured();
+            help.render(12, cols, 20, 1);
+            assert!(
+                help.clients[&1]
+                    .footer
+                    .iter()
+                    .any(|(_, _, target)| *target == Target::Hide),
+                "narrow keyboard hints must retain pointer dismissal at {cols} columns"
+            );
+            let raw = crate::output::take_captured();
+            let rendered = zellij_server::styled_snapshot::render_plugin_output(
+                &raw,
+                12,
+                cols,
+                Style::default(),
+                false,
+            );
+            assert!(
+                rendered.contains("Alt-PgDn"),
+                "next-page discovery must fit a narrow footer: {rendered}"
+            );
+        }
+        let (_, bindings) = help
+            .clients
+            .get_mut(&1)
+            .unwrap()
+            .keybinds
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|(mode, _)| *mode == InputMode::Tmux)
+            .unwrap();
+        bindings.push((key, vec![Action::Quit]));
+        crate::output::take_captured();
+        help.render(12, 40, 20, 1);
+        let raw = crate::output::take_captured();
+        let rendered = zellij_server::styled_snapshot::render_plugin_output(
+            &raw,
+            12,
+            40,
+            Style::default(),
+            false,
+        );
+        assert!(
+            !rendered.contains("Alt-PgDn"),
+            "a reserved custom key must not be advertised as built-in paging"
+        );
+        assert!(rendered.contains("Alt-PgUp"));
     }
 
     fn mouse(help: &mut ContextualHelp, event: Mouse) {
@@ -1139,7 +1375,7 @@ mod tests {
             id: 10,
             kind: SlotKind::Pane,
             configuration: BTreeMap::from([
-                ("role".into(), "compact-bar".into()),
+                ("role".into(), "tab-bar".into()),
                 ("contextual_help".into(), "true".into()),
             ]),
         });
@@ -1230,7 +1466,7 @@ mod tests {
         help.toggle(1, 2);
         let configuration = open(&mut help);
         attach(&mut help, configuration, 20);
-        assert_eq!(help.clients[&1].entries.len(), 2);
+        assert_eq!(help.clients[&1].entries.len(), 4);
         assert!(help.clients[&1]
             .entries
             .iter()
@@ -1265,11 +1501,103 @@ mod tests {
         assert!(help.enabled(2));
         assert!(!help.sidebar_focused(2));
         help.update(&mode(InputMode::Normal), context(1), 7);
-        assert_eq!(help.clients[&1].entries.len(), 2);
+        assert_eq!(help.clients[&1].entries.len(), 4);
         help.set_sidebar_actions(1, (false, false));
-        assert!(help.clients[&1].entries.is_empty());
+        assert_eq!(help.clients[&1].entries.len(), 2);
         help.set_sidebar_focused(1, false, 8);
         assert!(help.clients[&1].sidebar_actions.is_none());
+    }
+    #[test]
+    fn tab_session_help_explains_selection_and_enter_activation() {
+        let mut help = setup(0);
+        help.set_sidebar_focused(1, true, 1);
+        help.set_sidebar_actions(1, (false, false));
+        help.toggle(1, 2);
+        let entries = &help.clients[&1].entries;
+        assert!(entries
+            .iter()
+            .any(|entry| entry.keys == vec!["Tab".parse().unwrap()]
+                && entry.label.contains("session")
+                && entry.label.contains("wrap")));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.keys == vec!["Enter".parse().unwrap()]
+                && entry.label.contains("selected")));
+    }
+    #[test]
+    fn tab_session_help_respects_a_configured_tab_binding() {
+        let mut help = setup(0);
+        help.set_sidebar_focused(1, true, 1);
+        help.update(
+            &Event::ResolvedKeybinds(Some(vec![(
+                InputMode::Normal,
+                vec![(
+                    "Tab".parse().unwrap(),
+                    vec![Action::MoveFocus {
+                        direction: Direction::Right,
+                    }],
+                )],
+            )])),
+            context(1),
+            2,
+        );
+        assert!(!help.clients[&1]
+            .entries
+            .iter()
+            .any(|entry| entry.keys == vec!["Tab".parse().unwrap()] && entry.actions.is_empty()));
+    }
+    #[test]
+    fn sidebar_help_omits_enter_reserved_by_normal_bindings() {
+        for actions in [vec![Action::Quit], vec![]] {
+            let mut help = setup(0);
+            help.set_sidebar_focused(1, true, 1);
+            assert!(help.clients[&1].entries.iter().any(|entry| {
+                entry.keys == vec!["Enter".parse().unwrap()] && entry.actions.is_empty()
+            }));
+            help.update(
+                &Event::ResolvedKeybinds(Some(vec![(
+                    InputMode::Normal,
+                    vec![("Enter".parse().unwrap(), actions)],
+                )])),
+                context(1),
+                2,
+            );
+            assert!(!help.clients[&1].entries.iter().any(|entry| {
+                entry.keys == vec!["Enter".parse().unwrap()] && entry.actions.is_empty()
+            }));
+            assert!(help.clients[&1].entries.iter().any(|entry| {
+                entry.keys == vec!["Tab".parse().unwrap()] && entry.actions.is_empty()
+            }));
+            help.update(
+                &Event::ResolvedKeybinds(Some(vec![(InputMode::Normal, vec![])])),
+                context(1),
+                3,
+            );
+            assert!(help.clients[&1].entries.iter().any(|entry| {
+                entry.keys == vec!["Enter".parse().unwrap()] && entry.actions.is_empty()
+            }));
+        }
+    }
+    #[test]
+    fn sidebar_help_retains_bare_normal_enter_for_other_bindings() {
+        for (mode, key) in [
+            (InputMode::Normal, "Ctrl Enter"),
+            (InputMode::Tmux, "Enter"),
+        ] {
+            let mut help = setup(0);
+            help.set_sidebar_focused(1, true, 1);
+            help.update(
+                &Event::ResolvedKeybinds(Some(vec![(
+                    mode,
+                    vec![(key.parse().unwrap(), vec![Action::Quit])],
+                )])),
+                context(1),
+                2,
+            );
+            assert!(help.clients[&1].entries.iter().any(|entry| {
+                entry.keys == vec!["Enter".parse().unwrap()] && entry.actions.is_empty()
+            }));
+        }
     }
     #[test]
     fn sidebar_focus_is_routed_through_shared_state_before_automatic_help() {
@@ -1279,7 +1607,7 @@ mod tests {
             id: 10,
             kind: SlotKind::Pane,
             configuration: BTreeMap::from([
-                ("role".into(), "compact-bar".into()),
+                ("role".into(), "tab-bar".into()),
                 ("contextual_help".into(), "true".into()),
             ]),
         });

@@ -38,6 +38,7 @@ struct InputHandler {
     mouse_old_event: MouseEvent,
     mouse_mode_active: bool,
     nested_reannounce: NestedReannounce,
+    exit_intent: std::sync::Arc<crate::previous_session::ClientExitIntent>,
 }
 
 fn termwiz_mouse_convert(original_event: &mut MouseEvent, event: &TermwizMouseEvent) {
@@ -142,6 +143,7 @@ impl InputHandler {
             config,
             options,
             mode,
+            exit_intent,
         } = settings;
         InputHandler {
             mode,
@@ -155,6 +157,7 @@ impl InputHandler {
             mouse_old_event: MouseEvent::new(),
             mouse_mode_active: false,
             nested_reannounce,
+            exit_intent,
         }
     }
 
@@ -305,6 +308,9 @@ impl InputHandler {
                         .send_to_server(ClientToServerMsg::HostTerminalFocusChanged { focused });
                 },
                 Ok((InputInstruction::HostTerminalClosed, _error_context)) => {
+                    self.exit_intent
+                        .intentional
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                     let action = self.options.on_force_close.unwrap_or_default().into();
                     self.dispatch_action(action, None);
                     self.should_exit = true;
@@ -322,6 +328,9 @@ impl InputHandler {
         raw_bytes: Vec<u8>,
         is_kitty_keyboard_protocol: bool,
     ) {
+        self.exit_intent
+            .user_input
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         // we interpret the keys into actions on the server side so that we can change the
         // keybinds at runtime
         self.os_input.send_to_server(ClientToServerMsg::Key {
@@ -369,10 +378,7 @@ impl InputHandler {
             },
             AnsiStdinInstruction::KittyGraphicsSupport(supported) => {
                 self.os_input
-                    .send_to_server(ClientToServerMsg::KittyGraphicsSupport {
-                        supported,
-                        local_media: false,
-                    });
+                    .send_to_server(ClientToServerMsg::KittyGraphicsSupport { supported });
             },
             AnsiStdinInstruction::KittyZlibSupport(supported) => {
                 self.os_input
@@ -420,6 +426,9 @@ impl InputHandler {
         }
     }
     fn handle_mouse_event(&mut self, mouse_event: &MouseEvent) {
+        self.exit_intent
+            .user_input
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.dispatch_action(
             Action::MouseEvent {
                 event: *mouse_event,
@@ -441,6 +450,11 @@ impl InputHandler {
     fn dispatch_action(&mut self, action: Action, client_id: Option<ClientId>) -> bool {
         let mut should_break = false;
 
+        if matches!(action, Action::Quit | Action::Detach) {
+            self.exit_intent
+                .intentional
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         match action {
             Action::NoOp => {},
             Action::Quit => {
@@ -544,6 +558,7 @@ pub(crate) fn input_loop(
         config,
         options,
         mode: default_mode,
+        exit_intent,
     } = settings;
     InputHandler::new(
         os_input,
@@ -552,6 +567,7 @@ pub(crate) fn input_loop(
             config,
             options,
             mode: default_mode,
+            exit_intent,
         },
         send_client_instructions,
         receive_input_instructions,
@@ -561,6 +577,7 @@ pub(crate) fn input_loop(
 }
 
 pub struct InputHandlerSettings {
+    pub(crate) exit_intent: std::sync::Arc<crate::previous_session::ClientExitIntent>,
     pub config: Config,
     pub options: Options,
     pub mode: InputMode,

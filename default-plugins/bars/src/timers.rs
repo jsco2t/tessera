@@ -3,7 +3,6 @@ use zellij_tile::prelude::set_timeout;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimerOwner {
     TabBar,
-    StatusBar,
     Sidebar,
     SidebarFrame,
     SidebarAnimation(u64),
@@ -52,21 +51,21 @@ mod tests {
     #[test]
     fn each_timer_goes_back_to_the_component_that_set_it() {
         let mut timers = Timers::default();
-        timers.record(TimerOwner::StatusBar, 5.2, 1_000);
+        timers.record(TimerOwner::Sidebar, 5.2, 1_000);
         timers.record(TimerOwner::TabBar, 5.0, 1_100);
         timers.record(TimerOwner::TabBar, 5.0, 1_150);
         assert_eq!(timers.fired(), Some(TimerOwner::TabBar));
         assert_eq!(timers.fired(), Some(TimerOwner::TabBar));
-        assert_eq!(timers.fired(), Some(TimerOwner::StatusBar));
+        assert_eq!(timers.fired(), Some(TimerOwner::Sidebar));
         assert_eq!(timers.fired(), None);
     }
 
     #[test]
     fn timers_with_the_same_deadline_fire_in_the_order_they_were_set() {
         let mut timers = Timers::default();
-        timers.record(TimerOwner::StatusBar, 1.0, 0);
+        timers.record(TimerOwner::Sidebar, 1.0, 0);
         timers.record(TimerOwner::TabBar, 1.0, 0);
-        assert_eq!(timers.fired(), Some(TimerOwner::StatusBar));
+        assert_eq!(timers.fired(), Some(TimerOwner::Sidebar));
         assert_eq!(timers.fired(), Some(TimerOwner::TabBar));
     }
 }

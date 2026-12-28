@@ -22,47 +22,6 @@ jobs:
           draft: true
           prerelease: false
 
-  desktop-files:
-    needs: create-release
-    name: desktop-files
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
-
-      - name: Create desktop files archive
-        run: |
-          share="desktop-files/share"
-          mkdir -p "$share/applications" "$share/metainfo"
-          cp assets/org.tessera.Tessera.desktop "$share/applications/"
-          cp assets/org.tessera.Tessera.metainfo.xml "$share/metainfo/"
-          for size in 128 256 512; do
-            mkdir -p "$share/icons/hicolor/${size}x${size}/apps"
-            cp "zellij-utils/assets/icons/logo${size}.png" "$share/icons/hicolor/${size}x${size}/apps/org.tessera.Tessera.png"
-          done
-          tar cvzf tessera-desktop-files.tar.gz -C desktop-files share
-          sha256sum tessera-desktop-files.tar.gz > tessera-desktop-files.sha256sum
-
-      - name: Upload desktop files archive
-        uses: actions/upload-release-asset@v1.0.2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ needs.create-release.outputs.upload_url }}
-          asset_path: tessera-desktop-files.tar.gz
-          asset_name: tessera-desktop-files.tar.gz
-          asset_content_type: application/octet-stream
-
-      - name: Upload desktop files checksum
-        uses: actions/upload-release-asset@v1.0.2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ needs.create-release.outputs.upload_url }}
-          asset_path: tessera-desktop-files.sha256sum
-          asset_name: tessera-desktop-files.sha256sum
-          asset_content_type: text/plain
-
   build-release-normal:
     needs: create-release
     name: build-release-normal
@@ -196,7 +155,7 @@ jobs:
         id: make-artifact-unix
         run: |
           asset_name="tessera-${{ matrix.target }}.tar.gz"
-          tar cvzf "${asset_name}" -C "target/${{ matrix.target }}/release" tessera
+          tar cvzf "${asset_name}" -C "target/${{ matrix.target }}/release" tessera -C "$GITHUB_WORKSPACE" LICENSE.md THIRD_PARTY_LICENSES.md
           echo "asset_name=${asset_name}" >> "$GITHUB_OUTPUT"
 
       - name: Create artifact (Windows)
@@ -204,7 +163,7 @@ jobs:
         id: make-artifact-windows
         run: |
           $asset_name = "tessera-${{ matrix.target }}.zip"
-          Compress-Archive -Path "target/release/tessera.exe", "target/release/tessera-terminal.exe" -DestinationPath $asset_name
+          Compress-Archive -Path "target/release/tessera.exe", "LICENSE.md", "THIRD_PARTY_LICENSES.md" -DestinationPath $asset_name
           echo "asset_name=$asset_name" >> $env:GITHUB_OUTPUT
 
       - name: Create checksum (Unix)
@@ -224,11 +183,9 @@ jobs:
         id: make-checksum-windows
         run: |
           $checksum_name = "tessera-${{ matrix.target }}.sha256sum"
-          $lines = foreach ($file in "target/release/tessera.exe", "target/release/tessera-terminal.exe") {
-            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
-            "$hash  $file"
-          }
-          $lines | Out-File -Encoding ascii $checksum_name
+          $file = "target/release/tessera.exe"
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          "$hash  $file" | Out-File -Encoding ascii $checksum_name
           echo "checksum_name=$checksum_name" >> $env:GITHUB_OUTPUT
 
       - name: Upload release archive

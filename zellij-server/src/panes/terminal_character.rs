@@ -591,6 +591,13 @@ impl CharacterStyles {
         if self.dim != new_styles.dim {
             diff.dim = new_styles.dim;
         }
+        // SGR 22 clears both intensity attributes.
+        if diff.bold == Some(AnsiCode::Reset) && new_styles.dim == Some(AnsiCode::On) {
+            diff.dim = new_styles.dim;
+        }
+        if diff.dim == Some(AnsiCode::Reset) && new_styles.bold == Some(AnsiCode::On) {
+            diff.bold = new_styles.bold;
+        }
         if self.italic != new_styles.italic {
             diff.italic = new_styles.italic;
         }
@@ -1612,3 +1619,25 @@ pub fn render_first_run_banner(
 #[cfg(test)]
 #[path = "./unit/cluster_table_tests.rs"]
 mod cluster_table_tests;
+
+#[cfg(test)]
+mod intensity_tests {
+    use super::{AnsiCode, DEFAULT_STYLES};
+
+    #[test]
+    fn resetting_one_intensity_reapplies_the_other_after_sgr_22() {
+        let both = DEFAULT_STYLES
+            .bold(Some(AnsiCode::On))
+            .dim(Some(AnsiCode::On));
+        for (next, expected) in [
+            (both.bold(Some(AnsiCode::Reset)), "\x1b[22m\x1b[2m"),
+            (both.dim(Some(AnsiCode::Reset)), "\x1b[22m\x1b[1m"),
+        ] {
+            let mut current = both;
+            let diff = current.update_and_return_diff(&next, None).unwrap();
+            let emitted = diff.to_string();
+            assert!(emitted.ends_with(expected), "{emitted:?}");
+            assert_eq!(current, next);
+        }
+    }
+}

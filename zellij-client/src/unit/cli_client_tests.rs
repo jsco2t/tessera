@@ -13,6 +13,40 @@ use zellij_utils::ipc::{ClientToServerMsg, ServerToClientMsg};
 use zellij_utils::pane_size::Size;
 use zellij_utils::prompt::PromptElement;
 
+#[test]
+fn detached_startup_sends_the_effective_mode_without_exporting_saved_options() {
+    use zellij_utils::cli::{AttachArgs, CliArgs, Command, SessionCommand, Sessions};
+    use zellij_utils::data::InputMode;
+    use zellij_utils::input::options::Options;
+
+    let cli = CliArgs {
+        command: Some(Command::Sessions(Sessions::Attach {
+            args: AttachArgs {
+                session_name: Some("example".to_owned()),
+                options: Some(Box::new(SessionCommand::Options(Options {
+                    default_mode: Some(InputMode::Locked),
+                    ..Options::default()
+                }))),
+                ..AttachArgs::default()
+            },
+            create_background: true,
+        })),
+        ..CliArgs::default()
+    };
+    let effective = Options {
+        default_mode: Some(InputMode::Normal),
+        show_startup_tips: Some(false),
+        ..Options::default()
+    };
+    assert_eq!(
+        crate::options_for_detached_startup(&cli, &effective),
+        Some(Options {
+            default_mode: Some(InputMode::Normal),
+            ..Options::default()
+        })
+    );
+}
+
 #[derive(Clone, Debug, Default)]
 struct ScriptedOsApi {
     piped_stdin: Option<Vec<u8>>,
@@ -99,13 +133,6 @@ impl ClientOsApi for ScriptedOsApi {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-    }
-    fn handle_signals(
-        &self,
-        _sigwinch_cb: Box<dyn Fn()>,
-        _quit_cb: Box<dyn Fn()>,
-        _resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
-    ) {
     }
     fn connect_to_server(&self, _path: &std::path::Path) -> std::io::Result<()> {
         Ok(())

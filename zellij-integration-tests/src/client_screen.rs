@@ -241,7 +241,7 @@ impl ClientScreen {
         loop {
             let size = *self.size.lock().unwrap();
             let grid_snapshot = render_bytes(&received_bytes.bytes, size);
-            if !grid_snapshot.bars_partially_drawn() && predicate(&grid_snapshot) {
+            if predicate(&grid_snapshot) {
                 return grid_snapshot;
             }
             let now = Instant::now();
@@ -250,13 +250,8 @@ impl ClientScreen {
                     (received_bytes.bytes.len(), received_bytes.generation);
                 drop(received_bytes);
                 panic!(
-                    "timed out waiting for: {}{}\n{}\ncursor: {:?}\nlast rendered grid:\n{}\n=== (received {} stdout bytes, generation {}) ===\n=== tessera log tail ({}) ===\n{}",
+                    "timed out waiting for: {}\n{}\ncursor: {:?}\nlast rendered grid:\n{}\n=== (received {} stdout bytes, generation {}) ===\n=== tessera log tail ({}) ===\n{}",
                     what,
-                    if grid_snapshot.bars_partially_drawn() {
-                        " (the status bar drew but the tab bar row stayed blank)"
-                    } else {
-                        ""
-                    },
                     deadline.explain(tier, now),
                     grid_snapshot.cursor,
                     grid_snapshot.text,
@@ -446,17 +441,18 @@ impl GridSnapshot {
                 y: coord.row,
             })
     }
-    pub fn status_bar_appears(&self) -> bool {
-        self.text.contains("Ctrl +") && self.text.contains("LOCK")
-    }
     pub fn tab_bar_appears(&self) -> bool {
         self.text.contains("Tab #1")
     }
-    pub fn bars_partially_drawn(&self) -> bool {
-        let lines: Vec<&str> = self.text.lines().collect();
-        let first_line_blank = lines.first().is_some_and(|line| line.trim().is_empty());
-        let status_bar_at_bottom = lines.iter().rev().take(2).any(|line| line.contains("LOCK"));
-        first_line_blank && status_bar_at_bottom
+    pub fn workspace_interface_appears(&self) -> bool {
+        let mut lines = self.text.lines();
+        lines.next().is_some_and(|top| {
+            top.contains("Tab #")
+                || top.starts_with(" Tessera ")
+                || top.starts_with('[')
+                    && top.chars().nth(2) == Some(']')
+                    && top.chars().nth(3) == Some('│')
+        }) || lines.any(|line| line.starts_with("├─ Sessions ("))
     }
     pub fn lines(&self) -> Vec<String> {
         self.text.lines().map(|l| l.to_owned()).collect()
@@ -467,10 +463,6 @@ impl GridSnapshot {
             .filter_map(|row| self.styled_cells.get(*row).cloned())
             .collect();
         zellij_server::styled_snapshot::format_styled_cells(&selected)
-    }
-    pub fn styled_bar_rows(&self) -> String {
-        let last = self.styled_cells.len().saturating_sub(1);
-        self.styled_rows(&[0, last.saturating_sub(1), last])
     }
 }
 

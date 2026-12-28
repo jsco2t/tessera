@@ -8,7 +8,4 @@ layout {
             plugin location="example-plugin"
         }
     }
-    pane size=1 borderless=true {
-        plugin location="status-bar"
-    }
 }

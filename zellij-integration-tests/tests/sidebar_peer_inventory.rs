@@ -44,7 +44,7 @@ load_plugins { "zellij:bars" { role "link"; }; }
     source.disable_echo();
     source.output(b"VIEWER-READY");
     viewer.wait_until("the viewer is ready before the peer starts", |grid| {
-        grid.contains("VIEWER-READY") && panel(grid).contains("Inbox:")
+        grid.contains("VIEWER-READY") && panel(grid).contains("Status:")
     });
     let mut peer = TestRunner::new(SIZE)
         .with_config(config)
@@ -56,7 +56,7 @@ load_plugins { "zellij:bars" { role "link"; }; }
     agent.output(b"PEER-ALIVE");
     viewer.wait_until("both real sessions are present in the sidebar", |grid| {
         grid.contains("VIEWER-READY")
-            && panel(grid).contains("Inbox:")
+            && panel(grid).contains("Status:")
             && panel(grid).contains("peer-shell")
             && panel(grid).contains(viewer.session_name())
     });

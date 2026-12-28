@@ -10,6 +10,7 @@ pub fn ribbon(
     arrow_fonts: bool,
     component_coordinates: Option<Coordinates>,
 ) -> Vec<u8> {
+    let arrow_fonts = content.ribbon_flags.powerline.unwrap_or(arrow_fonts);
     let colors = style.colors;
     let background = colors.text_unselected.background;
     if content.disabled {

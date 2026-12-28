@@ -44,6 +44,9 @@ pub struct PluginConfig {
 
 impl PluginConfig {
     pub fn from_run_plugin(run_plugin: &RunPlugin) -> Option<PluginConfig> {
+        if run_plugin.is_retired_bar() {
+            return None;
+        }
         match &run_plugin.location {
             RunPluginLocation::File(_) | RunPluginLocation::Remote(_) => None,
             RunPluginLocation::Zellij(tag) if legacy_bars_role(&tag.to_string()).is_some() => {
@@ -83,11 +86,30 @@ impl PluginConfig {
 pub const BARS_PLUGIN_NAME: &str = "bars";
 pub const SHARED_INSTANCE_KEY: &str = "instance";
 
+impl RunPlugin {
+    pub fn is_retired_bar(&self) -> bool {
+        let role = self.configuration.inner().get("role").map(String::as_str);
+        is_retired_bar_plugin(&self.location, role)
+    }
+}
+
+pub(crate) fn retired_bars_role(role: &str) -> bool {
+    matches!(role, "status-bar" | "compact-bar")
+}
+
+pub(crate) fn is_retired_bar_plugin(location: &RunPluginLocation, role: Option<&str>) -> bool {
+    let RunPluginLocation::Zellij(tag) = location else {
+        return false;
+    };
+    let tag = tag.to_string();
+    retired_bars_role(&tag)
+        || (tag == BARS_PLUGIN_NAME || legacy_bars_role(&tag).is_some())
+            && role.is_some_and(retired_bars_role)
+}
+
 pub fn legacy_bars_role(tag: &str) -> Option<&'static str> {
     match tag {
         "tab-bar" => Some("tab-bar"),
-        "status-bar" => Some("status-bar"),
-        "compact-bar" => Some("compact-bar"),
         "link" => Some("link"),
         _ => None,
     }

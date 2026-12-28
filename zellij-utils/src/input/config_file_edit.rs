@@ -837,8 +837,29 @@ fn set_arguments(node: &mut KdlNode, values: Vec<KdlValue>) {
     }
 }
 
+fn badge_color_blocks(document: &mut KdlDocument) -> impl Iterator<Item = &mut KdlDocument> {
+    document
+        .nodes_mut()
+        .iter_mut()
+        .filter(|node| node_name(node) == "attention")
+        .filter_map(|node| node.children_mut().as_mut())
+        .flat_map(|children| children.nodes_mut())
+        .filter(|node| super::attention::is_badge_colors_node(node_name(node)))
+        .filter_map(|node| node.children_mut().as_mut())
+}
+
 fn set_setting(document: &mut KdlDocument, key: SettingKey, values: Vec<KdlValue>) {
     let (parents, name) = setting_node_path(key);
+    if parents == ["attention", "badge_colors"] {
+        let last_existing = badge_color_blocks(document)
+            .flat_map(|block| block.nodes_mut())
+            .filter(|node| node_name(node) == name)
+            .last();
+        if let Some(node) = last_existing {
+            set_arguments(node, values);
+            return;
+        }
+    }
     let Some((block, owner_indent)) = block_at_path(document, parents, true) else {
         return;
     };
@@ -861,6 +882,12 @@ fn set_setting(document: &mut KdlDocument, key: SettingKey, values: Vec<KdlValue
 
 fn remove_setting(document: &mut KdlDocument, key: SettingKey) {
     let (parents, name) = setting_node_path(key);
+    if parents == ["attention", "badge_colors"] {
+        for block in badge_color_blocks(document) {
+            remove_nodes_named(block, name);
+        }
+        return;
+    }
     if let Some((block, _)) = block_at_path(document, parents, false) {
         remove_nodes_named(block, name);
     }

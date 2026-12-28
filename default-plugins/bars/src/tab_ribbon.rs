@@ -1,6 +1,7 @@
 use crate::tab_marker::TabMarker;
 use zellij_tile::graphemes;
 use zellij_tile::prelude::*;
+use zellij_tile::ui_components::serialize_ribbon_with_style;
 
 pub(crate) fn fit_tab_text(text: String, max_width: usize) -> String {
     if max_width == 0 || graphemes::display_width(&text) <= max_width {
@@ -24,6 +25,7 @@ pub struct TabLook {
     pub is_dragged: bool,
     pub dimmed: bool,
     pub separator_width: usize,
+    pub powerline: Option<bool>,
     pub max_width: usize,
 }
 
@@ -102,7 +104,10 @@ pub fn tab_ribbon(
             .player_color_indices(player, vec![index])
             .unbold_indices(vec![index]);
     }
-    (serialize_ribbon(&ribbon), tab_text_len)
+    (
+        serialize_ribbon_with_style(&ribbon, look.powerline),
+        tab_text_len,
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,4 +117,5 @@ pub struct TabAppearance {
     pub is_dragged: bool,
     pub dimmed: bool,
     pub max_width: usize,
+    pub powerline: Option<bool>,
 }

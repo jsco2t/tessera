@@ -162,6 +162,7 @@ enum AnsiCode {
 }
 
 message Action {
+  reserved 182, 183, 193;
   reserved 140, 164;
   oneof action_type {
     QuitAction quit = 1;
@@ -345,8 +346,6 @@ message Action {
     MarkPaneSeenAction mark_pane_seen = 179;
     MarkAllSeenAction mark_all_seen = 180;
     WriteKeyToPaneIdAction write_key_to_pane_id = 181;
-    ToggleTrayIconAction toggle_tray_icon = 182;
-    OpenSessionInTerminalAction open_session_in_terminal = 183;
     WaitForPaneExitAction wait_for_pane_exit = 184;
     SessionNameInputAction session_name_input = 185;
     UndoRenameSessionAction undo_rename_session = 186;
@@ -356,7 +355,6 @@ message Action {
     HideBarsAction hide_bars = 190;
     ShowBarsAction show_bars = 191;
     HideBarByPaneIdAction hide_bar_by_pane_id = 192;
-    PasteFromClipboardByPaneIdAction paste_from_clipboard_by_pane_id = 193;
     ToggleStackListOrientationAction toggle_stack_list_orientation = 194;
     ToggleStackListOrientationByPaneIdAction toggle_stack_list_orientation_by_pane_id = 195;
     DumpDiagnosticsAction dump_diagnostics = 196;
@@ -977,6 +975,7 @@ message ConnectToSession {
   reserved 6;
   optional SwitchContext switch_context = 7;
   optional string remote_url = 8;
+  optional string managed_worktree_id = 9;
 }
 
 message SwitchSessionAction {
@@ -1384,6 +1383,7 @@ message Options {
   optional bool show_setup_screen = 89;
   optional bool redact_diagnostics = 90;
   optional bool window_title_hostname = 91;
+  optional bool reconnect_to_previous_session = 92;
 }
 
 enum OnForceClose {
@@ -1473,9 +1473,6 @@ message ToggleSessionAction {}
 message GoToPreviousSessionAction {}
 message GoToNextSessionAction {}
 message GoToNextAttentionAction {}
-message ToggleTrayIconAction {}
-message OpenSessionInTerminalAction {}
-message PasteFromClipboardByPaneIdAction { PaneId pane_id = 1; }
 message ToggleStackListOrientationByPaneIdAction { PaneId pane_id = 1; }
 message WaitForPaneExitAction { PaneId pane_id = 1; }
 message ToggleMirrorResizeAction {}

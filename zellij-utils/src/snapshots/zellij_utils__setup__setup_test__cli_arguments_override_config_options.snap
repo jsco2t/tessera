@@ -3,6 +3,7 @@ source: zellij-utils/src/setup.rs
 expression: "format!(\"{:#?}\", options)"
 ---
 Options {
+    reconnect_to_previous_session: None,
     window_title_hostname: None,
     simplified_ui: Some(
         true,
@@ -56,7 +57,9 @@ Options {
     show_setup_screen: None,
     advanced_mouse_actions: None,
     mouse_scroll_resize: None,
-    scroll_mode_sync: None,
+    scroll_mode_sync: Some(
+        false,
+    ),
     mouse_hover_effects: None,
     mouse_hover_tips: None,
     visual_bell: None,

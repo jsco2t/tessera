@@ -119,7 +119,7 @@ fn take_snapshots_and_cursor_coordinates_from_render_events<'a>(
                 ServerInstruction::Render(output) => {
                     if let Some(output) = output {
                         // note this only takes a snapshot of the first client!
-                        let raw_snapshot = output.get(&1).unwrap().ansi();
+                        let raw_snapshot = output.get(&1).unwrap().as_str();
                         let snapshot =
                             take_snapshot_and_cursor_coordinates(raw_snapshot, &mut grid);
                         Some(snapshot)
@@ -812,8 +812,6 @@ impl MockScreen {
             config_file_path: self.session_metadata.config_file_path.clone(),
             config_file: self.session_metadata.config_file.clone(),
             applied_env: self.session_metadata.applied_env.clone(),
-            sent_terminal_settings: self.session_metadata.sent_terminal_settings.clone(),
-            font_families: self.session_metadata.font_families.clone(),
             live_sessions: self.session_metadata.live_sessions.clone(),
             key_passthrough_clients: self.session_metadata.key_passthrough_clients.clone(),
             popup_clients: self.session_metadata.popup_clients.clone(),
@@ -877,8 +875,6 @@ impl MockScreen {
             config_file_path: None,
             config_file: Default::default(),
             applied_env: Default::default(),
-            sent_terminal_settings: Default::default(),
-            font_families: Default::default(),
             live_sessions: Default::default(),
             key_passthrough_clients: Default::default(),
             popup_clients: Default::default(),
@@ -11676,7 +11672,7 @@ fn kitty_query_replies_ok_when_capable_client_connected() {
     };
     let mut screen = create_new_screen(size, true, true);
     new_tab(&mut screen, 1, 0);
-    screen.update_kitty_graphics_support(1, true, false);
+    screen.update_kitty_graphics_support(1, true);
     assert_eq!(
         screen.kitty_host_capabilities.borrow().get(&1),
         Some(&KittyHostCapability {
@@ -11701,7 +11697,7 @@ fn kitty_query_replies_enotsupported_when_no_capable_client() {
     };
     let mut screen = create_new_screen(size, true, true);
     new_tab(&mut screen, 1, 0);
-    screen.update_kitty_graphics_support(1, false, false);
+    screen.update_kitty_graphics_support(1, false);
     assert_eq!(
         screen.kitty_host_capabilities.borrow().get(&1),
         Some(&KittyHostCapability::default())
@@ -11724,7 +11720,7 @@ fn kitty_query_is_ignored_when_the_protocol_is_disabled_in_the_config() {
     };
     let mut screen = create_new_screen_with_kitty_graphics(size, true, true, false);
     new_tab(&mut screen, 1, 0);
-    screen.update_kitty_graphics_support(1, true, false);
+    screen.update_kitty_graphics_support(1, true);
     assert_eq!(
         screen.kitty_host_capabilities.borrow().get(&1),
         Some(&KittyHostCapability::default()),
@@ -11747,7 +11743,7 @@ fn kitty_zlib_support_is_recorded_alongside_graphics_support() {
     };
     let mut screen = create_new_screen(size, true, true);
     new_tab(&mut screen, 1, 0);
-    screen.update_kitty_graphics_support(1, true, false);
+    screen.update_kitty_graphics_support(1, true);
     screen.update_kitty_zlib_support(1, true);
     assert_eq!(
         screen.kitty_host_capabilities.borrow().get(&1),
@@ -11756,7 +11752,7 @@ fn kitty_zlib_support_is_recorded_alongside_graphics_support() {
             zlib: true,
         })
     );
-    screen.update_kitty_graphics_support(1, true, false);
+    screen.update_kitty_graphics_support(1, true);
     assert_eq!(
         screen.kitty_host_capabilities.borrow().get(&1),
         Some(&KittyHostCapability {
@@ -11777,7 +11773,7 @@ fn kitty_zlib_support_before_graphics_support_is_ignored() {
     new_tab(&mut screen, 1, 0);
     screen.update_kitty_zlib_support(1, true);
     assert_eq!(screen.kitty_host_capabilities.borrow().get(&1), None);
-    screen.update_kitty_graphics_support(1, true, false);
+    screen.update_kitty_graphics_support(1, true);
     assert_eq!(
         screen.kitty_host_capabilities.borrow().get(&1),
         Some(&KittyHostCapability {
@@ -11796,8 +11792,8 @@ fn kitty_support_recomputed_on_client_detach() {
     let mut screen = create_new_screen(size, true, true);
     new_tab(&mut screen, 1, 0);
     screen.add_client(2).expect("TEST");
-    screen.update_kitty_graphics_support(1, false, false);
-    screen.update_kitty_graphics_support(2, true, false);
+    screen.update_kitty_graphics_support(1, false);
+    screen.update_kitty_graphics_support(2, true);
     screen.remove_client(2).expect("TEST");
     let active_tab = screen.get_active_tab_mut(1).unwrap();
     let active_pane = active_tab.get_active_pane_mut(1).unwrap();
@@ -11810,48 +11806,14 @@ fn kitty_support_recomputed_on_client_detach() {
 }
 
 #[test]
-fn kitty_local_media_is_recorded_per_client_and_dropped_on_detach() {
+fn a_terminal_client_keeps_graphics_declared_before_its_attach() {
     let size = Size {
         cols: 121,
         rows: 20,
     };
     let mut screen = create_new_screen(size, true, true);
     new_tab(&mut screen, 1, 0);
-    screen.add_client(2).expect("TEST");
-    screen.update_kitty_graphics_support(1, true, true);
-    screen.update_kitty_graphics_support(2, true, false);
-    assert_eq!(screen.kitty_local_media.borrow().get(&1), Some(&true));
-    assert_eq!(screen.kitty_local_media.borrow().get(&2), Some(&false));
-
-    screen.remove_client(1).expect("TEST");
-    assert_eq!(screen.kitty_local_media.borrow().get(&1), None);
-}
-
-#[test]
-fn kitty_local_media_is_refused_to_a_client_without_the_protocol() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let mut screen = create_new_screen_with_kitty_graphics(size, true, true, false);
-    new_tab(&mut screen, 1, 0);
-    screen.update_kitty_graphics_support(1, true, true);
-    assert_eq!(
-        screen.kitty_local_media.borrow().get(&1),
-        Some(&false),
-        "media may not be promised where the protocol itself is disabled"
-    );
-}
-
-#[test]
-fn a_structured_client_keeps_graphics_declared_before_its_attach() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let mut screen = create_new_screen(size, true, true);
-    new_tab(&mut screen, 1, 0);
-    screen.update_kitty_graphics_support(2, true, false);
+    screen.update_kitty_graphics_support(2, true);
     screen.update_sixel_support(2, true);
     screen.add_client(2).expect("TEST");
     assert_eq!(
@@ -11862,16 +11824,11 @@ fn a_structured_client_keeps_graphics_declared_before_its_attach() {
         }),
         "a declaration that arrived before the attach must not be erased by it"
     );
-    assert_eq!(
-        screen.kitty_local_media.borrow().get(&2),
-        Some(&false),
-        "a remote client reads no shared media file"
-    );
     assert_eq!(screen.sixel_host_capabilities.borrow().get(&2), Some(&true));
 }
 
 #[test]
-fn a_structured_client_keeps_graphics_declared_after_its_attach() {
+fn a_terminal_client_keeps_graphics_declared_after_its_attach() {
     let size = Size {
         cols: 121,
         rows: 20,
@@ -11879,7 +11836,7 @@ fn a_structured_client_keeps_graphics_declared_after_its_attach() {
     let mut screen = create_new_screen(size, true, true);
     new_tab(&mut screen, 1, 0);
     screen.add_client(2).expect("TEST");
-    screen.update_kitty_graphics_support(2, true, false);
+    screen.update_kitty_graphics_support(2, true);
     screen.update_sixel_support(2, true);
     assert_eq!(
         screen.kitty_host_capabilities.borrow().get(&2),
@@ -11888,7 +11845,6 @@ fn a_structured_client_keeps_graphics_declared_after_its_attach() {
             zlib: false,
         })
     );
-    assert_eq!(screen.kitty_local_media.borrow().get(&2), Some(&false));
     assert_eq!(screen.sixel_host_capabilities.borrow().get(&2), Some(&true));
 }
 
@@ -13474,7 +13430,7 @@ fn collect_rendered_output_per_client(
                 rendered
                     .entry(client_id)
                     .or_default()
-                    .push_str(content.ansi());
+                    .push_str(content.as_str());
             }
         }
     }
@@ -16953,10 +16909,10 @@ fn a_session_with_a_collapsed_pane_serializes_as_if_the_pane_were_expanded() {
     assert_eq!(collapsed, expanded);
 }
 
-fn rendered_payload_for_client(
+fn rendered_ansi_for_client(
     server_receiver: &ServerReceiver,
     client_id: ClientId,
-) -> Option<crate::output::RenderPayload> {
+) -> Option<String> {
     let mut payload = None;
     while let Ok((instruction, _)) = server_receiver.try_recv() {
         if let ServerInstruction::Render(Some(payloads)) = instruction {
@@ -16985,686 +16941,12 @@ fn a_queued_vte_instruction_reaches_an_ansi_client() {
     screen.queue_vte_instruction_for_clients(vec![client_id], CLIPBOARD_SEQUENCE.to_owned());
     screen.render_to_clients().expect("TEST");
 
-    let payload = rendered_payload_for_client(&server_receiver, client_id)
+    let payload = rendered_ansi_for_client(&server_receiver, client_id)
         .expect("the client must have been rendered to");
     assert!(
-        payload.ansi().contains(CLIPBOARD_SEQUENCE),
+        payload.as_str().contains(CLIPBOARD_SEQUENCE),
         "an ansi client must receive the sequence inline"
     );
-}
-
-#[test]
-fn a_queued_vte_instruction_reaches_a_structured_client() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        create_new_screen_with_capture(size, true, true, true, true);
-    new_tab(&mut screen, 1, 0);
-    screen.update_structured_render_support(client_id, true);
-    while server_receiver.try_recv().is_ok() {}
-
-    screen.queue_vte_instruction_for_clients(vec![client_id], CLIPBOARD_SEQUENCE.to_owned());
-    screen.render_to_clients().expect("TEST");
-
-    let payload = rendered_payload_for_client(&server_receiver, client_id)
-        .expect("the client must have been rendered to");
-    let frame = payload
-        .frame()
-        .expect("a structured client must be sent a frame, not an ansi string");
-    let view = zellij_utils::structured_render::decode(frame).expect("TEST");
-    let sideband = String::from_utf8_lossy(view.sideband()).to_string();
-    assert!(
-        sideband.contains(CLIPBOARD_SEQUENCE),
-        "a structured client must receive the sequence in the frame sideband, got {:?}",
-        sideband
-    );
-}
-
-struct DeliveredFrame {
-    seq: u64,
-    full_repaint: bool,
-    cols: u16,
-    rows: u16,
-    rows_written: Vec<(u16, u16, u16)>,
-    cursor: zellij_utils::structured_render::CursorState,
-    geometry: Option<zellij_utils::structured_render::GeometryRecord>,
-    scroll: zellij_utils::structured_render::ScrollRecord,
-    graphics: Vec<zellij_utils::structured_render::GraphicsRecord>,
-    sideband: Vec<u8>,
-}
-
-fn drain_frames(server_receiver: &ServerReceiver) -> HashMap<ClientId, DeliveredFrame> {
-    let mut frames = HashMap::new();
-    while let Ok((instruction, _)) = server_receiver.try_recv() {
-        if let ServerInstruction::Render(Some(payloads)) = instruction {
-            for (client_id, payload) in payloads {
-                frames.insert(client_id, decode_delivered(&payload));
-            }
-        }
-    }
-    frames
-}
-
-fn delivered_frame(
-    server_receiver: &ServerReceiver,
-    client_id: ClientId,
-) -> Option<DeliveredFrame> {
-    let payload = rendered_payload_for_client(server_receiver, client_id)?;
-    Some(decode_delivered(&payload))
-}
-
-fn decode_delivered(payload: &crate::output::RenderPayload) -> DeliveredFrame {
-    let frame = payload
-        .frame()
-        .expect("a structured client must be sent a frame, not an ansi string");
-    let view = zellij_utils::structured_render::decode(frame).expect("TEST");
-    let header = view.header();
-    let rows_written = (0..header.row_record_count as usize)
-        .filter_map(|index| view.record(index))
-        .map(|record| (record.y, record.x0, record.len))
-        .collect();
-    DeliveredFrame {
-        seq: header.seq,
-        full_repaint: header.full_repaint(),
-        cols: header.cols,
-        rows: header.rows,
-        rows_written,
-        cursor: view.cursor(),
-        geometry: view.geometry(),
-        scroll: view.scroll(),
-        graphics: view.graphics(),
-        sideband: view.sideband().to_vec(),
-    }
-}
-
-fn structured_client_with<T>(
-    screen: &Screen,
-    client_id: ClientId,
-    inspect: impl FnOnce(&crate::output::StructuredClientState) -> T,
-) -> T {
-    let clients = screen.structured_render_clients.borrow();
-    let state = clients
-        .get(&client_id)
-        .expect("the client must have a structured render record");
-    inspect(state)
-}
-
-fn expire_in_flight_frame(screen: &Screen, client_id: ClientId) {
-    let overdue = crate::output::STRUCTURED_RENDER_DEADLINE + Duration::from_millis(50);
-    let mut clients = screen.structured_render_clients.borrow_mut();
-    let state = clients
-        .get_mut(&client_id)
-        .expect("the client must have a structured render record");
-    assert!(
-        state.in_flight.is_some(),
-        "a frame must be in flight before its deadline can expire"
-    );
-    state.in_flight_since = state
-        .in_flight_since
-        .and_then(|since| since.checked_sub(overdue));
-}
-
-fn structured_screen_with_client(
-    size: Size,
-    client_id: ClientId,
-) -> (Screen, TtyStdinBytes, ServerReceiver) {
-    let (mut screen, tty_stdin_bytes, server_receiver) =
-        create_new_screen_with_capture(size, true, true, true, true);
-    new_tab(&mut screen, 1, 0);
-    screen.set_client_size(client_id, size);
-    screen.update_structured_render_support(client_id, true);
-    while server_receiver.try_recv().is_ok() {}
-    (screen, tty_stdin_bytes, server_receiver)
-}
-
-fn render_with_pending_output(screen: &mut Screen, client_id: ClientId) {
-    screen.queue_vte_instruction_for_clients(vec![client_id], CLIPBOARD_SEQUENCE.to_owned());
-    screen.render_to_clients().expect("TEST");
-}
-
-#[test]
-fn a_client_that_stops_acknowledging_is_repainted_in_full_after_the_deadline() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-
-    render_with_pending_output(&mut screen, client_id);
-    let first = delivered_frame(&server_receiver, client_id)
-        .expect("the first frame must reach the client");
-    assert_eq!(
-        structured_client_with(&screen, client_id, |state| state.in_flight),
-        Some(first.seq),
-        "the delivered frame must be in flight"
-    );
-
-    render_with_pending_output(&mut screen, client_id);
-    assert!(
-        delivered_frame(&server_receiver, client_id).is_none(),
-        "a client that has not acknowledged must not be sent a second frame"
-    );
-    assert!(
-        screen.render_waits_for_ack,
-        "the undelivered update must wait for the acknowledgement"
-    );
-
-    expire_in_flight_frame(&screen, client_id);
-    render_with_pending_output(&mut screen, client_id);
-    assert!(
-        delivered_frame(&server_receiver, client_id).is_none(),
-        "the delivery attempt that finds the deadline expired sends nothing itself"
-    );
-    structured_client_with(&screen, client_id, |state| {
-        assert_eq!(
-            state.in_flight, None,
-            "the abandoned frame must no longer be in flight"
-        );
-        assert!(
-            !state.overlay.holds_screen_changes(),
-            "the pending screen changes must be discarded"
-        );
-        assert_eq!(
-            state.overlay.sideband(),
-            CLIPBOARD_SEQUENCE.repeat(2).as_bytes(),
-            "the copies queued with the abandoned frame must be kept"
-        );
-        assert!(
-            state.force_full_repaint,
-            "the client must be marked for a full repaint"
-        );
-    });
-
-    render_with_pending_output(&mut screen, client_id);
-    let recovery = delivered_frame(&server_receiver, client_id)
-        .expect("a stalled client must be repainted after the deadline");
-    assert!(
-        recovery.full_repaint,
-        "the recovery frame must be flagged as a full redraw"
-    );
-    assert!(
-        recovery.seq > first.seq,
-        "the recovery frame must carry a fresh sequence number, got {} after {}",
-        recovery.seq,
-        first.seq
-    );
-    assert_eq!(
-        structured_client_with(&screen, client_id, |state| state.in_flight),
-        Some(recovery.seq),
-        "delivery must continue normally after the repaint"
-    );
-
-    screen
-        .handle_render_frame_ack(client_id, recovery.seq)
-        .expect("TEST");
-    let kept = delivered_frame(&server_receiver, client_id)
-        .expect("the copies kept from the abandoned frame must follow the recovery frame");
-    assert_eq!(
-        kept.sideband,
-        CLIPBOARD_SEQUENCE.repeat(2).into_bytes(),
-        "every copy queued with the abandoned frame must reach the client"
-    );
-    screen
-        .handle_render_frame_ack(client_id, kept.seq)
-        .expect("TEST");
-    assert_eq!(
-        structured_client_with(&screen, client_id, |state| state.in_flight),
-        None,
-        "the frames that follow a recovery must be acknowledged like any other"
-    );
-}
-
-#[test]
-fn an_acknowledgement_of_an_abandoned_frame_changes_nothing() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-
-    render_with_pending_output(&mut screen, client_id);
-    let abandoned = delivered_frame(&server_receiver, client_id)
-        .expect("the first frame must reach the client");
-
-    expire_in_flight_frame(&screen, client_id);
-    render_with_pending_output(&mut screen, client_id);
-    while server_receiver.try_recv().is_ok() {}
-
-    screen
-        .handle_render_frame_ack(client_id, abandoned.seq)
-        .expect("TEST");
-    assert!(
-        server_receiver.try_recv().is_err(),
-        "a late acknowledgement must not emit anything"
-    );
-    structured_client_with(&screen, client_id, |state| {
-        assert_eq!(
-            state.in_flight, None,
-            "a late acknowledgement must not arm a delivery"
-        );
-        assert!(
-            state.force_full_repaint,
-            "a late acknowledgement must not clear the pending repaint"
-        );
-    });
-
-    render_with_pending_output(&mut screen, client_id);
-    let recovery = delivered_frame(&server_receiver, client_id)
-        .expect("a stalled client must be repainted after the deadline");
-    screen
-        .handle_render_frame_ack(client_id, abandoned.seq)
-        .expect("TEST");
-    assert!(
-        server_receiver.try_recv().is_err(),
-        "a late acknowledgement must not emit anything once delivery has resumed"
-    );
-    assert_eq!(
-        structured_client_with(&screen, client_id, |state| state.in_flight),
-        Some(recovery.seq),
-        "a late acknowledgement must not release the frame now in flight"
-    );
-}
-
-#[test]
-fn a_resize_discards_the_pending_overlay_and_forces_a_full_repaint() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-
-    render_with_pending_output(&mut screen, client_id);
-    delivered_frame(&server_receiver, client_id).expect("the first frame must reach the client");
-    render_with_pending_output(&mut screen, client_id);
-    assert!(
-        screen.render_waits_for_ack,
-        "the undelivered update must wait for the acknowledgement"
-    );
-
-    let resized = Size {
-        cols: 101,
-        rows: 24,
-    };
-    screen.set_client_size(client_id, resized);
-    screen.recompute_tab_size(0).expect("TEST");
-    render_with_pending_output(&mut screen, client_id);
-
-    let after_resize =
-        delivered_frame(&server_receiver, client_id).expect("a resized client must be repainted");
-    assert!(
-        after_resize.full_repaint,
-        "the frame that follows a resize must be flagged as a full redraw"
-    );
-    assert_eq!(
-        (after_resize.cols, after_resize.rows),
-        (resized.cols as u16, resized.rows as u16),
-        "the frame that follows a resize must carry the new viewport"
-    );
-    assert!(
-        String::from_utf8_lossy(&after_resize.sideband).contains(CLIPBOARD_SEQUENCE),
-        "a copy queued while the client was being resized must still reach it"
-    );
-    structured_client_with(&screen, client_id, |state| {
-        assert_eq!(
-            state.in_flight,
-            Some(after_resize.seq),
-            "the repaint that follows a resize must be the frame in flight"
-        );
-        assert!(
-            !state.overlay.is_dirty(),
-            "a resize must discard the pending overlay"
-        );
-        assert_eq!(
-            state.size, resized,
-            "the record must carry the new viewport"
-        );
-    });
-}
-
-#[test]
-fn an_acknowledgement_delivers_the_merged_overlay() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-
-    render_with_pending_output(&mut screen, client_id);
-    let first = delivered_frame(&server_receiver, client_id)
-        .expect("the first frame must reach the client");
-    render_with_pending_output(&mut screen, client_id);
-    assert!(
-        delivered_frame(&server_receiver, client_id).is_none(),
-        "a client that has not acknowledged must not be sent a second frame"
-    );
-
-    screen
-        .handle_render_frame_ack(client_id, first.seq)
-        .expect("TEST");
-    let merged = delivered_frame(&server_receiver, client_id)
-        .expect("an acknowledgement must release the merged overlay");
-    assert!(
-        merged.seq > first.seq,
-        "the merged frame must carry a fresh sequence number, got {} after {}",
-        merged.seq,
-        first.seq
-    );
-    structured_client_with(&screen, client_id, |state| {
-        assert_eq!(
-            state.in_flight,
-            Some(merged.seq),
-            "the merged frame must be in flight"
-        );
-        assert!(
-            !state.overlay.is_dirty(),
-            "the overlay must be emptied by the delivery"
-        );
-    });
-}
-
-fn geometry_of_next_frame(
-    screen: &mut Screen,
-    server_receiver: &ServerReceiver,
-    client_id: ClientId,
-) -> (
-    Option<zellij_utils::structured_render::GeometryRecord>,
-    bool,
-) {
-    render_with_pending_output(screen, client_id);
-    let frame = delivered_frame(server_receiver, client_id).expect("a frame must reach the client");
-    screen
-        .handle_render_frame_ack(client_id, frame.seq)
-        .expect("TEST");
-    while server_receiver.try_recv().is_ok() {}
-    (frame.geometry, !frame.rows_written.is_empty())
-}
-
-#[test]
-fn a_structured_client_is_told_the_pane_rectangles_and_is_not_told_again_when_nothing_moves() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-
-    let (geometry, _) = geometry_of_next_frame(&mut screen, &server_receiver, client_id);
-    let geometry = geometry.expect("the first frame must carry the pane rectangles");
-    assert_eq!(
-        geometry.panes.len(),
-        1,
-        "a single-pane tab must be described by a single rectangle, got {:?}",
-        geometry.panes
-    );
-    let only_pane = geometry.panes[0];
-    assert!(
-        only_pane.focused(),
-        "the one pane of a single-pane tab is the client's focused pane"
-    );
-    assert!(only_pane.selectable(), "a terminal pane is selectable");
-    assert!(
-        !only_pane.wants_mouse(),
-        "a pane that has not asked for mouse reporting must not claim it"
-    );
-    assert!(
-        only_pane.cols as usize <= size.cols && only_pane.rows as usize <= size.rows,
-        "a pane rectangle must fit the viewport, got {:?}",
-        only_pane
-    );
-
-    let (unchanged, wrote_cells) = geometry_of_next_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(
-        unchanged, None,
-        "an ordinary content frame must not repeat the pane rectangles"
-    );
-    let _ = wrote_cells;
-}
-
-#[test]
-fn splitting_a_pane_re_emits_the_pane_rectangles() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-
-    let (first, _) = geometry_of_next_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(
-        first
-            .expect("the first frame must carry the pane rectangles")
-            .panes
-            .len(),
-        1
-    );
-
-    screen
-        .get_active_tab_mut(client_id)
-        .expect("TEST")
-        .horizontal_split(PaneId::Terminal(2), None, client_id, None, None)
-        .expect("TEST");
-
-    let (split, _) = geometry_of_next_frame(&mut screen, &server_receiver, client_id);
-    let split = split.expect("a layout change must re-emit the pane rectangles");
-    assert_eq!(
-        split.panes.len(),
-        2,
-        "both panes of a split tab must be described, got {:?}",
-        split.panes
-    );
-    assert!(
-        split.panes[0].y < split.panes[1].y,
-        "a horizontal split stacks one pane above the other, got {:?}",
-        split.panes
-    );
-    assert_eq!(
-        split.panes.iter().filter(|pane| pane.focused()).count(),
-        1,
-        "exactly one pane is the client's focused pane"
-    );
-}
-
-#[test]
-fn moving_focus_re_emits_the_pane_rectangles() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-
-    screen
-        .get_active_tab_mut(client_id)
-        .expect("TEST")
-        .horizontal_split(PaneId::Terminal(2), None, client_id, None, None)
-        .expect("TEST");
-    let (before, _) = geometry_of_next_frame(&mut screen, &server_receiver, client_id);
-    let before = before.expect("the first frame must carry the pane rectangles");
-    let focused_before = before
-        .panes
-        .iter()
-        .position(|pane| pane.focused())
-        .expect("one pane must be focused");
-
-    screen
-        .get_active_tab_mut(client_id)
-        .expect("TEST")
-        .move_focus_up(client_id)
-        .expect("TEST");
-
-    let (after, _) = geometry_of_next_frame(&mut screen, &server_receiver, client_id);
-    let after = after.expect("a focus change must re-emit the pane rectangles");
-    let focused_after = after
-        .panes
-        .iter()
-        .position(|pane| pane.focused())
-        .expect("one pane must be focused");
-    assert_ne!(
-        focused_before, focused_after,
-        "the focused pane must have moved, got {:?} then {:?}",
-        before.panes, after.panes
-    );
-    let rectangles_of = |record: &zellij_utils::structured_render::GeometryRecord| {
-        record
-            .panes
-            .iter()
-            .map(|pane| (pane.x, pane.y, pane.cols, pane.rows))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        rectangles_of(&before),
-        rectangles_of(&after),
-        "a focus change moves no pane"
-    );
-}
-
-#[test]
-fn a_pane_that_turns_on_mouse_reporting_re_emits_the_pane_rectangles() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-
-    let (before, _) = geometry_of_next_frame(&mut screen, &server_receiver, client_id);
-    assert!(
-        !before
-            .expect("the first frame must carry the pane rectangles")
-            .panes
-            .iter()
-            .any(|pane| pane.wants_mouse()),
-        "no pane has asked for mouse reporting yet"
-    );
-
-    screen
-        .get_active_tab_mut(client_id)
-        .expect("TEST")
-        .handle_pty_bytes(1, b"\x1b[?1000h".to_vec())
-        .expect("TEST");
-
-    let (after, _) = geometry_of_next_frame(&mut screen, &server_receiver, client_id);
-    let after = after.expect("a mouse-request change must re-emit the pane rectangles");
-    assert!(
-        after.panes.iter().all(|pane| pane.wants_mouse()),
-        "the pane that asked for mouse reporting must say so, got {:?}",
-        after.panes
-    );
-}
-
-fn pane_resize_strategy() -> zellij_utils::data::ResizeStrategy {
-    zellij_utils::data::ResizeStrategy {
-        resize: Resize::Increase,
-        direction: None,
-        invert_on_boundaries: false,
-    }
-}
-
-#[test]
-fn a_pane_resize_releases_the_in_flight_frame() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-
-    render_with_pending_output(&mut screen, client_id);
-    let first = delivered_frame(&server_receiver, client_id)
-        .expect("the first frame must reach the client");
-    render_with_pending_output(&mut screen, client_id);
-    assert!(
-        delivered_frame(&server_receiver, client_id).is_none(),
-        "a client that has not acknowledged must not be sent a second frame"
-    );
-    assert!(
-        screen.render_waits_for_ack,
-        "the undelivered update must wait for the acknowledgement"
-    );
-
-    screen.resize_pane_with_id(pane_resize_strategy(), PaneId::Terminal(1));
-
-    structured_client_with(&screen, client_id, |state| {
-        assert_eq!(
-            state.in_flight, None,
-            "a pane resize must release the in-flight slot"
-        );
-        assert!(
-            !state.overlay.is_dirty(),
-            "a pane resize must discard the pending overlay"
-        );
-        assert!(
-            state.force_full_repaint,
-            "a pane resize must mark the client for a full repaint"
-        );
-    });
-
-    screen.render_to_clients().expect("TEST");
-    let repaint = delivered_frame(&server_receiver, client_id)
-        .expect("a released client must be repainted without waiting for an acknowledgement");
-    assert!(
-        repaint.full_repaint,
-        "the frame that follows a pane resize must be flagged as a full redraw"
-    );
-    assert!(
-        repaint.seq > first.seq,
-        "the repaint must carry a fresh sequence number, got {} after {}",
-        repaint.seq,
-        first.seq
-    );
-    assert_eq!(
-        structured_client_with(&screen, client_id, |state| state.in_flight),
-        Some(repaint.seq),
-        "delivery must arm again on the repaint"
-    );
-}
-
-#[test]
-fn a_pane_resize_in_another_tab_leaves_delivery_armed() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut screen, _tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-    new_tab(&mut screen, 2, 1);
-    screen.go_to_tab(1, client_id).expect("TEST");
-    while server_receiver.try_recv().is_ok() {}
-
-    render_with_pending_output(&mut screen, client_id);
-    let first = delivered_frame(&server_receiver, client_id)
-        .expect("the first frame must reach the client");
-
-    screen.resize_pane_with_id(pane_resize_strategy(), PaneId::Terminal(2));
-
-    structured_client_with(&screen, client_id, |state| {
-        assert_eq!(
-            state.in_flight,
-            Some(first.seq),
-            "a resize in a tab the client is not looking at must leave delivery armed"
-        );
-        assert!(
-            !state.force_full_repaint,
-            "a resize in a tab the client is not looking at must not force a full repaint"
-        );
-    });
 }
 
 const FOLLOWED_CLIENT: ClientId = 1;
@@ -17677,7 +16959,7 @@ fn followed_size() -> Size {
     }
 }
 
-fn watcher_screen(watcher_size: Size, structured: bool) -> (Screen, TtyStdinBytes, ServerReceiver) {
+fn watcher_screen(watcher_size: Size) -> (Screen, TtyStdinBytes, ServerReceiver) {
     let (mut screen, tty_stdin_bytes, server_receiver) =
         create_new_screen_with_capture(followed_size(), true, true, true, true);
     new_tab(&mut screen, 1, 0);
@@ -17685,9 +16967,6 @@ fn watcher_screen(watcher_size: Size, structured: bool) -> (Screen, TtyStdinByte
     screen.set_followed_client(FOLLOWED_CLIENT).expect("TEST");
     screen.add_watcher_client(WATCHER_CLIENT).expect("TEST");
     screen.set_watcher_size(WATCHER_CLIENT, watcher_size);
-    if structured {
-        screen.update_structured_render_support(WATCHER_CLIENT, true);
-    }
     while server_receiver.try_recv().is_ok() {}
     (screen, tty_stdin_bytes, server_receiver)
 }
@@ -17702,389 +16981,19 @@ fn render_for_watcher(screen: &mut Screen) {
 }
 
 #[test]
-fn a_structured_watcher_smaller_than_the_followed_client_is_cropped() {
+fn a_terminal_watcher_receives_followed_content_cropped_to_its_width() {
     let watcher_size = Size { cols: 60, rows: 10 };
-    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size, true);
-
-    render_for_watcher(&mut screen);
-
-    let frame = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("a structured watcher must be sent frames");
-    assert_eq!(
-        (frame.cols as usize, frame.rows as usize),
-        (watcher_size.cols, watcher_size.rows),
-        "a watcher's frames must carry the watcher's own viewport, not the followed client's"
-    );
-    assert!(
-        frame.full_repaint,
-        "a watcher's first frame must repaint it in full"
-    );
-    assert!(
-        !frame.rows_written.is_empty(),
-        "the followed client's screen must reach the watcher"
-    );
-    for (y, x0, len) in &frame.rows_written {
-        assert!(
-            (*y as usize) < watcher_size.rows && (x0 + len) as usize <= watcher_size.cols,
-            "a row at y {} spanning {}..{} escapes a {}x{} watcher",
-            y,
-            x0,
-            x0 + len,
-            watcher_size.cols,
-            watcher_size.rows
-        );
-    }
-    assert!(
-        (frame.cursor.x as usize) < watcher_size.cols
-            && (frame.cursor.y as usize) < watcher_size.rows,
-        "a cropped watcher must not be told to place its cursor outside its viewport, got {:?}",
-        (frame.cursor.x, frame.cursor.y)
-    );
-}
-
-#[test]
-fn a_structured_watcher_larger_than_the_followed_client_is_padded() {
-    let watcher_size = Size {
-        cols: 160,
-        rows: 30,
-    };
-    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size, true);
-
-    render_for_watcher(&mut screen);
-
-    let frame = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("a structured watcher must be sent frames");
-    assert_eq!(
-        (frame.cols as usize, frame.rows as usize),
-        (watcher_size.cols, watcher_size.rows),
-        "a watcher's frames must carry the watcher's own viewport, not the followed client's"
-    );
-    assert!(
-        frame.full_repaint,
-        "the frame that fills a larger watcher must blank what the followed screen does not cover"
-    );
-    assert!(
-        !frame.rows_written.is_empty(),
-        "the followed client's screen must reach the watcher"
-    );
-    let followed = followed_size();
-    for (y, x0, len) in &frame.rows_written {
-        assert!(
-            (*y as usize) < followed.rows && (x0 + len) as usize <= followed.cols,
-            "the followed screen is {}x{} and cannot write a row at y {} spanning {}..{}",
-            followed.cols,
-            followed.rows,
-            y,
-            x0,
-            x0 + len
-        );
-    }
-    assert!(
-        frame.cursor.visible,
-        "a watcher larger than the screen it follows sees the whole cursor"
-    );
-}
-
-#[test]
-fn a_structured_watcher_is_told_pane_rectangles_clipped_to_its_own_viewport() {
-    let watcher_size = Size { cols: 60, rows: 10 };
-    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size, true);
-
-    render_for_watcher(&mut screen);
-
-    let frame = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("a structured watcher must be sent frames");
-    let geometry = frame
-        .geometry
-        .expect("a watcher's first frame must carry the pane rectangles");
-    assert!(
-        !geometry.panes.is_empty(),
-        "the followed client's panes must reach the watcher"
-    );
-    let followed = followed_size();
-    assert!(
-        watcher_size.cols < followed.cols || watcher_size.rows < followed.rows,
-        "this test needs a watcher smaller than the screen it follows"
-    );
-    for pane in &geometry.panes {
-        assert!(
-            (pane.x + pane.cols) as usize <= watcher_size.cols
-                && (pane.y + pane.rows) as usize <= watcher_size.rows,
-            "a rectangle at {:?} escapes a {}x{} watcher",
-            pane,
-            watcher_size.cols,
-            watcher_size.rows
-        );
-        assert!(
-            pane.content_cols() <= pane.cols && pane.content_rows() <= pane.rows,
-            "a clipped rectangle must not keep a frame ring wider than itself, got {:?}",
-            pane
-        );
-    }
-    assert!(
-        geometry
-            .panes
-            .iter()
-            .any(|pane| (pane.x + pane.cols) as usize == watcher_size.cols),
-        "a pane wider than the watcher must be cut at the watcher's right edge, got {:?}",
-        geometry.panes
-    );
-}
-
-#[test]
-fn a_watcher_resize_resets_delivery_and_repaints_at_the_new_size() {
-    let watcher_size = Size { cols: 60, rows: 10 };
-    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size, true);
-
-    render_for_watcher(&mut screen);
-    delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("the first frame must reach the watcher");
-    render_for_watcher(&mut screen);
-    assert!(
-        structured_client_with(&screen, WATCHER_CLIENT, |state| state.overlay.is_dirty()),
-        "the undelivered update must be waiting in the overlay"
-    );
-    let pending_sideband = structured_client_with(&screen, WATCHER_CLIENT, |state| {
-        state.overlay.sideband().to_vec()
-    });
-    assert!(
-        !pending_sideband.is_empty(),
-        "the pending update must include sideband to preserve across resize"
-    );
-
-    let resized = Size { cols: 80, rows: 24 };
-    screen.set_watcher_size(WATCHER_CLIENT, resized);
-    screen.render_to_clients().expect("TEST");
-
-    let after_resize = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("a resized watcher must be repainted");
-    assert!(
-        after_resize.full_repaint,
-        "the frame that follows a resize must be flagged as a full redraw"
-    );
-    assert_eq!(
-        (after_resize.cols as usize, after_resize.rows as usize),
-        (resized.cols, resized.rows),
-        "the frame that follows a resize must carry the watcher's new viewport"
-    );
-    structured_client_with(&screen, WATCHER_CLIENT, |state| {
-        assert_eq!(
-            state.in_flight,
-            Some(after_resize.seq),
-            "the repaint that follows a resize must be the frame in flight"
-        );
-        assert!(
-            !state.overlay.holds_screen_changes(),
-            "a resize must discard the pending screen changes"
-        );
-        assert_eq!(
-            state.overlay.sideband(),
-            pending_sideband,
-            "a resize must preserve the pending sideband"
-        );
-        assert_eq!(
-            state.size, resized,
-            "the record must carry the watcher's new viewport"
-        );
-    });
+    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size);
     screen
-        .handle_render_frame_ack(WATCHER_CLIENT, after_resize.seq)
-        .expect("TEST");
-    let kept = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("the retained sideband must follow the resize repaint");
-    assert_eq!(kept.sideband, pending_sideband);
-}
-
-#[test]
-fn an_acknowledgement_delivers_a_watchers_merged_overlay() {
-    let watcher_size = Size { cols: 60, rows: 10 };
-    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size, true);
-
-    render_for_watcher(&mut screen);
-    let first = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("the first frame must reach the watcher");
-    render_for_watcher(&mut screen);
-    assert!(
-        delivered_frame(&server_receiver, WATCHER_CLIENT).is_none(),
-        "a watcher that has not acknowledged must not be sent a second frame"
-    );
-
-    screen
-        .handle_render_frame_ack(WATCHER_CLIENT, first.seq)
+        .apply_pty_bytes(1, b"visible-in-watcher\x1b[2;72Houtside-watcher".to_vec())
         .expect("TEST");
 
-    let merged = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("an acknowledgement must release the watcher's merged overlay");
-    assert!(
-        merged.seq > first.seq,
-        "the merged frame must carry a fresh sequence number, got {} after {}",
-        merged.seq,
-        first.seq
-    );
-    assert_eq!(
-        (merged.cols as usize, merged.rows as usize),
-        (watcher_size.cols, watcher_size.rows),
-        "the merged frame must still carry the watcher's viewport"
-    );
-    structured_client_with(&screen, WATCHER_CLIENT, |state| {
-        assert_eq!(
-            state.in_flight,
-            Some(merged.seq),
-            "the merged frame must be in flight"
-        );
-        assert!(
-            !state.overlay.is_dirty(),
-            "the overlay must be emptied by the delivery"
-        );
-    });
-}
-
-#[test]
-fn a_watcher_that_stops_acknowledging_is_repainted_in_full_after_the_deadline() {
-    let watcher_size = Size { cols: 60, rows: 10 };
-    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size, true);
-
-    render_for_watcher(&mut screen);
-    let first = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("the first frame must reach the watcher");
-    render_for_watcher(&mut screen);
-    assert!(
-        delivered_frame(&server_receiver, WATCHER_CLIENT).is_none(),
-        "a watcher that has not acknowledged must not be sent a second frame"
-    );
-
-    expire_in_flight_frame(&screen, WATCHER_CLIENT);
-    render_for_watcher(&mut screen);
-    assert!(
-        delivered_frame(&server_receiver, WATCHER_CLIENT).is_none(),
-        "the delivery attempt that finds the deadline expired sends nothing itself"
-    );
-    let pending_sideband = structured_client_with(&screen, WATCHER_CLIENT, |state| {
-        assert_eq!(
-            state.in_flight, None,
-            "the abandoned frame must no longer be in flight"
-        );
-        assert!(
-            !state.overlay.holds_screen_changes(),
-            "the pending screen changes must be discarded"
-        );
-        assert!(
-            !state.overlay.sideband().is_empty(),
-            "the abandoned update's sideband must be preserved"
-        );
-        assert!(
-            state.force_full_repaint,
-            "the watcher must be marked for a full repaint"
-        );
-        state.overlay.sideband().to_vec()
-    });
-    assert!(
-        screen
-            .watcher_clients
-            .get(&WATCHER_CLIENT)
-            .expect("the watcher must still be registered")
-            .should_force_render(),
-        "the recovery repaint needs the followed screen rendered in full"
-    );
-
-    screen.render_to_clients().expect("TEST");
-    let recovery = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("a stalled watcher must be repainted after the deadline");
-    assert!(
-        recovery.full_repaint,
-        "the recovery frame must be flagged as a full redraw"
-    );
-    assert!(
-        recovery.seq > first.seq,
-        "the recovery frame must carry a fresh sequence number, got {} after {}",
-        recovery.seq,
-        first.seq
-    );
-    assert_eq!(
-        structured_client_with(&screen, WATCHER_CLIENT, |state| state.in_flight),
-        Some(recovery.seq),
-        "delivery must continue normally after the repaint"
-    );
-    screen
-        .handle_render_frame_ack(WATCHER_CLIENT, recovery.seq)
-        .expect("TEST");
-    let kept = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("the retained sideband must follow the recovery repaint");
-    assert_eq!(kept.sideband, pending_sideband);
-}
-
-#[test]
-fn a_pane_resize_releases_a_watchers_in_flight_frame() {
-    let watcher_size = Size { cols: 60, rows: 10 };
-    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size, true);
-
-    render_for_watcher(&mut screen);
-    let first = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("the first frame must reach the watcher");
-    render_for_watcher(&mut screen);
-    assert!(
-        delivered_frame(&server_receiver, WATCHER_CLIENT).is_none(),
-        "a watcher that has not acknowledged must not be sent a second frame"
-    );
-
-    screen.resize_pane_with_id(pane_resize_strategy(), PaneId::Terminal(1));
-
-    structured_client_with(&screen, WATCHER_CLIENT, |state| {
-        assert_eq!(
-            state.in_flight, None,
-            "a resize of the followed tab must release the watcher's in-flight slot"
-        );
-        assert!(
-            state.force_full_repaint,
-            "the released watcher must be marked for a full repaint"
-        );
-    });
-    assert!(
-        screen
-            .watcher_clients
-            .get(&WATCHER_CLIENT)
-            .expect("the watcher must still be registered")
-            .should_force_render(),
-        "the repaint that follows a resize needs the followed screen rendered in full"
-    );
-
-    screen.render_to_clients().expect("TEST");
-    let repaint = delivered_frame(&server_receiver, WATCHER_CLIENT)
-        .expect("a released watcher must be repainted without waiting for an acknowledgement");
-    assert!(
-        repaint.full_repaint,
-        "the frame that follows a pane resize must be flagged as a full redraw"
-    );
-    assert!(
-        repaint.seq > first.seq,
-        "the repaint must carry a fresh sequence number, got {} after {}",
-        repaint.seq,
-        first.seq
-    );
-    assert_eq!(
-        (repaint.cols as usize, repaint.rows as usize),
-        (watcher_size.cols, watcher_size.rows),
-        "the repaint must still carry the watcher's viewport"
-    );
-}
-
-#[test]
-fn a_watcher_that_declares_nothing_still_receives_ansi() {
-    let watcher_size = Size { cols: 60, rows: 10 };
-    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size, false);
-
     render_for_watcher(&mut screen);
 
-    let payload = rendered_payload_for_client(&server_receiver, WATCHER_CLIENT)
-        .expect("an ordinary watcher must be rendered to");
-    assert!(
-        payload.frame().is_none() && !payload.ansi().is_empty(),
-        "an ordinary watcher must keep receiving the ansi dialect"
-    );
-    assert!(
-        screen.structured_render_clients.borrow().is_empty(),
-        "a watcher that declares nothing must hold no structured record"
-    );
+    let ansi = rendered_ansi_for_client(&server_receiver, WATCHER_CLIENT)
+        .expect("the watcher must receive a render");
+    assert!(ansi.contains("visible-in-watcher"), "{ansi:?}");
+    assert!(!ansi.contains("outside-watcher"), "{ansi:?}");
 }
 
 mod close_dialogue {
@@ -18126,6 +17035,7 @@ mod close_dialogue {
     enum Seen {
         Detached(Vec<ClientId>),
         Killed,
+        Quit(ClientId),
         Exited(ClientId),
     }
 
@@ -18137,6 +17047,7 @@ mod close_dialogue {
                     seen.push(Seen::Detached(client_ids))
                 },
                 ServerInstruction::KillSession => seen.push(Seen::Killed),
+                ServerInstruction::QuitSession(client_id) => seen.push(Seen::Quit(client_id)),
                 ServerInstruction::ClientExit(client_id, _) => seen.push(Seen::Exited(client_id)),
                 _ => {},
             }
@@ -18191,7 +17102,7 @@ mod close_dialogue {
         };
         assert!(caller.is_close_dialogue());
         assert_eq!(caller.client_id, 1);
-        assert_eq!(request.title.as_deref(), Some("Close this window?"));
+        assert_eq!(request.title.as_deref(), Some("Leave this session?"));
         assert_eq!(request.placement, Some(PromptPlacement::Center));
         assert!(request.focused);
         assert!(request.capture_all_keys);
@@ -18237,7 +17148,7 @@ mod close_dialogue {
         let caller = open(&mut h);
         h.screen
             .close_dialogue_answer(1, caller.request_id, choice("quit"));
-        assert_eq!(seen(&h.server_receiver), vec![Seen::Killed]);
+        assert_eq!(seen(&h.server_receiver), vec![Seen::Quit(1)]);
     }
 
     #[test]
@@ -18307,7 +17218,7 @@ mod close_dialogue {
         assert!(seen(&h.server_receiver).is_empty());
         h.screen
             .close_dialogue_answer(1, caller.request_id, choice("quit"));
-        assert_eq!(seen(&h.server_receiver), vec![Seen::Killed]);
+        assert_eq!(seen(&h.server_receiver), vec![Seen::Quit(1)]);
     }
 
     #[test]
@@ -18343,7 +17254,7 @@ mod close_dialogue {
         assert!(!h.screen.has_close_prompt(1));
         assert_eq!(
             seen(&h.server_receiver),
-            vec![Seen::Detached(vec![1]), Seen::Killed]
+            vec![Seen::Detached(vec![1]), Seen::Quit(1)]
         );
     }
 
@@ -18416,418 +17327,76 @@ mod close_dialogue {
     }
 }
 
-fn screen_with_scrollback(client_id: ClientId) -> (Screen, TtyStdinBytes, ServerReceiver) {
+#[test]
+fn a_classic_wheel_notch_scrolls_three_lines_and_a_touchpad_scrolls_its_count() {
+    let client_id = 1;
     let size = Size {
         cols: 121,
         rows: 20,
     };
-    let (mut screen, tty_stdin_bytes, server_receiver) =
-        structured_screen_with_client(size, client_id);
-    fill_active_pane(&mut screen, client_id, 0..80);
-    (screen, tty_stdin_bytes, server_receiver)
-}
-
-fn fill_active_pane(screen: &mut Screen, client_id: ClientId, lines: std::ops::Range<usize>) {
-    let mut content = String::new();
-    for i in lines {
-        content.push_str(&format!("Line {}\r\n", i));
-    }
-    screen
-        .get_active_tab_mut(client_id)
-        .unwrap()
-        .handle_pty_bytes(1, content.into_bytes())
-        .unwrap();
-}
-
-fn wheel(screen: &mut Screen, client_id: ClientId, lines: isize) {
-    let tab = screen.get_active_tab_mut(client_id).unwrap();
-    let at = Position::new(5, 10);
-    if lines > 0 {
-        tab.handle_scrollwheel_up(&at, lines as usize, client_id)
-            .unwrap();
-    } else {
-        tab.handle_scrollwheel_down(&at, lines.unsigned_abs(), client_id)
-            .unwrap();
-    }
-}
-
-fn next_acknowledged_frame(
-    screen: &mut Screen,
-    server_receiver: &ServerReceiver,
-    client_id: ClientId,
-) -> DeliveredFrame {
-    render_with_pending_output(screen, client_id);
-    let frame = delivered_frame(server_receiver, client_id).expect("a frame must reach the client");
-    screen
-        .handle_render_frame_ack(client_id, frame.seq)
-        .expect("TEST");
-    while server_receiver.try_recv().is_ok() {}
-    frame
-}
-
-fn hint(entries: &[(u16, i16)]) -> zellij_utils::structured_render::ScrollRecord {
-    zellij_utils::structured_render::ScrollRecord {
-        entries: entries
-            .iter()
-            .map(|&(pane, lines)| zellij_utils::structured_render::ScrollEntry { pane, lines })
-            .collect(),
-    }
-}
-
-#[test]
-fn scrolling_a_pane_up_five_lines_tells_a_structured_client_it_moved_down_five() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    let first = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(first.full_repaint);
-    assert!(first.scroll.is_empty(), "a full repaint carries no hint");
-
-    wheel(&mut screen, client_id, 5);
-    let scrolled = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(scrolled.scroll, hint(&[(0, 5)]));
-
-    wheel(&mut screen, client_id, -2);
-    let back = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(back.scroll, hint(&[(0, -2)]));
-
-    let idle = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(
-        idle.scroll.is_empty(),
-        "a frame without scrolling has no hint"
-    );
-}
-
-#[test]
-fn two_scrolls_between_frames_are_reported_as_their_sum() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-
-    wheel(&mut screen, client_id, 3);
-    wheel(&mut screen, client_id, 4);
-    let frame = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(frame.scroll, hint(&[(0, 7)]));
-}
-
-#[test]
-fn scrolls_merged_while_a_frame_is_in_flight_are_delivered_once_as_their_sum() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-
-    wheel(&mut screen, client_id, 3);
-    render_with_pending_output(&mut screen, client_id);
-    let in_flight = delivered_frame(&server_receiver, client_id).expect("TEST");
-    assert_eq!(in_flight.scroll, hint(&[(0, 3)]));
-
-    wheel(&mut screen, client_id, 2);
-    render_with_pending_output(&mut screen, client_id);
-    wheel(&mut screen, client_id, 4);
-    render_with_pending_output(&mut screen, client_id);
-    assert!(delivered_frame(&server_receiver, client_id).is_none());
-
-    screen
-        .handle_render_frame_ack(client_id, in_flight.seq)
-        .expect("TEST");
-    let drained = delivered_frame(&server_receiver, client_id).expect("the overlay must drain");
-    assert_eq!(drained.scroll, hint(&[(0, 6)]));
-    screen
-        .handle_render_frame_ack(client_id, drained.seq)
-        .expect("TEST");
-
-    let after = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(after.scroll.is_empty(), "nothing is counted twice");
-}
-
-#[test]
-fn new_output_at_the_bottom_produces_no_scroll_hint() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-
-    fill_active_pane(&mut screen, client_id, 80..90);
-    let frame = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(frame.scroll.is_empty());
-}
-
-#[test]
-fn a_resize_produces_no_scroll_hint() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-
-    wheel(&mut screen, client_id, 4);
-    screen.set_client_size(
-        client_id,
-        Size {
-            cols: 101,
-            rows: 24,
-        },
-    );
-    screen.recompute_tab_size(0).expect("TEST");
-    let frame = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(frame.full_repaint);
-    assert!(frame.scroll.is_empty());
-
-    wheel(&mut screen, client_id, 2);
-    let next = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(next.scroll, hint(&[(0, 2)]));
-}
-
-#[test]
-fn clearing_the_scrollback_produces_no_scroll_hint() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-
-    wheel(&mut screen, client_id, 4);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    screen
-        .get_active_tab_mut(client_id)
-        .unwrap()
-        .clear_active_terminal_screen(client_id)
-        .unwrap();
-    let frame = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(frame.scroll.is_empty());
-}
-
-#[test]
-fn the_alternate_screen_produces_no_scroll_hint() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-
-    screen
-        .get_active_tab_mut(client_id)
-        .unwrap()
-        .handle_pty_bytes(1, b"\x1b[?1049h".to_vec())
-        .unwrap();
-    wheel(&mut screen, client_id, 3);
-    let entered = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(entered.scroll.is_empty());
-
-    screen
-        .get_active_tab_mut(client_id)
-        .unwrap()
-        .handle_pty_bytes(1, b"\x1b[?1049l".to_vec())
-        .unwrap();
-    let left = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(left.scroll.is_empty());
-
-    wheel(&mut screen, client_id, 2);
-    let scrolled = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(scrolled.scroll, hint(&[(0, 2)]));
-}
-
-#[test]
-fn a_full_repaint_produces_no_scroll_hint() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-
-    wheel(&mut screen, client_id, 3);
-    screen
-        .structured_render_clients
-        .borrow_mut()
-        .get_mut(&client_id)
-        .unwrap()
-        .force_full_repaint = true;
-    let frame = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(frame.full_repaint);
-    assert!(frame.scroll.is_empty());
-}
-
-#[test]
-fn a_frame_that_changes_the_pane_rectangles_carries_no_scroll_hint() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-
-    wheel(&mut screen, client_id, 3);
-    screen
-        .get_active_tab_mut(client_id)
-        .unwrap()
-        .horizontal_split(PaneId::Terminal(2), None, client_id, None, None)
-        .unwrap();
-    let frame = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(frame.geometry.is_some());
-    assert!(frame.scroll.is_empty());
-}
-
-#[test]
-fn two_clients_with_different_frame_histories_each_get_their_own_scroll_hints() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
+    let (mut screen, _tty, _server) = create_new_screen_with_capture(size, true, true, true, true);
+    new_tab(&mut screen, client_id, 0);
+    let text: String = (0..80).map(|i| format!("Line {i}\r\n")).collect();
+    screen.apply_pty_bytes(1, text.into_bytes()).expect("TEST");
+    let offset = |screen: &Screen| {
+        screen
+            .get_active_tab(client_id)
+            .unwrap()
+            .get_pane_with_id(PaneId::Terminal(1))
+            .unwrap()
+            .scroll_position()
+            .0
     };
-    let (mut screen, _tty, server_receiver) = structured_screen_with_client(size, 1);
-    screen.add_client(2).expect("TEST");
-    screen.set_client_size(2, size);
-    screen.update_structured_render_support(2, true);
-    fill_active_pane(&mut screen, 1, 0..80);
-    while server_receiver.try_recv().is_ok() {}
-
-    screen.queue_vte_instruction_for_clients(vec![1, 2], CLIPBOARD_SEQUENCE.to_owned());
-    screen.render_to_clients().expect("TEST");
-    let mut payloads = drain_frames(&server_receiver);
-    let first_one = payloads.remove(&1).expect("TEST");
-    let first_two = payloads.remove(&2).expect("TEST");
-    screen
-        .handle_render_frame_ack(1, first_one.seq)
-        .expect("TEST");
-    screen
-        .handle_render_frame_ack(2, first_two.seq)
-        .expect("TEST");
-    while server_receiver.try_recv().is_ok() {}
-
-    wheel(&mut screen, 1, 3);
-    screen.queue_vte_instruction_for_clients(vec![1, 2], CLIPBOARD_SEQUENCE.to_owned());
-    screen.render_to_clients().expect("TEST");
-    let mut payloads = drain_frames(&server_receiver);
-    let one = payloads.remove(&1).expect("TEST");
-    let two = payloads.remove(&2).expect("TEST");
-    assert_eq!(one.scroll, hint(&[(0, 3)]));
-    assert_eq!(two.scroll, hint(&[(0, 3)]));
-    screen.handle_render_frame_ack(1, one.seq).expect("TEST");
-    while server_receiver.try_recv().is_ok() {}
-
-    wheel(&mut screen, 1, 2);
-    screen.queue_vte_instruction_for_clients(vec![1, 2], CLIPBOARD_SEQUENCE.to_owned());
-    screen.render_to_clients().expect("TEST");
-    let mut payloads = drain_frames(&server_receiver);
-    let one = payloads.remove(&1).expect("TEST");
-    assert_eq!(one.scroll, hint(&[(0, 2)]));
-    assert!(
-        !payloads.contains_key(&2),
-        "the second client still has a frame in flight"
-    );
-    screen.handle_render_frame_ack(1, one.seq).expect("TEST");
-
-    wheel(&mut screen, 1, 4);
-    screen.queue_vte_instruction_for_clients(vec![1, 2], CLIPBOARD_SEQUENCE.to_owned());
-    screen.render_to_clients().expect("TEST");
-    let mut payloads = drain_frames(&server_receiver);
-    let one = payloads.remove(&1).expect("TEST");
-    assert_eq!(one.scroll, hint(&[(0, 4)]));
-
-    screen.handle_render_frame_ack(2, two.seq).expect("TEST");
-    let mut payloads = drain_frames(&server_receiver);
-    let drained = payloads
-        .remove(&2)
-        .expect("the second client's overlay must drain");
-    assert_eq!(drained.scroll, hint(&[(0, 6)]));
-}
-
-#[test]
-fn a_structured_watcher_is_told_how_far_the_followed_pane_scrolled() {
-    let watcher_size = Size { cols: 60, rows: 10 };
-    let (mut screen, _tty_stdin_bytes, server_receiver) = watcher_screen(watcher_size, true);
-    fill_active_pane(&mut screen, FOLLOWED_CLIENT, 0..80);
-
-    render_for_watcher(&mut screen);
-    let first = delivered_frame(&server_receiver, WATCHER_CLIENT).expect("TEST");
-    assert!(first.scroll.is_empty());
-    screen
-        .handle_render_frame_ack(WATCHER_CLIENT, first.seq)
-        .expect("TEST");
-    while server_receiver.try_recv().is_ok() {}
-
-    wheel(&mut screen, FOLLOWED_CLIENT, 4);
-    render_for_watcher(&mut screen);
-    let scrolled = delivered_frame(&server_receiver, WATCHER_CLIENT).expect("TEST");
-    assert_eq!(scrolled.scroll, hint(&[(0, 4)]));
-}
-
-#[test]
-fn a_classic_wheel_notch_is_reported_as_three_lines_and_a_touchpad_scroll_as_its_count() {
-    let client_id = 1;
-    let (mut screen, _tty, server_receiver) = screen_with_scrollback(client_id);
-    next_acknowledged_frame(&mut screen, &server_receiver, client_id);
+    assert_eq!(offset(&screen), 0);
 
     screen.handle_mouse_event(
         MouseEvent::new_scroll_up_event(Position::new(5, 10)),
         client_id,
     );
-    let notch = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(notch.scroll, hint(&[(0, 3)]));
+    assert_eq!(offset(&screen), 3);
 
     let mut touchpad = MouseEvent::new_scroll_up_event(Position::new(5, 10));
     touchpad.wheel_lines = 5;
     screen.handle_mouse_event(touchpad, client_id);
-    let counted = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(counted.scroll, hint(&[(0, 5)]));
-}
-
-fn kitty_records(frame: &DeliveredFrame) -> (bool, usize, usize) {
-    use zellij_utils::structured_render::GraphicsRecord;
-    let cleared = frame
-        .graphics
-        .iter()
-        .any(|record| matches!(record, GraphicsRecord::Clear));
-    let residencies = frame
-        .graphics
-        .iter()
-        .filter(|record| matches!(record, GraphicsRecord::Residency { .. }))
-        .count();
-    let placements = frame
-        .graphics
-        .iter()
-        .filter(|record| matches!(record, GraphicsRecord::Placement { .. }))
-        .count();
-    (cleared, residencies, placements)
+    assert_eq!(offset(&screen), 8);
 }
 
 #[test]
-fn a_kitty_image_is_sent_again_after_a_pane_resize_wipes_the_client_screen() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
+fn incremental_ansi_output_after_scrolling_matches_a_full_redraw() {
     let client_id = 1;
-    let (mut screen, _tty, server_receiver) = structured_screen_with_client(size, client_id);
-    screen.update_kitty_graphics_support(client_id, true, false);
-    screen.update_pixel_dimensions(
-        client_id,
-        PixelDimensions {
-            character_cell_size: Some(SizeInPixels {
-                height: 20,
-                width: 10,
-            }),
-            text_area_size: None,
-        },
-    );
+    let size = Size { cols: 42, rows: 10 };
+    let (mut screen, _tty, server_receiver) =
+        create_new_screen_with_capture(size, true, true, true, true);
+    new_tab(&mut screen, client_id, 0);
+
+    let mut incremental = vec![];
+    for start in (0..30).step_by(3) {
+        let lines: String = (start..start + 3)
+            .map(|line| format!("Terminal line {line}\r\n"))
+            .collect();
+        screen.apply_pty_bytes(1, lines.into_bytes()).unwrap();
+        screen.render_to_clients().unwrap();
+        incremental.extend(
+            server_receiver
+                .try_iter()
+                .map(|(instruction, _)| instruction),
+        );
+    }
+
     screen
         .get_active_tab_mut(client_id)
         .unwrap()
-        .handle_pty_bytes(
-            1,
-            b"\x1b_Ga=T,q=2,f=24,s=2,v=2,m=0;////////////////\x1b\\".to_vec(),
-        )
-        .unwrap();
-    let placed = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    let (_, residencies, placements) = kitty_records(&placed);
-    assert!(
-        residencies > 0 && placements > 0,
-        "the image must reach the client first, got {:?}",
-        placed.graphics
-    );
-    let quiet = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert_eq!(
-        kitty_records(&quiet),
-        (false, 0, 0),
-        "an unchanged image is not sent twice"
-    );
-
-    screen.resize_pane_with_id(pane_resize_strategy(), PaneId::Terminal(1));
-    let repaint = next_acknowledged_frame(&mut screen, &server_receiver, client_id);
-    assert!(repaint.full_repaint);
-    let (cleared, residencies, placements) = kitty_records(&repaint);
-    assert!(
-        residencies > 0 && placements > 0,
-        "a full repaint wipes the client's images, so they must be sent again (cleared: {}), got {:?}",
-        cleared,
-        repaint.graphics
-    );
+        .set_force_render();
+    screen.render_to_clients().unwrap();
+    let full: Vec<_> = server_receiver
+        .try_iter()
+        .map(|(instruction, _)| instruction)
+        .collect();
+    let incremental =
+        take_snapshots_and_cursor_coordinates_from_render_events(incremental.iter(), size);
+    let full = take_snapshots_and_cursor_coordinates_from_render_events(full.iter(), size);
+    assert!(full.last().unwrap().1.contains("Terminal line 29"));
+    assert_eq!(incremental.last(), full.last());
 }
 
 fn screen_with_session_card(
@@ -19647,176 +18216,6 @@ mod session_rename {
     }
 }
 
-struct ClientCells {
-    cols: usize,
-    rows: usize,
-    cells: Vec<zellij_utils::structured_render::WireCell>,
-    clusters: std::collections::HashMap<usize, String>,
-    links: std::collections::HashMap<u8, String>,
-}
-
-impl ClientCells {
-    fn new() -> Self {
-        ClientCells {
-            cols: 0,
-            rows: 0,
-            cells: vec![],
-            clusters: Default::default(),
-            links: Default::default(),
-        }
-    }
-
-    fn apply(&mut self, frame: &[u8]) -> (usize, usize) {
-        use zellij_utils::structured_render::WireCell;
-        let view = zellij_utils::structured_render::decode(frame).expect("TEST");
-        let header = view.header();
-        let (cols, rows) = (header.cols as usize, header.rows as usize);
-        if cols != self.cols || rows != self.rows || header.full_repaint() || header.clear() {
-            self.cols = cols;
-            self.rows = rows;
-            self.cells = vec![WireCell::BLANK; cols * rows];
-            self.clusters.clear();
-        }
-        let shifts = view.shifts();
-        for shift in &shifts.entries {
-            shift.apply(&mut self.cells, cols, rows);
-            self.clusters = std::mem::take(&mut self.clusters)
-                .into_iter()
-                .filter_map(|(at, text)| match shift.moved_position(at, cols) {
-                    None => Some((at, text)),
-                    Some(moved) => moved.map(|at| (at, text)),
-                })
-                .collect();
-        }
-        for entry in view.links().entries {
-            self.links.insert(entry.id, entry.uri);
-        }
-        let clusters = view.clusters();
-        let mut written = 0;
-        for (record, cells) in view.rows() {
-            written += 1;
-            for (offset, cell) in cells.iter().enumerate() {
-                let at = record.y as usize * cols + record.x0 as usize + offset;
-                match cell.cluster_id() {
-                    Some(id) => {
-                        self.clusters
-                            .insert(at, clusters.get(id).unwrap_or(" ").to_owned());
-                    },
-                    None => {
-                        self.clusters.remove(&at);
-                    },
-                }
-            }
-        }
-        view.apply(&mut self.cells, cols, rows);
-        (shifts.entries.len(), written)
-    }
-
-    fn screen(&self) -> Vec<String> {
-        (0..self.rows)
-            .map(|row| {
-                (0..self.cols)
-                    .map(|col| {
-                        let at = row * self.cols + col;
-                        let cell = self.cells[at];
-                        let text = match self.clusters.get(&at) {
-                            Some(text) => text.clone(),
-                            None => cell.character().to_string(),
-                        };
-                        let link = self.links.get(&cell.link).cloned().unwrap_or_default();
-                        format!(
-                            "{}|{:x}|{:x}|{:x}|{}|{}",
-                            text, cell.fg, cell.bg, cell.attrs, cell.width, link
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect()
-    }
-}
-
-fn frames_for(server_receiver: &ServerReceiver, client_id: ClientId) -> Vec<Vec<u8>> {
-    let mut frames = vec![];
-    while let Ok((instruction, _)) = server_receiver.try_recv() {
-        if let ServerInstruction::Render(Some(payloads)) = instruction {
-            if let Some(frame) = payloads.get(&client_id).and_then(|p| p.frame()) {
-                frames.push(frame.to_vec());
-            }
-        }
-    }
-    frames
-}
-
-#[test]
-fn a_client_following_row_shifts_ends_up_with_the_same_screen_as_a_full_repaint() {
-    let size = Size { cols: 40, rows: 12 };
-    let client_id = 1;
-    let mut stream = String::new();
-    for i in 0..60 {
-        match i % 6 {
-            0 => stream.push_str(&format!("plain line {}\r\n", i)),
-            1 => stream.push_str(&format!(
-                "\u{1b}[31mred\u{1b}[0m and \u{1b}[1;44mbold {}\u{1b}[m\r\n",
-                i
-            )),
-            2 => stream.push_str(&format!("{} {}\r\n", "long ".repeat(12), i)),
-            3 => stream.push_str("漢字한국어カナ mixed 👍🏽 e\u{301}\r\n"),
-            4 => stream.push_str(&format!("see https://example.com/{} now\r\n", i)),
-            _ => stream.push_str("\u{1b}[42m\u{1b}[K\u{1b}[0mpartial"),
-        }
-    }
-    let bytes = stream.into_bytes();
-
-    let (mut shifting, _tty, shifting_receiver) = structured_screen_with_client(size, client_id);
-    shifting.set_row_shift_support(client_id, true);
-    let mut client = ClientCells::new();
-    shifting.render_to_clients().expect("TEST");
-    let mut shifted_frames = 0;
-    let mut smallest_frame = usize::MAX;
-    let mut pieces = bytes.chunks(97);
-    loop {
-        let piece = pieces.next();
-        if let Some(piece) = piece {
-            shifting.apply_pty_bytes(1, piece.to_vec()).expect("TEST");
-            shifting.render_to_clients().expect("TEST");
-        }
-        let frames = frames_for(&shifting_receiver, client_id);
-        if piece.is_none() && frames.is_empty() {
-            break;
-        }
-        for frame in frames {
-            let (shifts, rows) = client.apply(&frame);
-            if shifts > 0 {
-                shifted_frames += 1;
-                smallest_frame = smallest_frame.min(rows);
-            }
-            let seq = zellij_utils::structured_render::decode(&frame)
-                .expect("TEST")
-                .header()
-                .seq;
-            shifting
-                .handle_render_frame_ack(client_id, seq)
-                .expect("TEST");
-        }
-    }
-
-    let (mut reference, _tty, reference_receiver) = structured_screen_with_client(size, client_id);
-    reference.apply_pty_bytes(1, bytes.clone()).expect("TEST");
-    reference.render_to_clients().expect("TEST");
-    let mut expected = ClientCells::new();
-    for frame in frames_for(&reference_receiver, client_id) {
-        expected.apply(&frame);
-    }
-
-    assert!(shifted_frames > 0, "the client was never sent a row shift");
-    assert!(
-        smallest_frame < size.rows,
-        "a shifted frame must not resend every row"
-    );
-    assert_eq!(client.screen(), expected.screen());
-}
-
 fn session_events_for(
     messages: &Arc<Mutex<HashMap<ClientId, Vec<ServerToClientMsg>>>>,
     client_id: ClientId,
@@ -20579,7 +18978,6 @@ pub fn the_clients_section_lists_attached_clients() {
         .find(|client| client.client_id == 1)
         .expect("the mock screen's client is listed");
     assert_eq!(client.kind, ClientKind::Terminal);
-    assert!(!client.structured_frames);
     assert_eq!(
         client.output_backlog, None,
         "the fake OS API keeps no client buffers"
@@ -20619,6 +19017,122 @@ fn contextual_help_run(
         ("visit_token".to_string(), "1".to_string()),
     ]);
     RunPluginOrAlias::from_url("zellij:bars", &Some(configuration), None, None).unwrap()
+}
+
+#[test]
+fn help_paging_targets_only_visible_owned_help_and_rechecks_custom_bindings() {
+    use zellij_utils::data::{BareKey, KeyWithModifier};
+    let client = 1;
+    let key = KeyWithModifier::new(BareKey::PageDown).with_alt_modifier();
+    let mut screen = create_new_screen(Size { cols: 80, rows: 24 }, true, true);
+    let (sender, receiver): ChannelWithContext<PluginInstruction> = channels::unbounded();
+    screen
+        .bus
+        .senders
+        .replace_to_plugin(SenderWithContext::new(sender));
+    new_tab(&mut screen, client, 0);
+    assert!(!screen.page_contextual_help(client, key.clone(), || true));
+    let tab = screen.get_active_tab(client).unwrap();
+    let (tab_id, position) = (tab.id, tab.position);
+    let mode = screen.current_mode_for_client(client).0;
+    screen
+        .add_popup(
+            4401,
+            crate::screen::popups::PopupTarget {
+                client_id: client,
+                tab_id,
+                anchor_pane: None,
+            },
+            contextual_help_run(client, mode, position),
+            crate::tab::PopupGeometry {
+                placement: crate::tab::PopupPlacement::Corner(
+                    zellij_utils::data::PopupCorner::BottomRight,
+                ),
+                size: Size { cols: 30, rows: 8 },
+            },
+            crate::tab::PopupBehavior::info(),
+        )
+        .unwrap();
+    screen
+        .get_active_tab_mut(client)
+        .unwrap()
+        .hold_back_popup(4401);
+    assert!(
+        !screen.page_contextual_help(client, key.clone(), || true),
+        "unrevealed popups cannot steal input"
+    );
+    screen
+        .get_active_tab_mut(client)
+        .unwrap()
+        .reveal_popup(4401);
+    receiver.try_iter().for_each(drop);
+    assert!(!screen.page_contextual_help(client, key.clone(), || false));
+    assert!(
+        receiver.try_recv().is_err(),
+        "a cancelled request cannot reach the popup"
+    );
+    assert!(screen.page_contextual_help(client, key.clone(), || true));
+    assert!(receiver.try_iter().any(|(instruction, _)| matches!(instruction,
+        PluginInstruction::Update(events) if events == vec![(Some(4401), Some(client), Event::Key(key.clone()))])));
+    let pane = screen.get_active_pane_id(&client).unwrap();
+    screen
+        .get_active_tab_mut(client)
+        .unwrap()
+        .set_pane_is_nested_guest(pane, true);
+    screen
+        .nested_guest_tracker
+        .on_announce(pane, std::time::Instant::now());
+    screen
+        .nested_guest_choices
+        .insert((client, pane), super::NestedGuestChoice::Descend);
+    assert!(screen.should_route_keys_to_pane(client, pane));
+    assert!(
+        !screen.page_contextual_help(client, key.clone(), || true),
+        "paging admitted by a stale router must yield to the nested guest"
+    );
+    screen.nested_guest_choices.remove(&(client, pane));
+    assert!(!screen.page_contextual_help(client + 1, key.clone(), || true));
+    assert!(!screen.page_contextual_help(client, KeyWithModifier::new(BareKey::PageDown), || true));
+    screen.client_keybinds.insert(
+        client,
+        Arc::new(vec![(mode, vec![(key.clone(), vec![Action::Quit])])]),
+    );
+    assert!(
+        !screen.page_contextual_help(client, key.clone(), || true),
+        "a newly bound key wins at final admission too"
+    );
+    screen.client_keybinds.insert(client, Arc::new(vec![]));
+    screen
+        .add_popup(
+            4402,
+            crate::screen::popups::PopupTarget {
+                client_id: client,
+                tab_id,
+                anchor_pane: None,
+            },
+            RunPluginOrAlias::from_url("zellij:prompt", &None, None, None).unwrap(),
+            crate::tab::PopupGeometry {
+                placement: crate::tab::PopupPlacement::Corner(
+                    zellij_utils::data::PopupCorner::BottomRight,
+                ),
+                size: Size { cols: 30, rows: 8 },
+            },
+            crate::tab::PopupBehavior::prompt().capturing_all_keys(true),
+        )
+        .unwrap();
+    assert!(
+        !screen.page_contextual_help(client, key.clone(), || true),
+        "a focused modal popup retains all keys"
+    );
+    screen
+        .get_active_tab_mut(client)
+        .unwrap()
+        .close_popup_with_plugin_id(4402);
+    new_tab(&mut screen, client, 1);
+    assert!(
+        !screen.page_contextual_help(client, key, || true),
+        "inactive-tab help cannot receive this view's key"
+    );
 }
 
 #[test]
@@ -20825,9 +19339,14 @@ fn contextual_help_precreation_close_is_honored_by_the_screen_loop() {
 }
 
 #[test]
-fn contextual_help_enabled_on_a_hidden_compact_bar_prevents_a_second_native_overlay() {
+fn contextual_help_enabled_on_a_hidden_bar_prevents_a_second_native_overlay() {
     use zellij_utils::input::layout::SplitSize;
-    for enabled in [false, true] {
+    for (role, enabled) in [
+        ("tab-bar", false),
+        ("tab-bar", true),
+        ("sidebar", false),
+        ("sidebar", true),
+    ] {
         let mut screen = create_new_screen(Size { cols: 80, rows: 24 }, true, true);
         let (to_plugin, receiver): ChannelWithContext<PluginInstruction> = channels::unbounded();
         screen
@@ -20835,7 +19354,7 @@ fn contextual_help_enabled_on_a_hidden_compact_bar_prevents_a_second_native_over
             .senders
             .replace_to_plugin(SenderWithContext::new(to_plugin));
         let configuration = BTreeMap::from([
-            ("role".into(), "compact-bar".into()),
+            ("role".into(), role.into()),
             ("contextual_help".into(), enabled.to_string()),
         ]);
         let bar =
@@ -20891,7 +19410,7 @@ fn contextual_help_enabled_on_a_hidden_compact_bar_prevents_a_second_native_over
                 });
         assert_eq!(
             native_popup_requested, !enabled,
-            "only a disabled contextual feature should fall back to native hidden-bar hints"
+            "only a disabled contextual feature should fall back to hidden-bar hints for {role}"
         );
     }
 }

@@ -16,6 +16,7 @@ use crate::os_input_output_windows::{
 use std::io::prelude::*;
 use std::io::IsTerminal;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{io, thread, time};
 use zellij_utils::{
@@ -30,6 +31,22 @@ use zellij_utils::{
 
 const SIGWINCH_CB_THROTTLE_DURATION: time::Duration = time::Duration::from_millis(50);
 const RUNNING_SERVER_CONNECT_LIMIT: time::Duration = time::Duration::from_secs(2);
+const MANAGED_SERVER_STARTUP_LIMIT: time::Duration = time::Duration::from_secs(10);
+
+#[derive(Clone, Copy)]
+pub(crate) enum ConnectWait {
+    Startup(Option<time::Duration>),
+    Running(time::Duration),
+}
+
+impl ConnectWait {
+    pub(crate) fn timeout(self) -> Option<time::Duration> {
+        match self {
+            Self::Startup(timeout) => timeout,
+            Self::Running(timeout) => Some(timeout),
+        }
+    }
+}
 
 pub(crate) const ENABLE_MOUSE_SUPPORT: &str =
     "\u{1b}[?1000h\u{1b}[?1002h\u{1b}[?1003h\u{1b}[?1015h\u{1b}[?1006h";
@@ -74,6 +91,39 @@ impl AsyncStdin for AsyncStdinReader {
 pub enum SignalEvent {
     Resize,
     Quit,
+}
+
+/// Stops an attachment's signal worker before the next attachment can use IPC.
+#[derive(Default)]
+pub struct SignalListener {
+    stop: Option<Box<dyn FnOnce() + Send>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl SignalListener {
+    pub fn spawn(
+        stop: impl FnOnce() + Send + 'static,
+        run: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        let thread = thread::Builder::new()
+            .name("signal_listener".into())
+            .spawn(run)?;
+        Ok(Self {
+            stop: Some(Box::new(stop)),
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for SignalListener {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// Trait for async signal listening, allowing for testable implementations
@@ -181,17 +231,23 @@ pub trait ClientOsApi: Send + Sync + std::fmt::Debug {
     ) -> std::result::Result<(ServerToClientMsg, ErrorContext), IpcReceiveError> {
         self.recv_from_server().ok_or(IpcReceiveError::Undecodable)
     }
-    fn handle_signals(
+    fn start_signal_listener(
         &self,
-        sigwinch_cb: Box<dyn Fn()>,
-        quit_cb: Box<dyn Fn()>,
-        resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
-    );
+        _sigwinch_cb: Box<dyn Fn() + Send>,
+        _quit_cb: Box<dyn Fn() + Send>,
+        _resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
+    ) -> io::Result<SignalListener> {
+        Ok(SignalListener::default())
+    }
     /// Establish a connection with the server socket, waiting for the server to start listening.
     /// Fails only when the server refuses this client.
     fn connect_to_server(&self, path: &Path) -> std::io::Result<()>;
     fn connect_to_running_server(&self, path: &Path) -> std::io::Result<()> {
         self.connect_to_server(path)
+    }
+    /// A managed server can refuse its runtime lease before it binds the socket.
+    fn connect_to_managed_server(&self, path: &Path) -> std::io::Result<()> {
+        self.connect_to_running_server(path)
     }
     fn spawn_server(&self, socket_path: &Path, debug: bool) -> Result<(), std::io::Error> {
         crate::spawn_server(socket_path, debug)
@@ -224,6 +280,15 @@ pub trait ClientOsApi: Send + Sync + std::fmt::Debug {
         RememberedHostState::default()
     }
     fn forget_host_state(&self) {}
+}
+
+impl ClientOsInputOutput {
+    fn connect_with_wait(&self, path: &Path, wait: ConnectWait) -> io::Result<()> {
+        let (sender, receiver) = connect_ipc(path, wait)?;
+        *self.send_instructions_to_server.lock().unwrap() = Some(sender);
+        *self.receive_instructions_from_server.lock().unwrap() = Some(receiver);
+        Ok(())
+    }
 }
 
 impl ClientOsApi for ClientOsInputOutput {
@@ -336,42 +401,58 @@ impl ClientOsApi for ClientOsInputOutput {
             .unwrap()
             .try_recv_server_msg()
     }
-    fn handle_signals(
+    fn start_signal_listener(
         &self,
-        sigwinch_cb: Box<dyn Fn()>,
-        quit_cb: Box<dyn Fn()>,
+        sigwinch_cb: Box<dyn Fn() + Send>,
+        quit_cb: Box<dyn Fn() + Send>,
         resize_receiver: Option<std::sync::mpsc::Receiver<()>>,
-    ) {
-        let mut sigwinch_cb_timestamp = time::Instant::now();
-        let signals = BlockingSignalIterator::new(resize_receiver).unwrap();
-        for event in signals {
-            match event {
-                SignalEvent::Resize => {
-                    // throttle sigwinch_cb calls, reduce excessive renders while resizing
-                    if sigwinch_cb_timestamp.elapsed() < SIGWINCH_CB_THROTTLE_DURATION {
+    ) -> io::Result<SignalListener> {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (signals, wake) = BlockingSignalIterator::new(resize_receiver, stopped.clone())?;
+        SignalListener::spawn(
+            {
+                let stopped = stopped.clone();
+                move || {
+                    stopped.store(true, Ordering::Release);
+                    wake();
+                }
+            },
+            move || {
+                let mut sigwinch_cb_timestamp = time::Instant::now();
+                for event in signals {
+                    if matches!(event, SignalEvent::Resize)
+                        && sigwinch_cb_timestamp.elapsed() < SIGWINCH_CB_THROTTLE_DURATION
+                    {
                         thread::sleep(SIGWINCH_CB_THROTTLE_DURATION);
                     }
-                    sigwinch_cb_timestamp = time::Instant::now();
-                    sigwinch_cb();
-                },
-                SignalEvent::Quit => {
-                    quit_cb();
-                    break;
-                },
-            }
-        }
+                    if stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match event {
+                        SignalEvent::Resize => {
+                            sigwinch_cb_timestamp = time::Instant::now();
+                            sigwinch_cb();
+                        },
+                        SignalEvent::Quit => {
+                            quit_cb();
+                            break;
+                        },
+                    }
+                }
+            },
+        )
     }
     fn connect_to_server(&self, path: &Path) -> std::io::Result<()> {
-        let (sender, receiver) = connect_ipc(path, None)?;
-        *self.send_instructions_to_server.lock().unwrap() = Some(sender);
-        *self.receive_instructions_from_server.lock().unwrap() = Some(receiver);
-        Ok(())
+        self.connect_with_wait(path, ConnectWait::Startup(None))
     }
     fn connect_to_running_server(&self, path: &Path) -> std::io::Result<()> {
-        let (sender, receiver) = connect_ipc(path, Some(RUNNING_SERVER_CONNECT_LIMIT))?;
-        *self.send_instructions_to_server.lock().unwrap() = Some(sender);
-        *self.receive_instructions_from_server.lock().unwrap() = Some(receiver);
-        Ok(())
+        self.connect_with_wait(path, ConnectWait::Running(RUNNING_SERVER_CONNECT_LIMIT))
+    }
+    fn connect_to_managed_server(&self, path: &Path) -> std::io::Result<()> {
+        self.connect_with_wait(
+            path,
+            ConnectWait::Startup(Some(MANAGED_SERVER_STARTUP_LIMIT)),
+        )
     }
     fn load_palette(&self) -> Palette {
         // this was removed because termbg doesn't release stdin in certain scenarios (we know of

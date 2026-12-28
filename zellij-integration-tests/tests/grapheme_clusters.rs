@@ -199,12 +199,14 @@ const DEFAULT_MODE_SAMPLES: [Sample; 24] = [
 
 fn start_zellij_per_code_point() -> TestSession {
     TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(PER_CODE_POINT)
         .start()
 }
 
 fn start_zellij_with_grapheme_aware_host(config: &str) -> TestSession {
     let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(config)
         .with_host_terminal(HostTerminal::GraphemeClusterAware(2))
         .start();
@@ -219,20 +221,17 @@ fn claim_terminal_and_wait_for_bars(zellij: &TestSession) -> FakePtyHandle {
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("first terminal prompt rendered", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears()
-            && grid_snapshot.status_bar_appears()
-            && grid_snapshot.contains("$ ")
+        grid_snapshot.tab_bar_appears() && grid_snapshot.contains("$ ")
     });
     terminal
 }
 
 fn open_right_pane(zellij: &TestSession, opened: impl Fn(&GridSnapshot) -> bool) -> FakePtyHandle {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'v']);
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("the right pane opened", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && opened(grid_snapshot)
+        grid_snapshot.workspace_interface_appears() && opened(grid_snapshot)
     });
     terminal
 }
@@ -526,10 +525,9 @@ fn assert_name_kept_whole(line: &str) {
 }
 
 fn rename_focused_pane_by_typing(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('c'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'.']);
     zellij.wait_until("rename pane mode active", |grid_snapshot| {
-        grid_snapshot.contains("RENAMING PANE")
+        grid_snapshot.contains("RENAME PANE")
     });
     type_text(zellij, TYPED_NAME);
     zellij.send_stdin(&BACKSPACE);
@@ -538,8 +536,8 @@ fn rename_focused_pane_by_typing(zellij: &TestSession) {
 
 fn wait_for_renamed_pane(zellij: &TestSession, name_visible: bool) -> GridSnapshot {
     zellij.wait_until("the pane renamed", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
-            && !grid_snapshot.contains("RENAMING PANE")
+        grid_snapshot.workspace_interface_appears()
+            && !grid_snapshot.contains("RENAME PANE")
             && !grid_snapshot.contains("Rename pane ")
             && (!name_visible || grid_snapshot.contains(RENAMED))
     })
@@ -574,15 +572,14 @@ fn highlighted_cells_after_searching(content: &str, term: &str, marker: &str) ->
     zellij.wait_until("the match scrolled out of view", |grid_snapshot| {
         grid_snapshot.contains("filler 30") && !grid_snapshot.contains(marker)
     });
-    zellij.send_stdin(&keys::ctrl('s'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'/']);
     zellij.wait_until("search input mode active", |grid_snapshot| {
-        grid_snapshot.contains("ENTERING SEARCH TERM")
+        grid_snapshot.row_of_line(" ENTER SEARCH ") == Some(0)
     });
     type_text(&zellij, term);
     zellij.send_stdin(&keys::ENTER);
     let grid_snapshot = zellij.wait_until("the match highlighted", |grid_snapshot| {
-        grid_snapshot.contains("PgDn|PgUp")
+        grid_snapshot.lines()[0].contains(" SCROLL ")
             && grid_snapshot
                 .row_of_line(marker)
                 .is_some_and(|row| !highlighted_cells(grid_snapshot, row).is_empty())
@@ -623,7 +620,7 @@ fn default_mode_keeps_every_cluster_category_at_per_code_point_widths() {
         let marker = format!("BATCH-{}-END", batch_index);
         terminal.output(format!("\x1b[14;1H{}", marker).as_bytes());
         let grid_snapshot = zellij.wait_until("batch rendered", |grid_snapshot| {
-            grid_snapshot.contains(&marker) && grid_snapshot.status_bar_appears()
+            grid_snapshot.contains(&marker) && grid_snapshot.workspace_interface_appears()
         });
         let lines = grid_snapshot.lines();
         for (index, sample) in batch.iter().enumerate() {
@@ -644,6 +641,7 @@ fn default_mode_keeps_every_cluster_category_at_per_code_point_widths() {
 #[test]
 fn a_warning_sign_with_vs16_shows_in_one_column_and_copies_with_its_selector() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(MOUSE_CONFIG)
         .with_config(PER_CODE_POINT)
         .start();
@@ -920,7 +918,9 @@ fn complex_units_up_to_the_right_edge_keep_the_border_and_the_neighbour_intact()
 
     let last_row = rows.last().cloned().unwrap();
     let grid_snapshot = zellij.wait_until("both panes filled", |grid_snapshot| {
-        grid_snapshot.contains("right-06") && grid_snapshot.contains(&last_row)
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && grid_snapshot.contains("right-06")
+            && grid_snapshot.contains(&last_row)
     });
     let lines = grid_snapshot.lines();
     for (index, row) in rows.iter().enumerate() {
@@ -1003,8 +1003,7 @@ fn a_floating_pane_over_groups_and_wide_clusters_leaves_no_half_glyphs() {
         grid_snapshot.contains("FLOAT-END")
     });
 
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating = zellij.expect_pty_spawn();
     floating.output(PROMPT);
     let rows_show_both_borders = |grid_snapshot: &GridSnapshot, rows: &[usize]| {
@@ -1026,7 +1025,7 @@ fn a_floating_pane_over_groups_and_wide_clusters_leaves_no_half_glyphs() {
         "clusters written under the floating pane",
         |grid_snapshot| {
             rows_show_both_borders(grid_snapshot, &[11, 12, 13, 14])
-                && grid_snapshot.status_bar_appears()
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
         },
     );
     assert_no_half_glyphs(&grid_snapshot.lines()[13], '\u{1f469}', '\u{1f600}');
@@ -1042,7 +1041,7 @@ fn only_a_client_whose_host_answers_turns_on_grapheme_cluster_mode() {
     terminal.disable_echo();
     let second_client = zellij.attach_client(TERMINAL_SIZE);
     second_client.wait_until("second client loaded", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
+        grid_snapshot.tab_bar_appears()
     });
 
     terminal.output(format!("\r\nTWO:{}|{}|END\r\n", FAMILY, KSSA).as_bytes());
@@ -1074,8 +1073,7 @@ fn only_a_client_whose_host_answers_turns_on_grapheme_cluster_mode() {
         "the answering client turns the mode on exactly once"
     );
 
-    second_client.send_stdin(&keys::ctrl('o'));
-    second_client.send_stdin(&keys::key('d'));
+    second_client.send_stdin(&[keys::TMUX_PREFIX, b'd']);
     let silent_bytes = second_client.wait_until_raw_output("the silent client detached", |bytes| {
         contains_bytes(bytes, EXIT_ALTERNATE_SCREEN)
     });
@@ -1114,6 +1112,7 @@ fn only_a_client_whose_host_answers_turns_on_grapheme_cluster_mode() {
 #[test]
 fn a_mouse_selection_copies_whole_clusters() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config(MOUSE_CONFIG)
         .with_config(PER_CODE_POINT)
         .start();
@@ -1218,6 +1217,7 @@ fn clusters_and_groups_rewrap_whole_on_resize() {
 #[test]
 fn clusters_survive_session_resurrection() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("session_serialization true\nserialize_pane_viewport true")
         .with_config(PER_CODE_POINT)
         .start();
@@ -1228,7 +1228,7 @@ fn clusters_survive_session_resurrection() {
     );
     terminal.output(format!("{}\r\n", line).as_bytes());
     zellij.wait_until("clusters rendered before serialization", |grid_snapshot| {
-        grid_snapshot.contains(&line) && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains(&line) && grid_snapshot.workspace_interface_appears()
     });
 
     zellij.save_session();
@@ -1237,9 +1237,7 @@ fn clusters_survive_session_resurrection() {
 
     zellij.resurrect(TERMINAL_SIZE);
     let grid_snapshot = zellij.wait_until("resurrected clusters rendered", |grid_snapshot| {
-        grid_snapshot.contains(&line)
-            && grid_snapshot.tab_bar_appears()
-            && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains(&line) && grid_snapshot.tab_bar_appears()
     });
     assert_eq!(
         grid_snapshot
@@ -1327,12 +1325,11 @@ fn pane_rename_with_clusters_keeps_borders_without_pane_frames() {
 fn pane_rename_with_clusters_lines_up_in_a_stack() {
     let mut zellij = start_zellij_with_grapheme_aware_host("");
     claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('s'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'S']);
     let stacked = zellij.expect_pty_spawn();
     stacked.output(PROMPT);
     zellij.wait_until("stacked pane added and selected", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.contains("> │ Pane #2")
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.contains("> │ Pane #2")
     });
     rename_focused_pane_by_typing(&zellij);
     let grid_snapshot = wait_for_renamed_pane(&zellij, true);
@@ -1367,12 +1364,11 @@ fn pane_rename_with_clusters_lines_up_in_a_stack() {
 fn pane_rename_with_clusters_lines_up_in_a_floating_pane() {
     let mut zellij = start_zellij_with_grapheme_aware_host("");
     claim_first_terminal_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'f']);
     let floating = zellij.expect_pty_spawn();
     floating.output(PROMPT);
     zellij.wait_until("floating pane opened", |grid_snapshot| {
-        grid_snapshot.contains("PIN [ ]") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("PIN [ ]") && grid_snapshot.workspace_interface_appears()
     });
     rename_focused_pane_by_typing(&zellij);
     let grid_snapshot = wait_for_renamed_pane(&zellij, true);
@@ -1393,12 +1389,11 @@ fn tab_names_with_clusters_keep_tab_widths_and_click_regions() {
     zellij.wait_until("first tab content rendered", |grid_snapshot| {
         grid_snapshot.contains("first-tab-content")
     });
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('n'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'c']);
     let second = zellij.expect_pty_spawn();
     second.output(b"$ second-tab-content");
     zellij.wait_until("second tab opened", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && grid_snapshot.contains("second-tab-content")
             && grid_snapshot.contains("Tab #2")
     });
@@ -1419,7 +1414,8 @@ fn tab_names_with_clusters_keep_tab_widths_and_click_regions() {
     let grid_snapshot = zellij.wait_until(
         "the renamed tab selected by clicking its name",
         |grid_snapshot| {
-            grid_snapshot.contains("first-tab-content")
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+                && grid_snapshot.contains("first-tab-content")
                 && !grid_snapshot.contains("second-tab-content")
         },
     );
@@ -1427,26 +1423,27 @@ fn tab_names_with_clusters_keep_tab_widths_and_click_regions() {
     let grid_snapshot = zellij.wait_until(
         "the tab to the right of the renamed tab selected",
         |grid_snapshot| {
-            grid_snapshot.contains("second-tab-content")
+            grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+                && grid_snapshot.contains("second-tab-content")
                 && !grid_snapshot.contains("first-tab-content")
         },
     );
     click_on_offset(&zellij, &grid_snapshot, 0, &cli_name_shown, 3);
     zellij.wait_until("back on the renamed tab", |grid_snapshot| {
-        grid_snapshot.contains("first-tab-content") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("first-tab-content")
+            && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
     });
 
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b',']);
     zellij.wait_until("rename tab mode active", |grid_snapshot| {
-        grid_snapshot.contains("RENAMING TAB")
+        grid_snapshot.contains("RENAME TAB")
     });
     type_text(&zellij, TYPED_NAME);
     zellij.send_stdin(&BACKSPACE);
     zellij.send_stdin(&keys::ENTER);
     let grid_snapshot = zellij.wait_until("tab renamed by typing", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
-            && !grid_snapshot.contains("RENAMING TAB")
+        grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+            && !grid_snapshot.contains("RENAME TAB")
             && !grid_snapshot.contains("Rename tab ")
             && grid_snapshot
                 .lines()
@@ -1460,8 +1457,8 @@ fn tab_names_with_clusters_keep_tab_widths_and_click_regions() {
         |grid_snapshot| {
             grid_snapshot.contains("second-tab-content")
                 && !grid_snapshot.contains("first-tab-content")
-                && grid_snapshot.status_bar_appears()
-                && !grid_snapshot.contains("RENAMING TAB")
+                && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
+                && !grid_snapshot.contains("RENAME TAB")
                 && !grid_snapshot.contains("Rename tab ")
                 && grid_snapshot
                     .lines()
@@ -1479,9 +1476,9 @@ fn tab_names_with_clusters_keep_tab_widths_and_click_regions() {
 }
 
 #[test]
-fn the_compact_bar_cuts_a_too_wide_active_tab_with_an_ellipsis() {
+fn the_top_bar_cuts_a_too_wide_active_tab_on_a_cluster_boundary() {
     let mut zellij = TestRunner::new(TERMINAL_SIZE)
-        .with_layout(LayoutInfo::BuiltIn("compact".to_owned()))
+        .with_layout(LayoutInfo::BuiltIn("tab-bar".to_owned()))
         .with_host_terminal(HostTerminal::GraphemeClusterAware(2))
         .start();
     zellij.wait_until_raw_output(
@@ -1490,7 +1487,7 @@ fn the_compact_bar_cuts_a_too_wide_active_tab_with_an_ellipsis() {
     );
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
-    zellij.wait_until("compact bar rendered", |grid_snapshot| {
+    zellij.wait_until("top bar rendered", |grid_snapshot| {
         grid_snapshot.contains("NORMAL") && grid_snapshot.contains("Tab #1")
     });
 
@@ -1498,13 +1495,13 @@ fn the_compact_bar_cuts_a_too_wide_active_tab_with_an_ellipsis() {
         name: format!("LONG{}TAIL", FAMILY.repeat(70)),
         tab_id: Some(0),
     });
-    let grid_snapshot = zellij.wait_until("compact bar cut the active tab", |grid_snapshot| {
+    let grid_snapshot = zellij.wait_until("top bar cut the active tab", |grid_snapshot| {
         grid_snapshot
             .lines()
-            .last()
+            .first()
             .is_some_and(|bar| bar.contains("LONG") && bar.contains('\u{2026}'))
     });
-    let bar = grid_snapshot.lines().last().cloned().unwrap();
+    let bar = grid_snapshot.lines().first().cloned().unwrap();
     assert!(
         !bar.contains("TAIL"),
         "the end of the too-wide name must be cut, got {:?}",
@@ -1517,7 +1514,7 @@ fn the_compact_bar_cuts_a_too_wide_active_tab_with_an_ellipsis() {
     );
     assert!(
         columns_in_grapheme_mode(bar.trim_end()) <= TERMINAL_SIZE.cols,
-        "the compact bar must fit the screen, got {:?}",
+        "the top bar must fit the screen, got {:?}",
         bar
     );
     assert_snapshot!(normalized(&grid_snapshot));
@@ -1578,7 +1575,7 @@ fn a_watcher_renders_clusters() {
     terminal.disable_echo();
     let watcher = zellij.attach_watcher(TERMINAL_SIZE);
     watcher.wait_until("watcher connected", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
 
     let line = format!(

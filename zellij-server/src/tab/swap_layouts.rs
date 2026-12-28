@@ -17,7 +17,7 @@ pub struct SwapLayouts {
     current_tiled_layout_position: usize,
     is_floating_damaged: bool,
     is_tiled_damaged: bool,
-    display_area: Rc<RefCell<Size>>, // includes all panes (including eg. the status bar and tab bar in the default layout)
+    display_area: Rc<RefCell<Size>>, // includes terminal panes and plugin UI panes such as the tab bar and sidebar
 }
 
 impl SwapLayouts {

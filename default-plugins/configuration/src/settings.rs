@@ -11,7 +11,6 @@ pub enum Category {
     Attention,
     Notifications,
     Sessions,
-    ZellijTerminal,
     Advanced,
     Themes,
     Borders,
@@ -21,7 +20,7 @@ pub enum Category {
     PluginsAndEnvironment,
 }
 
-pub const CATEGORIES: [Category; 11] = [
+pub const CATEGORIES: [Category; 10] = [
     Category::General,
     Category::Appearance,
     Category::Keyboard,
@@ -31,7 +30,6 @@ pub const CATEGORIES: [Category; 11] = [
     Category::Attention,
     Category::Notifications,
     Category::Sessions,
-    Category::ZellijTerminal,
     Category::Advanced,
 ];
 
@@ -43,9 +41,6 @@ pub const SUB_PAGES: [Category; 6] = [
     Category::ContextMenu,
     Category::PluginsAndEnvironment,
 ];
-
-pub const ZELLIJ_TERMINAL_NOTE: &str =
-    "These settings only apply when Tessera runs in its own terminal app (tessera terminal).";
 
 impl Category {
     pub fn title(&self) -> &'static str {
@@ -59,7 +54,6 @@ impl Category {
             Category::Attention => "Attention",
             Category::Notifications => "Notifications",
             Category::Sessions => "Sessions",
-            Category::ZellijTerminal => "Tessera terminal",
             Category::Advanced => "Advanced",
             Category::Themes => "Themes",
             Category::Borders => "Pane borders",
@@ -82,10 +76,6 @@ impl Category {
             .collect()
     }
     pub fn from_slug(slug: &str) -> Option<Category> {
-        // Retain links supplied by existing layouts and native components.
-        if slug == "zellij_terminal" {
-            return Some(Category::ZellijTerminal);
-        }
         CATEGORIES
             .iter()
             .chain(SUB_PAGES.iter())
@@ -183,9 +173,7 @@ pub enum Scope {
 pub enum TextCheck {
     AnyText,
     Path,
-    KeyList,
     Key,
-    WordList,
     Colour,
 }
 
@@ -195,31 +183,9 @@ pub enum SettingKind {
     OptionalToggle,
     Choice(&'static [&'static str]),
     OptionalChoice(&'static [&'static str]),
-    Theme {
-        can_be_unset: bool,
-    },
+    Theme { can_be_unset: bool },
     Text(TextCheck),
-    Number {
-        min: i64,
-        max: i64,
-        step: i64,
-    },
-    Decimal {
-        min: i64,
-        max: i64,
-        step: i64,
-        decimals: u32,
-    },
-    OptionalNumber {
-        min: i64,
-        max: i64,
-        step: i64,
-    },
-    /// A font family picked from the installed ones; `unset` labels the
-    /// choice that leaves it unset.
-    FontFamily {
-        unset: &'static str,
-    },
+    Number { min: i64, max: i64, step: i64 },
     Keybindings,
     Mousebindings,
     Block,
@@ -236,8 +202,6 @@ pub struct SettingInfo {
 }
 
 pub const UNSET_CHOICE: &str = "(not set)";
-pub const BUNDLED_FONT: &str = "(bundled font)";
-pub const SAME_AS_FONT: &str = "(same as Font)";
 pub const MISSING_SUFFIX: &str = " (missing)";
 
 pub fn option_value(label: &str) -> &str {
@@ -295,7 +259,10 @@ pub fn danger_warning(key: SettingKey) -> Option<&'static str> {
 }
 
 pub fn is_hidden(key: SettingKey) -> bool {
-    matches!(key, SettingKey::ClientAsyncWorkerTasks)
+    matches!(
+        key,
+        SettingKey::ClientAsyncWorkerTasks | SettingKey::DefaultMode
+    )
 }
 
 fn describe_entry(key: SettingKey) -> SettingInfo {
@@ -335,6 +302,13 @@ fn describe_entry(key: SettingKey) -> SettingInfo {
         SettingKey::SimplifiedUi => info(
             "Simplified UI",
             "Avoid arrow glyphs for fonts that lack them",
+            Toggle,
+            "false",
+            Everyone,
+        ),
+        SettingKey::ReconnectToPreviousSession => info(
+            "Reconnect to previous session",
+            "Return to a prior local session after disconnection or closure; Quit and Detach still exit",
             Toggle,
             "false",
             Everyone,
@@ -715,135 +689,58 @@ fn describe_entry(key: SettingKey) -> SettingInfo {
             "false",
             Everyone,
         ),
-        SettingKey::AttentionTrayIcon => info(
-            "Tray icon",
-            "Show the desktop app's icon in the tray or menu bar (sessions and notifications continue when hidden)",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
         SettingKey::AttentionEnabled => info(
             "Attention Features",
-            "Track what panes need (approval, failures, finished commands) and show it: markers, the inbox, the session card, the session indicator, the tray badge and desktop notifications. When off, every other Attention and Notifications setting has no effect",
+            "Track what panes need (approval, failures, finished commands) and show it: markers, Status, the session card, the session indicator and host terminal notifications. When off, every other Attention and Notifications setting has no effect",
             Toggle,
             "true",
-            OnlyYou,
-        ),
-        SettingKey::AttentionPopupNeedsYou => info(
-            "Needs you pop-ups",
-            "Show a desktop notification when something needs you",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::AttentionPopupFailed => info(
-            "Failed pop-ups",
-            "Show a desktop notification when a command fails",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::AttentionPopupDone => info(
-            "Done pop-ups",
-            "Show a desktop notification when a long command finishes",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::AttentionBadgeNeedsYou => info(
-            "Needs you badge",
-            "Count items that need you on the tray icon",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::AttentionBadgeFailed => info(
-            "Failed badge",
-            "Count failed commands on the tray icon",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::AttentionBadgeDone => info(
-            "Done badge",
-            "Count finished commands on the tray icon",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::AttentionBadgeWorking => info(
-            "Working badge",
-            "Count working programs on the tray icon",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::AttentionBadgeQuiet => info(
-            "Gone quiet badge",
-            "Count panes that went quiet on the tray icon",
-            Toggle,
-            "false",
-            OnlyYou,
-        ),
-        SettingKey::AttentionBadgeNewOutput => info(
-            "New output badge",
-            "Count panes with unseen output on the tray icon",
-            Toggle,
-            "false",
             OnlyYou,
         ),
         SettingKey::AttentionBadgeColorNeedsYou => info(
             "Needs you colour",
-            "Tray badge colour for items that need you; not set uses orange",
+            "Status badge colour for items that need you; not set uses orange",
             Text(TextCheck::Colour),
             "#ff8c00",
             OnlyYou,
         ),
         SettingKey::AttentionBadgeColorFailed => info(
             "Failed colour",
-            "Tray badge colour for failed commands; not set uses red",
+            "Status badge colour for failed commands; not set uses red",
             Text(TextCheck::Colour),
             "#e5484d",
             OnlyYou,
         ),
         SettingKey::AttentionBadgeColorDone => info(
             "Done colour",
-            "Tray badge colour for finished commands; not set uses green",
+            "Status badge colour for finished commands; not set uses green",
             Text(TextCheck::Colour),
             "#30a46c",
             OnlyYou,
         ),
         SettingKey::AttentionBadgeColorWorking => info(
             "Working colour",
-            "Tray badge colour for working programs; not set uses blue",
+            "Status badge colour for working programs; not set uses blue",
             Text(TextCheck::Colour),
             "#3e82f7",
             OnlyYou,
         ),
         SettingKey::AttentionBadgeColorQuiet => info(
             "Gone quiet colour",
-            "Tray badge colour for panes that went quiet; not set uses gray",
+            "Status badge colour for panes that went quiet; not set uses gray",
             Text(TextCheck::Colour),
             "#8b8d98",
             OnlyYou,
         ),
         SettingKey::AttentionBadgeColorNewOutput => info(
             "New output colour",
-            "Tray badge colour for panes with unseen output; not set uses teal",
+            "Status badge colour for panes with unseen output; not set uses teal",
             Text(TextCheck::Colour),
             "#12a594",
             OnlyYou,
         ),
-        SettingKey::AttentionNotificationDetails => info(
-            "Notification details",
-            "Show program and command text in desktop notifications",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
         SettingKey::AttentionStartupCard => info(
-            "Inbox card at startup",
-            "When to show the inbox card as a session starts or you reattach: when something needs you, always when other sessions run, or never",
+            "Status card at startup",
+            "When to show the Status card as a session starts or you reattach: when something needs you, always when other sessions run, or never",
             Choice(&["attention", "always", "never"]),
             "attention",
             Everyone,
@@ -865,14 +762,7 @@ fn describe_entry(key: SettingKey) -> SettingInfo {
         SettingKey::BarsHiddenOnStart => info(
             "Bars hidden on start",
             "Bars a new session starts with hidden",
-            Choice(&[
-                "none",
-                "all",
-                "tab-bar",
-                "status-bar",
-                "compact-bar",
-                "tab-bar,status-bar",
-            ]),
+            Choice(&["none", "all", "sidebar", "tab-bar"]),
             "none",
             Everyone,
         ),
@@ -1107,7 +997,7 @@ fn describe_entry(key: SettingKey) -> SettingInfo {
         ),
         SettingKey::ShowSetupScreen => info(
             "Setup screen",
-            "Offer desktop integration when a session starts",
+            "Offer the keybinding preset chooser when Tessera creates a config file",
             Toggle,
             "true",
             Everyone,
@@ -1144,605 +1034,10 @@ fn describe_entry(key: SettingKey) -> SettingInfo {
             "4",
             Everyone,
         ),
-        SettingKey::TerminalFont => info(
-            "Font",
-            "Font family, chosen from the monospaced fonts installed on this computer",
-            FontFamily {
-                unset: BUNDLED_FONT,
-            },
-            "bundled font",
-            OnlyYou,
-        ),
-        SettingKey::TerminalFontBold => info(
-            "Bold font",
-            "Font family for bold text in place of the Font's own bold",
-            FontFamily {
-                unset: SAME_AS_FONT,
-            },
-            "same as Font",
-            OnlyYou,
-        ),
-        SettingKey::TerminalFontItalic => info(
-            "Italic font",
-            "Font family for italic text in place of the Font's own italic",
-            FontFamily {
-                unset: SAME_AS_FONT,
-            },
-            "same as Font",
-            OnlyYou,
-        ),
-        SettingKey::TerminalFontBoldItalic => info(
-            "Bold italic font",
-            "Font family for bold italic text in place of the Font's own bold italic",
-            FontFamily {
-                unset: SAME_AS_FONT,
-            },
-            "same as Font",
-            OnlyYou,
-        ),
-        SettingKey::TerminalFontSize => info(
-            "Font size",
-            "Font size in points",
-            Decimal {
-                min: 10,
-                max: 2000,
-                step: 10,
-                decimals: 1,
-            },
-            "12",
-            OnlyYou,
-        ),
-        SettingKey::TerminalFontWeight => info(
-            "Font weight",
-            "Weight of regular text, from 100 (thin) to 900 (black); the bundled font has only regular and bold, so it turns bold above 500",
-            Number {
-                min: 100,
-                max: 900,
-                step: 100,
-            },
-            "400",
-            OnlyYou,
-        ),
-        SettingKey::TerminalSystemFonts => info(
-            "System fonts",
-            "Use fonts installed on this computer for characters the chosen font lacks",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalLigatures => info(
-            "Ligatures",
-            "Join character sequences into ligatures when the font has them",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalFontFeatures => info(
-            "Font features",
-            "OpenType features separated by commas, eg. ss01, -calt",
-            Text(TextCheck::WordList),
-            "none",
-            OnlyYou,
-        ),
-        SettingKey::TerminalCursorStyle => info(
-            "Cursor style",
-            "Cursor shape; not set lets programs choose",
-            OptionalChoice(&["block", "bar", "underline"]),
-            "not set",
-            OnlyYou,
-        ),
-        SettingKey::TerminalCursorBlink => info(
-            "Cursor blink",
-            "Blink the cursor; not set lets programs choose",
-            OptionalToggle,
-            "not set",
-            OnlyYou,
-        ),
-        SettingKey::TerminalCursorUnfocusedHollow => info(
-            "Hollow cursor when unfocused",
-            "Draw the cursor as an outline while the window is not focused",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalTerminalRequests => info(
-            "Commands from other apps",
-            "Where a command opens when another app uses Tessera as its terminal (tessera terminal -e)",
-            Choice(&["new_session", "existing_session"]),
-            "new_session",
-            OnlyYou,
-        ),
-        SettingKey::TerminalStartupMode => info(
-            "Startup mode",
-            "How the window opens",
-            Choice(&["remember", "windowed", "maximized", "fullscreen"]),
-            "remember",
-            OnlyYou,
-        ),
-        SettingKey::TerminalInitialColumns => info(
-            "Initial columns",
-            "Width of a new window in characters; 0 fits the screen",
-            OptionalNumber {
-                min: 2,
-                max: 1000,
-                step: 10,
-            },
-            "0 (fit the screen)",
-            OnlyYou,
-        ),
-        SettingKey::TerminalInitialRows => info(
-            "Initial rows",
-            "Height of a new window in lines; 0 fits the screen",
-            OptionalNumber {
-                min: 2,
-                max: 1000,
-                step: 5,
-            },
-            "0 (fit the screen)",
-            OnlyYou,
-        ),
-        SettingKey::TerminalOpacity => info(
-            "Opacity",
-            "Window opacity from 0 (clear) to 1 (solid)",
-            Decimal {
-                min: 0,
-                max: 100,
-                step: 10,
-                decimals: 2,
-            },
-            "1",
-            OnlyYou,
-        ),
-        SettingKey::TerminalOpacityMode => info(
-            "Opacity applies to",
-            "Make only the background see-through, or everything",
-            Choice(&["background", "everything"]),
-            "background",
-            OnlyYou,
-        ),
-        SettingKey::TerminalBlur => info(
-            "Blur behind",
-            "Blur what shows through a see-through window",
-            Toggle,
-            "false",
-            OnlyYou,
-        ),
-        SettingKey::TerminalTitlebarTheme => info(
-            "Titlebar theme",
-            "Light or dark titlebar, or follow the system",
-            Choice(&["system", "light", "dark"]),
-            "system",
-            OnlyYou,
-        ),
-        SettingKey::TerminalWindowDecorations => info(
-            "Window titlebar",
-            "Show the titlebar and borders of the window (takes effect in new windows)",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalPadding => info(
-            "Padding",
-            "Space around the text on all sides, in pixels",
-            Decimal {
-                min: 0,
-                max: 10_000,
-                step: 10,
-                decimals: 1,
-            },
-            "0",
-            OnlyYou,
-        ),
-        SettingKey::TerminalPaddingTop => info(
-            "Padding top",
-            "Space above the text, in pixels",
-            Decimal {
-                min: 0,
-                max: 10_000,
-                step: 10,
-                decimals: 1,
-            },
-            "same as padding",
-            OnlyYou,
-        ),
-        SettingKey::TerminalPaddingRight => info(
-            "Padding right",
-            "Space right of the text, in pixels",
-            Decimal {
-                min: 0,
-                max: 10_000,
-                step: 10,
-                decimals: 1,
-            },
-            "same as padding",
-            OnlyYou,
-        ),
-        SettingKey::TerminalPaddingBottom => info(
-            "Padding bottom",
-            "Space below the text, in pixels",
-            Decimal {
-                min: 0,
-                max: 10_000,
-                step: 10,
-                decimals: 1,
-            },
-            "same as padding",
-            OnlyYou,
-        ),
-        SettingKey::TerminalPaddingLeft => info(
-            "Padding left",
-            "Space left of the text, in pixels",
-            Decimal {
-                min: 0,
-                max: 10_000,
-                step: 10,
-                decimals: 1,
-            },
-            "same as padding",
-            OnlyYou,
-        ),
-        SettingKey::TerminalPaddingBalance => info(
-            "Balance padding",
-            "Share leftover space evenly around the text",
-            Toggle,
-            "false",
-            OnlyYou,
-        ),
-        SettingKey::TerminalPaddingColor => info(
-            "Padding color",
-            "Fill padding with the background, or extend the edge cells",
-            Choice(&["background", "extend"]),
-            "background",
-            OnlyYou,
-        ),
-        SettingKey::TerminalLineHeight => info(
-            "Line height",
-            "Line height as a multiple of the font's",
-            Decimal {
-                min: 50,
-                max: 300,
-                step: 5,
-                decimals: 2,
-            },
-            "1",
-            OnlyYou,
-        ),
-        SettingKey::TerminalCellWidth => info(
-            "Cell width",
-            "Character width as a multiple of the font's",
-            Decimal {
-                min: 50,
-                max: 300,
-                step: 5,
-                decimals: 2,
-            },
-            "1",
-            OnlyYou,
-        ),
-        SettingKey::TerminalBaselineOffset => info(
-            "Baseline offset",
-            "Move text up or down, in pixels",
-            Number {
-                min: -64,
-                max: 64,
-                step: 1,
-            },
-            "0",
-            OnlyYou,
-        ),
-        SettingKey::TerminalUnderlineOffset => info(
-            "Underline offset",
-            "Move underlines up or down, in pixels",
-            Number {
-                min: -64,
-                max: 64,
-                step: 1,
-            },
-            "0",
-            OnlyYou,
-        ),
-        SettingKey::TerminalUnderlineThickness => info(
-            "Underline thickness",
-            "Make underlines thicker or thinner, in pixels",
-            Number {
-                min: -64,
-                max: 64,
-                step: 1,
-            },
-            "0",
-            OnlyYou,
-        ),
-        SettingKey::TerminalMinimumContrast => info(
-            "Minimum contrast",
-            "Lighten or darken text to reach this contrast, from 1 (off) to 21",
-            Decimal {
-                min: 10,
-                max: 210,
-                step: 5,
-                decimals: 1,
-            },
-            "1",
-            OnlyYou,
-        ),
-        SettingKey::TerminalSmoothScrolling => info(
-            "Smooth scrolling",
-            "Animate scrolling",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalScrollAnimationDuration => info(
-            "Scroll animation (ms)",
-            "Length of the scroll animation in milliseconds",
-            Number {
-                min: 1,
-                max: 1000,
-                step: 10,
-            },
-            "100",
-            OnlyYou,
-        ),
-        SettingKey::TerminalScrollMomentum => info(
-            "Scroll momentum",
-            "Keep scrolling briefly after a touchpad flick",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalScrollMomentumFriction => info(
-            "Momentum friction",
-            "How quickly momentum scrolling slows down, from 0.5 to 10",
-            Decimal {
-                min: 5,
-                max: 100,
-                step: 5,
-                decimals: 1,
-            },
-            "2",
-            OnlyYou,
-        ),
-        SettingKey::TerminalBell => info(
-            "Bell",
-            "What the window does when a program rings the bell",
-            Choice(&["visual", "audible", "both", "none"]),
-            "visual",
-            OnlyYou,
-        ),
-        SettingKey::TerminalOpenLinks => info(
-            "Open links",
-            "Open links with a click (hold Shift when the pane's program uses the mouse)",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalOpenLinksWithShift => info(
-            "Open links with Shift+click",
-            "Shift+click opens links in every pane",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalShiftDragSelects => info(
-            "Shift+drag selects",
-            "Shift+drag marks any text in the window, including bars and frames, for the copy keys",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalReuseSessionWindows => info(
-            "One window per session",
-            "Switching to a session that already has a window brings that window forward and closes this one",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalMiddleClickPaste => info(
-            "Middle-click paste",
-            "Paste with the middle mouse button",
-            Toggle,
-            "true",
-            OnlyYou,
-        ),
-        SettingKey::TerminalAllowRemoteClipboardRead => info(
-            "Remote sessions can read the clipboard",
-            "Let programs in a session on another machine read this computer's clipboard",
-            Toggle,
-            "false",
-            OnlyYou,
-        ),
-        SettingKey::TerminalHidePointerWhileTyping => info(
-            "Hide pointer while typing",
-            "Hide the mouse pointer until it moves again",
-            Toggle,
-            "false",
-            OnlyYou,
-        ),
-        SettingKey::TerminalMacosOptionAsAlt => info(
-            "Option as Alt (macOS)",
-            "Which Option keys act as Alt",
-            Choice(&["left", "right", "both", "none"]),
-            "left",
-            OnlyYou,
-        ),
-        SettingKey::TerminalPasteKeys => info(
-            "Paste keys",
-            "Keys that paste, separated by commas, eg. Ctrl Shift v, Shift Insert",
-            Text(TextCheck::KeyList),
-            "Ctrl Shift v, Shift Insert",
-            OnlyYou,
-        ),
-        SettingKey::TerminalCopyKeys => info(
-            "Copy keys",
-            "Keys that copy the Shift+drag selection, separated by commas",
-            Text(TextCheck::KeyList),
-            "Ctrl Shift c",
-            OnlyYou,
-        ),
-        SettingKey::TerminalZoomInKeys => info(
-            "Zoom in keys",
-            "Keys that make text larger, separated by commas",
-            Text(TextCheck::KeyList),
-            "Ctrl =, Ctrl +",
-            OnlyYou,
-        ),
-        SettingKey::TerminalZoomOutKeys => info(
-            "Zoom out keys",
-            "Keys that make text smaller, separated by commas",
-            Text(TextCheck::KeyList),
-            "Ctrl -",
-            OnlyYou,
-        ),
-        SettingKey::TerminalZoomResetKeys => info(
-            "Zoom reset keys",
-            "Keys that reset the text size, separated by commas",
-            Text(TextCheck::KeyList),
-            "Ctrl 0",
-            OnlyYou,
-        ),
-        SettingKey::TerminalFullscreenKeys => info(
-            "Fullscreen keys",
-            "Keys that toggle fullscreen, separated by commas",
-            Text(TextCheck::KeyList),
-            "F11",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorForeground => info(
-            "Foreground",
-            "Text color; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBackground => info(
-            "Background",
-            "Background color; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorCursor => info(
-            "Cursor",
-            "Cursor color; not set uses the text color",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBlack => info(
-            "Black",
-            "Terminal color black; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorRed => info(
-            "Red",
-            "Terminal color red; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorGreen => info(
-            "Green",
-            "Terminal color green; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorYellow => info(
-            "Yellow",
-            "Terminal color yellow; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBlue => info(
-            "Blue",
-            "Terminal color blue; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorMagenta => info(
-            "Magenta",
-            "Terminal color magenta; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorCyan => info(
-            "Cyan",
-            "Terminal color cyan; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorWhite => info(
-            "White",
-            "Terminal color white; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBrightBlack => info(
-            "Bright black",
-            "Terminal color bright black; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBrightRed => info(
-            "Bright red",
-            "Terminal color bright red; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBrightGreen => info(
-            "Bright green",
-            "Terminal color bright green; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBrightYellow => info(
-            "Bright yellow",
-            "Terminal color bright yellow; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBrightBlue => info(
-            "Bright blue",
-            "Terminal color bright blue; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBrightMagenta => info(
-            "Bright magenta",
-            "Terminal color bright magenta; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBrightCyan => info(
-            "Bright cyan",
-            "Terminal color bright cyan; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
-        SettingKey::TerminalColorBrightWhite => info(
-            "Bright white",
-            "Terminal color bright white; not set uses the theme",
-            Text(TextCheck::Colour),
-            "from theme",
-            OnlyYou,
-        ),
     }
 }
 
-pub const SECTION_ORDER: [&str; 43] = [
+pub const SECTION_ORDER: [&str; 31] = [
     "Startup",
     "Quitting",
     "Starting points",
@@ -1769,22 +1064,10 @@ pub const SECTION_ORDER: [&str; 43] = [
     "Outside Tessera",
     "Timing",
     "Delivery",
-    "Desktop pop-ups",
-    "Tray badge",
-    "Tray badge colours",
+    "Status badge colours",
     "Session name",
     "Resurrection",
     "Behaviour",
-    "Font",
-    "Cursor",
-    "Window",
-    "Padding",
-    "Spacing",
-    "Scrolling",
-    "Window behaviour",
-    "Shortcuts",
-    "Text and cursor",
-    "Terminal colors",
     "Remote sessions",
 ];
 
@@ -1795,7 +1078,7 @@ pub fn placement(key: SettingKey) -> (Category, &'static str) {
     use SettingKey::*;
     match key {
         ShowStartupTips | ShowReleaseNotes | ShowSetupScreen => (C::General, "Startup"),
-        OnQuit | OnForceClose => (C::General, "Quitting"),
+        OnQuit | OnForceClose | ReconnectToPreviousSession => (C::General, "Quitting"),
         DefaultShell | DefaultCwd | DefaultLayout => (C::General, "Starting points"),
         NestedSessionHandling => (C::General, "Nested sessions"),
         Theme | ThemeDark | ThemeLight | ExplicitThemeHue => (C::Appearance, "Theme"),
@@ -1842,24 +1125,13 @@ pub fn placement(key: SettingKey) -> (Category, &'static str) {
             (C::Attention, "Inside Tessera")
         },
         AttentionHostStatus => (C::Attention, "Outside Tessera"),
-        HostNotificationProtocol | AttentionTrayIcon | AttentionNotificationDetails => {
-            (C::Notifications, "Delivery")
-        },
-        AttentionPopupNeedsYou | AttentionPopupFailed | AttentionPopupDone => {
-            (C::Notifications, "Desktop pop-ups")
-        },
-        AttentionBadgeNeedsYou
-        | AttentionBadgeFailed
-        | AttentionBadgeDone
-        | AttentionBadgeWorking
-        | AttentionBadgeQuiet
-        | AttentionBadgeNewOutput => (C::Notifications, "Tray badge"),
+        HostNotificationProtocol => (C::Notifications, "Delivery"),
         AttentionBadgeColorNeedsYou
         | AttentionBadgeColorFailed
         | AttentionBadgeColorDone
         | AttentionBadgeColorWorking
         | AttentionBadgeColorQuiet
-        | AttentionBadgeColorNewOutput => (C::Notifications, "Tray badge colours"),
+        | AttentionBadgeColorNewOutput => (C::Notifications, "Status badge colours"),
         AttentionIdleRule
         | AttentionDoneThresholdSecs
         | AttentionTrackCommands
@@ -1872,78 +1144,6 @@ pub fn placement(key: SettingKey) -> (Category, &'static str) {
         | SerializationInterval
         | PostCommandDiscoveryHook => (C::Sessions, "Resurrection"),
         MirrorSession | DisableSessionMetadata => (C::Sessions, "Behaviour"),
-        TerminalFont
-        | TerminalFontBold
-        | TerminalFontItalic
-        | TerminalFontBoldItalic
-        | TerminalFontSize
-        | TerminalFontWeight
-        | TerminalSystemFonts
-        | TerminalLigatures
-        | TerminalFontFeatures => (C::ZellijTerminal, "Font"),
-        TerminalCursorStyle | TerminalCursorBlink | TerminalCursorUnfocusedHollow => {
-            (C::ZellijTerminal, "Cursor")
-        },
-        TerminalStartupMode
-        | TerminalTerminalRequests
-        | TerminalInitialColumns
-        | TerminalInitialRows
-        | TerminalOpacity
-        | TerminalOpacityMode
-        | TerminalBlur
-        | TerminalWindowDecorations
-        | TerminalTitlebarTheme => (C::ZellijTerminal, "Window"),
-        TerminalPadding
-        | TerminalPaddingTop
-        | TerminalPaddingRight
-        | TerminalPaddingBottom
-        | TerminalPaddingLeft
-        | TerminalPaddingBalance
-        | TerminalPaddingColor => (C::ZellijTerminal, "Padding"),
-        TerminalLineHeight
-        | TerminalCellWidth
-        | TerminalBaselineOffset
-        | TerminalUnderlineOffset
-        | TerminalUnderlineThickness
-        | TerminalMinimumContrast => (C::ZellijTerminal, "Spacing"),
-        TerminalSmoothScrolling
-        | TerminalScrollAnimationDuration
-        | TerminalScrollMomentum
-        | TerminalScrollMomentumFriction => (C::ZellijTerminal, "Scrolling"),
-        TerminalBell
-        | TerminalOpenLinks
-        | TerminalOpenLinksWithShift
-        | TerminalShiftDragSelects
-        | TerminalReuseSessionWindows
-        | TerminalMiddleClickPaste
-        | TerminalAllowRemoteClipboardRead
-        | TerminalHidePointerWhileTyping
-        | TerminalMacosOptionAsAlt => (C::ZellijTerminal, "Window behaviour"),
-        TerminalPasteKeys
-        | TerminalCopyKeys
-        | TerminalZoomInKeys
-        | TerminalZoomOutKeys
-        | TerminalZoomResetKeys
-        | TerminalFullscreenKeys => (C::ZellijTerminal, "Shortcuts"),
-        TerminalColorForeground | TerminalColorBackground | TerminalColorCursor => {
-            (C::ZellijTerminal, "Text and cursor")
-        },
-        TerminalColorBlack
-        | TerminalColorRed
-        | TerminalColorGreen
-        | TerminalColorYellow
-        | TerminalColorBlue
-        | TerminalColorMagenta
-        | TerminalColorCyan
-        | TerminalColorWhite
-        | TerminalColorBrightBlack
-        | TerminalColorBrightRed
-        | TerminalColorBrightGreen
-        | TerminalColorBrightYellow
-        | TerminalColorBrightBlue
-        | TerminalColorBrightMagenta
-        | TerminalColorBrightCyan
-        | TerminalColorBrightWhite => (C::ZellijTerminal, "Terminal colors"),
         ClientAsyncWorkerTasks => (C::Advanced, "Remote sessions"),
         PluginAliases | LoadPlugins | Env => (C::PluginsAndEnvironment, ""),
         Themes => (C::Themes, ""),
@@ -2096,10 +1296,6 @@ pub fn choice_label(key: SettingKey, value: &str) -> String {
     let special = match (key, value) {
         (SettingKey::OnQuit, "ask_quit") => Some("Ask, suggest quitting"),
         (SettingKey::OnQuit, "ask_detach") => Some("Ask, suggest detaching"),
-        (SettingKey::TerminalTerminalRequests, "new_session") => Some("Open a new session"),
-        (SettingKey::TerminalTerminalRequests, "existing_session") => {
-            Some("Use the current session")
-        },
         (SettingKey::HostNotificationProtocol, "osc9") => Some("OSC 9"),
         (SettingKey::HostNotificationProtocol, "osc99") => Some("OSC 99"),
         (SettingKey::AttentionIdleRule, "all") => Some("All panes"),
@@ -2107,9 +1303,7 @@ pub fn choice_label(key: SettingKey, value: &str) -> String {
         (SettingKey::BarsHiddenOnStart, "none") => Some("No bars"),
         (SettingKey::BarsHiddenOnStart, "all") => Some("All bars"),
         (SettingKey::BarsHiddenOnStart, "tab-bar") => Some("Tab bar"),
-        (SettingKey::BarsHiddenOnStart, "status-bar") => Some("Status bar"),
-        (SettingKey::BarsHiddenOnStart, "compact-bar") => Some("Compact bar"),
-        (SettingKey::BarsHiddenOnStart, "tab-bar,status-bar") => Some("Tab bar and status bar"),
+        (SettingKey::BarsHiddenOnStart, "sidebar") => Some("Sidebar"),
         _ => None,
     };
     if let Some(label) = special {
@@ -2141,16 +1335,6 @@ pub fn needs_attention(key: SettingKey) -> bool {
         )
 }
 
-pub fn inherits_from(key: SettingKey) -> Option<SettingKey> {
-    match key {
-        SettingKey::TerminalPaddingTop
-        | SettingKey::TerminalPaddingRight
-        | SettingKey::TerminalPaddingBottom
-        | SettingKey::TerminalPaddingLeft => Some(SettingKey::TerminalPadding),
-        _ => None,
-    }
-}
-
 pub fn check_text(check: TextCheck, text: &str) -> Result<(), String> {
     match check {
         TextCheck::AnyText => Ok(()),
@@ -2161,35 +1345,12 @@ pub fn check_text(check: TextCheck, text: &str) -> Result<(), String> {
                 Ok(())
             }
         },
-        TextCheck::KeyList => {
-            let keys = split_setting_list(text);
-            if keys.is_empty() {
-                return Err("List at least one key".to_owned());
-            }
-            match keys
-                .iter()
-                .find(|key| key.parse::<KeyWithModifier>().is_err())
-            {
-                Some(bad) => Err(format!("{} is not a key, eg. Ctrl Shift v", bad)),
-                None => Ok(()),
-            }
-        },
         TextCheck::Key => match LiveViewReleaseGesture::parse(text) {
             Some(_) => Ok(()),
             None => Err(format!(
                 "{} is not a key, eg. Esc Esc or Ctrl Alt Home",
                 text.trim()
             )),
-        },
-        TextCheck::WordList => {
-            if split_setting_list(text)
-                .iter()
-                .any(|word| word.chars().any(|c| c.is_whitespace() || c.is_control()))
-            {
-                Err("Separate the entries with a comma and a space".to_owned())
-            } else {
-                Ok(())
-            }
         },
         TextCheck::Colour => match parse_hex_colour(text.trim()) {
             Some(_) => Ok(()),
@@ -2244,18 +1405,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_offer_host_terminal_notifications_without_native_terminal_pages() {
+        assert!(search_settings("notification protocol")
+            .contains(&SettingKey::HostNotificationProtocol));
+        assert_eq!(Category::from_slug("tessera_terminal"), None);
+        assert!(search_settings("tray icon").is_empty());
+    }
+
+    #[test]
     fn pages_linked_from_the_release_notes_can_be_found_by_name() {
-        assert_eq!(
-            Category::from_slug("tessera_terminal"),
-            Some(Category::ZellijTerminal)
-        );
         assert_eq!(
             Category::from_slug("notifications"),
             Some(Category::Notifications)
-        );
-        assert_eq!(
-            Category::from_slug("zellij_terminal"),
-            Some(Category::ZellijTerminal)
         );
         assert_eq!(
             Category::from_slug("right_click_menu"),
@@ -2297,9 +1458,7 @@ mod tests {
                 key
             );
             match info.kind {
-                SettingKind::Number { min, max, step }
-                | SettingKind::Decimal { min, max, step, .. }
-                | SettingKind::OptionalNumber { min, max, step } => {
+                SettingKind::Number { min, max, step } => {
                     assert!(min < max && step > 0, "{} has bad limits", key)
                 },
                 SettingKind::Choice(choices) | SettingKind::OptionalChoice(choices) => {
@@ -2319,13 +1478,7 @@ mod tests {
                 SettingKind::Toggle | SettingKind::OptionalToggle => {
                     key.value_shape() == SettingValueShape::Flag
                 },
-                SettingKind::Number { .. } | SettingKind::OptionalNumber { .. } => {
-                    key.value_shape() == SettingValueShape::Number
-                },
-                SettingKind::Decimal { .. } => key.value_shape() == SettingValueShape::Decimal,
-                SettingKind::Text(TextCheck::KeyList) | SettingKind::Text(TextCheck::WordList) => {
-                    key.value_shape() == SettingValueShape::List
-                },
+                SettingKind::Number { .. } => key.value_shape() == SettingValueShape::Number,
                 SettingKind::Text(TextCheck::Colour) => {
                     key.value_shape() == SettingValueShape::Colour
                 },
@@ -2418,11 +1571,20 @@ mod tests {
             "heavy_dashed"
         );
         assert_eq!(
-            value_for_label(SettingKey::BarsHiddenOnStart, "Tab bar and status bar"),
-            "tab-bar,status-bar"
+            value_for_label(SettingKey::BarsHiddenOnStart, "Sidebar"),
+            "sidebar"
         );
         assert_eq!(value_for_label(SettingKey::DefaultMode, "Normal"), "normal");
         assert_eq!(value_for_label(SettingKey::Theme, "nord"), "nord");
+    }
+
+    #[test]
+    fn tessera_settings_offer_only_supported_bars_and_one_input_model() {
+        assert_eq!(
+            describe(SettingKey::BarsHiddenOnStart).kind,
+            SettingKind::Choice(&["none", "all", "sidebar", "tab-bar"])
+        );
+        assert!(!all_row_settings().contains(&SettingKey::DefaultMode));
     }
 
     #[test]
@@ -2466,76 +1628,11 @@ mod tests {
     }
 
     #[test]
-    fn window_values_are_checked_before_they_are_applied() {
-        assert!(check_text(TextCheck::KeyList, "Ctrl Shift v, Shift Insert").is_ok());
-        assert!(check_text(TextCheck::KeyList, "Ctrl Shift v, Nope Nope").is_err());
-        assert!(check_text(TextCheck::KeyList, "").is_err());
+    fn badge_colours_are_checked_before_they_are_applied() {
         assert!(check_text(TextCheck::Colour, "#1e1e2e").is_ok());
         assert!(check_text(TextCheck::Colour, "#abc").is_ok());
         assert!(check_text(TextCheck::Colour, "1e1e2e").is_err());
         assert_eq!(parse_hex_colour("#abc"), Some((0xaa, 0xbb, 0xcc)));
-    }
-
-    #[test]
-    fn line_height_and_cell_width_step_by_five_hundredths() {
-        for key in [
-            SettingKey::TerminalLineHeight,
-            SettingKey::TerminalCellWidth,
-        ] {
-            match describe(key).kind {
-                SettingKind::Decimal {
-                    min,
-                    max,
-                    step,
-                    decimals,
-                } => {
-                    assert_eq!(format_scaled(min, decimals), "0.5");
-                    assert_eq!(format_scaled(max, decimals), "3");
-                    assert_eq!(format_scaled(step, decimals), "0.05");
-                },
-                other => panic!("{} is edited with {:?}", key, other),
-            }
-        }
-        assert_eq!(
-            describe(SettingKey::TerminalFont).kind,
-            SettingKind::FontFamily {
-                unset: BUNDLED_FONT
-            }
-        );
-    }
-
-    #[test]
-    fn whole_window_numbers_and_opacity_use_a_stepper() {
-        assert!(matches!(
-            describe(SettingKey::TerminalFontSize).kind,
-            SettingKind::Decimal { .. }
-        ));
-        assert!(matches!(
-            describe(SettingKey::TerminalInitialColumns).kind,
-            SettingKind::OptionalNumber { .. }
-        ));
-        match describe(SettingKey::TerminalOpacity).kind {
-            SettingKind::Decimal { step, decimals, .. } => {
-                assert_eq!(format_scaled(step, decimals), "0.1")
-            },
-            other => panic!("opacity is edited with {:?}", other),
-        }
-    }
-
-    #[test]
-    fn terminal_values_are_written_inside_the_terminal_block() {
-        assert_eq!(
-            kdl_for(SettingKey::TerminalOpacity, "0.85"),
-            "terminal {\n    opacity 0.85\n}"
-        );
-        assert_eq!(
-            kdl_for(SettingKey::TerminalPasteKeys, "Ctrl Shift v, Shift Insert"),
-            "terminal {\n    paste_keys \"Ctrl Shift v\" \"Shift Insert\"\n}"
-        );
-        assert_eq!(
-            kdl_for(SettingKey::TerminalColorRed, "#ff0000"),
-            "terminal {\n    theme {\n        red \"#ff0000\"\n    }\n}"
-        );
     }
 
     #[test]

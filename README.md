@@ -5,12 +5,11 @@
 
 **Tessera is a fork of [Zellij](https://github.com/zellij-org/zellij), built on the excellent work of the Zellij authors and contributors. We gratefully acknowledge their foundational work.**
 
-Tessera is a terminal workspace with tiled, floating and stacked panes, persistent
-sessions, a session sidebar, and an optional desktop terminal. It carries this
-fork's changes forward under a distinct identity. The executable is `tessera`;
-`tessera terminal` opens the desktop terminal, and `tessera-terminal` is its launcher.
+Tessera is a workspace for your existing terminal. It provides tiled, floating
+and stacked panes, persistent sessions, and a session sidebar. Run `tessera`
+to open a workspace.
 
-[Install](#installation) · [Migration from Zellij](docs/MIGRATION.md) ·
+[User guide](docs/guide/README.md) · [Install](#installation) · [Migration from Zellij](docs/MIGRATION.md) ·
 [Contributing](CONTRIBUTING.md) · [Licensing](LICENSING.md)
 
 ## Origin of the name
@@ -50,15 +49,24 @@ See [installation and packaging](docs/THIRD_PARTY_INSTALL.md) for details.
 tessera
 tessera --session work
 tessera attach work
-tessera --new-session-with-layout sidebar
-tessera terminal
+tessera --new-session-with-layout tab-bar
+tessera --new-session-with-layout tab-bar-simple
 ```
 
-Use the on-screen keybinding help to create panes, navigate, and detach. Detaching
-keeps the session running; `tessera attach work` reconnects to the named session.
-The [sidebar](docs/sidebar.md), [contextual help](docs/contextual-keybinding-help.md),
-[window titles](docs/window-title.md), and [bar customization](CUSTOMIZATIONS.md)
-documents describe changes in this fork.
+New sessions use the [sidebar](docs/sidebar.md) by default. Choose `tab-bar` for
+powerline-style tabs at the top, or `tab-bar-simple` for plain tabs at the top.
+Each interface supports the same pane arrangements and TMUX shortcuts.
+
+Press **Ctrl+Space** to enter the command mode and see the
+[available shortcuts](docs/contextual-keybinding-help.md). Press **Ctrl+Space**
+twice to send the key to the application. To detach, press **Ctrl+Space**, then
+**d**. The session keeps running and `tessera attach work` reconnects to it.
+See [window titles](docs/window-title.md) and [bar customization](CUSTOMIZATIONS.md)
+for display options.
+
+To return to an earlier local session automatically after a disconnection or session
+closure, opt into [`reconnect_to_previous_session`](docs/session-reconnection.md).
+Deliberate Quit and Detach still return to your terminal.
 
 ## Configuration and compatibility
 
@@ -78,9 +86,8 @@ need attention. The `ZELLIJ*` environment variables, `zellij:` builtin URLs and
 some Rust API names remain intentional compatibility interfaces.
 
 Tessera's bundled UI components are statically linked Rust components. This fork
-does not load standalone WebAssembly plugins. Layout syntax and aliases for
-bundled components remain compatible; upstream plugin documentation may describe
-features unavailable here.
+does not load standalone WebAssembly plugins. See the [migration guide](docs/MIGRATION.md)
+for changes to built-in layout names, the shortcut model, and retired components.
 
 Generate shell completions and startup integration from the installed executable:
 

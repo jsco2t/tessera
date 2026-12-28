@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::str;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -74,7 +75,6 @@ use zellij_utils::input::options::{
 use zellij_utils::ipc::{ExitReason, ServerToClientMsg};
 use zellij_utils::pane_size::{PaneGeom, Size, SizeInPixels};
 use zellij_utils::shared::{clean_string_from_control_and_linebreak, detect_theme_hue};
-use zellij_utils::structured_render;
 use zellij_utils::{
     envs::set_session_name,
     input::command::TerminalAction,
@@ -98,9 +98,7 @@ use crate::session_layout_metadata::{PaneLayoutMetadata, SessionLayoutMetadata};
 
 use crate::{
     nested_guest::NestedGuestTracker,
-    output::{
-        HostKittyState, Output, RenderPayload, StructuredClientState, STRUCTURED_RENDER_DEADLINE,
-    },
+    output::{HostKittyState, Output},
     panes::kitty_graphics::{KittyHostCapability, KittyHostSupport, KittyImageStore},
     panes::sixel::SixelImageStore,
     panes::PaneId,
@@ -573,7 +571,6 @@ pub enum ScreenInstruction {
     SetKittyGraphicsSupport {
         client_id: ClientId,
         supported: bool,
-        local_media: bool,
     },
     SetKittyZlibSupport {
         client_id: ClientId,
@@ -582,24 +579,6 @@ pub enum ScreenInstruction {
     SetSixelSupport {
         client_id: ClientId,
         supported: bool,
-    },
-    SetStructuredRenderSupport {
-        client_id: ClientId,
-        supported: bool,
-        row_shifts: bool,
-    },
-    SetClipboardPasteSupport {
-        client_id: ClientId,
-        supported: bool,
-        shortcut: Option<String>,
-    },
-    PasteFromClipboard {
-        client_id: ClientId,
-        pane_id: zellij_utils::data::PaneId,
-    },
-    RenderFrameAck {
-        client_id: ClientId,
-        seq: u64,
     },
     /// A pane's Grid intercepted an app-in-pane whitelisted query; Screen
     /// assigns a token, queues the forward, and dispatches to the client.
@@ -1039,6 +1018,12 @@ pub enum ScreenInstruction {
         binding: zellij_utils::data::ContextualHelpBinding,
         response: crossbeam::channel::Sender<Option<(Vec<Action>, InputMode)>>,
     },
+    PageContextualHelp {
+        client_id: ClientId,
+        key: zellij_utils::data::KeyWithModifier,
+        response: crossbeam::channel::Sender<bool>,
+        claimed_or_cancelled: Arc<AtomicBool>,
+    },
     OpenPluginPopup {
         requesting_plugin_id: u32,
         client_id: ClientId,
@@ -1389,14 +1374,6 @@ impl From<&ScreenInstruction> for ScreenContext {
             },
             ScreenInstruction::SetKittyZlibSupport { .. } => ScreenContext::SetKittyZlibSupport,
             ScreenInstruction::SetSixelSupport { .. } => ScreenContext::SetSixelSupport,
-            ScreenInstruction::SetStructuredRenderSupport { .. } => {
-                ScreenContext::SetStructuredRenderSupport
-            },
-            ScreenInstruction::SetClipboardPasteSupport { .. } => {
-                ScreenContext::SetClipboardPasteSupport
-            },
-            ScreenInstruction::PasteFromClipboard { .. } => ScreenContext::PasteFromClipboard,
-            ScreenInstruction::RenderFrameAck { .. } => ScreenContext::RenderFrameAck,
             ScreenInstruction::ForwardHostQuery { .. } => ScreenContext::ForwardHostQuery,
             ScreenInstruction::PromptReturnedInPane { .. } => ScreenContext::PromptReturnedInPane,
             ScreenInstruction::NestedSessionMessageFromPane { .. } => {
@@ -1599,6 +1576,7 @@ impl From<&ScreenInstruction> for ScreenContext {
             ScreenInstruction::ResolveContextualHelpBinding { .. } => {
                 ScreenContext::ResolveContextualHelpBinding
             },
+            ScreenInstruction::PageContextualHelp { .. } => ScreenContext::KeyToPopup,
             ScreenInstruction::OpenSessionCard(..) => ScreenContext::OpenSessionCard,
             ScreenInstruction::TerminalInputSubmitted(..) => ScreenContext::TerminalInputSubmitted,
             ScreenInstruction::TerminalEscapePressed(..) => ScreenContext::TerminalEscapePressed,
@@ -1991,7 +1969,7 @@ fn close_prompt_request(
     ])
     .remember(CLOSE_REMEMBER_LABEL)
     .padded()
-    .title("Close this window?")
+    .title("Leave this session?")
     .placement(PromptPlacement::Center)
     .capture_all_keys(true)
 }
@@ -2033,21 +2011,6 @@ fn format_guest_modal_shortcut(keys: &[KeyWithModifier]) -> Vec<String> {
 
 /// A [`Screen`] holds multiple [`Tab`]s, each one holding multiple [`panes`](crate::client::panes).
 /// It only directly controls which tab is active, delegating the rest to the individual `Tab`.
-struct RowShiftsWhileRendering;
-
-impl RowShiftsWhileRendering {
-    fn new(enabled: bool) -> Self {
-        crate::output::set_row_shifts(enabled);
-        RowShiftsWhileRendering
-    }
-}
-
-impl Drop for RowShiftsWhileRendering {
-    fn drop(&mut self) {
-        crate::output::set_row_shifts(false);
-    }
-}
-
 pub(crate) struct Screen {
     /// A Bus for sending and receiving messages with the other threads.
     pub bus: Bus<ScreenInstruction>,
@@ -2064,12 +2027,8 @@ pub(crate) struct Screen {
     sixel_image_store: Rc<RefCell<SixelImageStore>>,
     kitty_image_store: Rc<RefCell<KittyImageStore>>,
     kitty_host_capabilities: Rc<RefCell<HashMap<ClientId, KittyHostCapability>>>,
-    kitty_local_media: Rc<RefCell<HashMap<ClientId, bool>>>,
     sixel_host_capabilities: Rc<RefCell<HashMap<ClientId, bool>>>,
     client_kitty_host_state: Rc<RefCell<HashMap<ClientId, HostKittyState>>>,
-    structured_render_clients: Rc<RefCell<HashMap<ClientId, StructuredClientState>>>,
-    render_waits_for_ack: bool,
-    clipboard_paste_clients: HashMap<ClientId, Option<String>>,
     pending_client_vte_instructions: HashMap<ClientId, Vec<String>>,
     terminal_emulator_colors: Rc<RefCell<Palette>>,
     terminal_emulator_color_codes: Rc<RefCell<HashMap<usize, String>>>,
@@ -2441,12 +2400,8 @@ impl Screen {
             sixel_image_store: Rc::new(RefCell::new(SixelImageStore::default())),
             kitty_image_store: Rc::new(RefCell::new(KittyImageStore::default())),
             kitty_host_capabilities: Rc::new(RefCell::new(HashMap::new())),
-            kitty_local_media: Rc::new(RefCell::new(HashMap::new())),
             sixel_host_capabilities: Rc::new(RefCell::new(HashMap::new())),
             client_kitty_host_state: Rc::new(RefCell::new(HashMap::new())),
-            structured_render_clients: Rc::new(RefCell::new(HashMap::new())),
-            render_waits_for_ack: false,
-            clipboard_paste_clients: HashMap::new(),
             pending_client_vte_instructions: HashMap::new(),
             style: client_attributes.style,
             connected_clients: Rc::new(RefCell::new(HashMap::new())),
@@ -3214,21 +3169,13 @@ impl Screen {
         }
     }
 
-    pub fn update_kitty_graphics_support(
-        &mut self,
-        client_id: ClientId,
-        supported: bool,
-        local_media: bool,
-    ) {
+    pub fn update_kitty_graphics_support(&mut self, client_id: ClientId, supported: bool) {
         let supported = supported && self.support_kitty_graphics_protocol;
         self.kitty_host_capabilities
             .borrow_mut()
             .entry(client_id)
             .or_default()
             .graphics = supported;
-        self.kitty_local_media
-            .borrow_mut()
-            .insert(client_id, supported && local_media);
         self.push_kitty_host_support_to_tabs();
     }
 
@@ -3239,12 +3186,6 @@ impl Screen {
             .get_mut(&client_id)
         {
             capability.zlib = supported;
-        }
-    }
-
-    fn release_kitty_host_state(&mut self, client_id: ClientId) {
-        if let Some(mut state) = self.client_kitty_host_state.borrow_mut().remove(&client_id) {
-            state.release_media();
         }
     }
 
@@ -3282,299 +3223,6 @@ impl Screen {
                 .push(vte_instruction.clone());
         }
     }
-    pub fn set_row_shift_support(&mut self, client_id: ClientId, row_shifts: bool) {
-        if let Some(state) = self
-            .structured_render_clients
-            .borrow_mut()
-            .get_mut(&client_id)
-        {
-            state.row_shifts = row_shifts;
-        }
-    }
-
-    fn row_shifts_possible(&self) -> bool {
-        if !self.watcher_clients.is_empty() {
-            return false;
-        }
-        let connected = self.connected_clients.borrow();
-        let mut clients = connected.keys();
-        let (Some(client_id), None) = (clients.next(), clients.next()) else {
-            return false;
-        };
-        self.structured_render_clients
-            .borrow()
-            .get(client_id)
-            .map(|state| state.enabled && state.row_shifts && state.in_flight.is_none())
-            .unwrap_or(false)
-    }
-
-    pub fn update_structured_render_support(&mut self, client_id: ClientId, supported: bool) {
-        if !supported {
-            self.release_structured_render_state(client_id);
-            return;
-        }
-        let size = self
-            .structured_client_viewport(client_id)
-            .unwrap_or_default();
-        {
-            let mut clients = self.structured_render_clients.borrow_mut();
-            let state = clients.entry(client_id).or_default();
-            state.enabled = true;
-            state.reset_viewport(size);
-        }
-        if let Some(watcher_state) = self.watcher_clients.get_mut(&client_id) {
-            watcher_state.set_force_render();
-        }
-        for tab in self.tabs.values_mut() {
-            tab.set_force_render();
-        }
-    }
-
-    fn structured_client_viewport(&self, client_id: ClientId) -> Option<Size> {
-        self.watcher_clients
-            .get(&client_id)
-            .map(|watcher_state| watcher_state.size())
-            .or_else(|| self.client_sizes.get(&client_id).copied())
-    }
-
-    fn sync_structured_client_viewports(&mut self) {
-        let clients = self.structured_render_clients.clone();
-        let mut clients = clients.borrow_mut();
-        for (client_id, state) in clients.iter_mut() {
-            if let Some(size) = self.structured_client_viewport(*client_id) {
-                if state.size != size {
-                    state.reset_viewport(size);
-                }
-            }
-        }
-    }
-
-    fn release_structured_delivery_for_tab(&mut self, tab_id: usize) {
-        if self.structured_render_clients.borrow().is_empty() {
-            return;
-        }
-        let followed_shows_tab = self
-            .followed_client_id
-            .and_then(|followed| self.active_tab_ids.get(&followed))
-            .map(|active| *active == tab_id)
-            .unwrap_or(false);
-        let mut released_watchers = vec![];
-        {
-            let clients = self.structured_render_clients.clone();
-            let mut clients = clients.borrow_mut();
-            for (client_id, state) in clients.iter_mut() {
-                let is_watcher = self.watcher_clients.contains_key(client_id);
-                let shows_tab = if is_watcher {
-                    followed_shows_tab
-                } else {
-                    self.active_tab_ids.get(client_id) == Some(&tab_id)
-                };
-                if !shows_tab {
-                    continue;
-                }
-                let size = state.size;
-                state.reset_viewport(size);
-                if is_watcher {
-                    released_watchers.push(*client_id);
-                }
-            }
-        }
-        if let Some(tab) = self.get_tab_by_id_mut(tab_id) {
-            tab.set_force_render();
-        }
-        for client_id in released_watchers {
-            if let Some(watcher_state) = self.watcher_clients.get_mut(&client_id) {
-                watcher_state.set_force_render();
-            }
-        }
-    }
-
-    fn pace_structured_payloads_shifted(&mut self, client_id: ClientId) {
-        if let Some(state) = self
-            .structured_render_clients
-            .borrow_mut()
-            .get_mut(&client_id)
-        {
-            let size = state.size;
-            state.reset_viewport(size);
-        }
-    }
-
-    fn pace_structured_payloads(
-        &mut self,
-        payloads: &mut HashMap<ClientId, RenderPayload>,
-    ) -> Result<()> {
-        let err_context = "failed to pace a structured render frame";
-        let structured: Vec<ClientId> = payloads
-            .iter()
-            .filter(|(_, payload)| matches!(payload, RenderPayload::Frame(_)))
-            .map(|(client_id, _)| *client_id)
-            .collect();
-        let mut abandoned = vec![];
-        let mut shifted = vec![];
-        {
-            let clients = self.structured_render_clients.clone();
-            let mut clients = clients.borrow_mut();
-            for client_id in structured {
-                let Some(state) = clients.get_mut(&client_id) else {
-                    continue;
-                };
-                let Some(RenderPayload::Frame(frame)) = payloads.get(&client_id) else {
-                    continue;
-                };
-                if state.in_flight.is_none() {
-                    let seq = structured_render::decode(frame)
-                        .map_err(|e| anyhow!("{}: {}", err_context, e))?
-                        .header()
-                        .seq;
-                    state.arm(seq);
-                    continue;
-                }
-                if state.delivery_deadline_expired() {
-                    let sideband = structured_render::decode(frame)
-                        .map(|view| view.sideband().to_vec())
-                        .unwrap_or_default();
-                    let size = state.size;
-                    state.reset_viewport(size);
-                    state.overlay.keep_sideband(&sideband);
-                    payloads.remove(&client_id);
-                    abandoned.push(client_id);
-                    continue;
-                }
-                let view = structured_render::decode(frame)
-                    .map_err(|e| anyhow!("{}: {}", err_context, e))?;
-                if !view.shifts().is_empty() {
-                    state.overlay.keep_sideband(view.sideband());
-                    payloads.remove(&client_id);
-                    abandoned.push(client_id);
-                    shifted.push(client_id);
-                    continue;
-                }
-                state.overlay.merge_frame(&view);
-                payloads.remove(&client_id);
-            }
-        }
-        if abandoned.is_empty() {
-            return Ok(());
-        }
-        for client_id in shifted {
-            self.pace_structured_payloads_shifted(client_id);
-            abandoned.retain(|abandoned_id| *abandoned_id != client_id);
-            if let Some(watcher_state) = self.watcher_clients.get_mut(&client_id) {
-                watcher_state.set_force_render();
-            }
-        }
-        for client_id in abandoned {
-            log::warn!(
-                "client {} did not acknowledge a render frame within {:?}, repainting it in full",
-                client_id,
-                STRUCTURED_RENDER_DEADLINE
-            );
-            if let Some(watcher_state) = self.watcher_clients.get_mut(&client_id) {
-                watcher_state.set_force_render();
-            }
-        }
-        for tab in self.tabs.values_mut() {
-            tab.set_force_render();
-        }
-        self.render(None)
-    }
-
-    fn handle_render_frame_ack(&mut self, client_id: ClientId, seq: u64) -> Result<()> {
-        let clients = self.structured_render_clients.clone();
-        let mut clients = clients.borrow_mut();
-        let Some(state) = clients.get_mut(&client_id) else {
-            return Ok(());
-        };
-        if state.in_flight != Some(seq) {
-            return Ok(());
-        }
-        state.last_ack_rtt = state.in_flight_since.map(|since| since.elapsed());
-        state.disarm();
-        if state.overlay.is_dirty() {
-            let next_seq = state.allocate_seq();
-            let frame = state.overlay.drain(next_seq);
-            state.arm(next_seq);
-            drop(clients);
-            let mut payloads = HashMap::new();
-            payloads.insert(client_id, RenderPayload::Frame(frame));
-            self.bus
-                .senders
-                .send_to_server(ServerInstruction::Render(Some(payloads)))
-                .context("failed to emit a paced render frame")?;
-        } else {
-            drop(clients);
-        }
-        if std::mem::take(&mut self.render_waits_for_ack) {
-            self.render_to_clients()?;
-        }
-        Ok(())
-    }
-
-    fn every_client_awaits_a_frame_ack(&self) -> bool {
-        if !self.watcher_clients.is_empty() {
-            return false;
-        }
-        let connected = self.connected_clients.borrow();
-        if connected.is_empty() {
-            return false;
-        }
-        let structured = self.structured_render_clients.borrow();
-        connected.keys().all(|client_id| {
-            structured
-                .get(client_id)
-                .map(|state| {
-                    state.enabled && state.in_flight.is_some() && !state.delivery_deadline_expired()
-                })
-                .unwrap_or(false)
-        })
-    }
-
-    fn release_structured_render_state(&mut self, client_id: ClientId) {
-        self.structured_render_clients
-            .borrow_mut()
-            .remove(&client_id);
-        self.clipboard_paste_clients.remove(&client_id);
-    }
-
-    pub fn update_clipboard_paste_support(
-        &mut self,
-        client_id: ClientId,
-        supported: bool,
-        shortcut: Option<String>,
-    ) {
-        if supported {
-            self.clipboard_paste_clients.insert(client_id, shortcut);
-        } else {
-            self.clipboard_paste_clients.remove(&client_id);
-        }
-    }
-
-    pub fn client_can_paste_from_clipboard(&self, client_id: ClientId) -> bool {
-        self.clipboard_paste_clients.contains_key(&client_id)
-    }
-
-    pub fn client_paste_shortcut(&self, client_id: ClientId) -> Option<String> {
-        self.clipboard_paste_clients
-            .get(&client_id)
-            .cloned()
-            .flatten()
-    }
-
-    fn paste_from_clipboard(&self, client_id: ClientId, pane_id: zellij_utils::data::PaneId) {
-        if !self.client_can_paste_from_clipboard(client_id) {
-            return;
-        }
-        if let Some(os_input) = &self.bus.os_input {
-            let _ = os_input.send_to_client(
-                client_id,
-                ServerToClientMsg::PasteFromClipboard {
-                    pane_id: Some(pane_id),
-                },
-            );
-        }
-    }
-
     pub fn update_sixel_support(&mut self, client_id: ClientId, supported: bool) {
         self.sixel_host_capabilities
             .borrow_mut()
@@ -4596,12 +4244,12 @@ impl Screen {
             .len()
     }
 
-    fn end_session(&mut self) {
+    fn end_session(&mut self, client_id: ClientId) {
         self.end_event_subscriptions();
         let _ = self
             .bus
             .senders
-            .send_to_server(ServerInstruction::KillSession);
+            .send_to_server(ServerInstruction::QuitSession(client_id));
     }
 
     pub fn confirm_quit(&mut self, client_id: ClientId) {
@@ -4616,7 +4264,7 @@ impl Screen {
         match self.on_quit {
             OnQuit::AskQuit => self.open_close_prompt(client_id, CLOSE_QUIT),
             OnQuit::AskDetach => self.open_close_prompt(client_id, CLOSE_DETACH),
-            OnQuit::Quit => self.end_session(),
+            OnQuit::Quit => self.end_session(client_id),
             OnQuit::Detach => self.detach_client(client_id),
         }
     }
@@ -4654,7 +4302,7 @@ impl Screen {
         }
         match outcome {
             CloseOutcome::Detach => self.detach_client(client_id),
-            CloseOutcome::Quit => self.end_session(),
+            CloseOutcome::Quit => self.end_session(client_id),
             CloseOutcome::Cancel => {},
         }
     }
@@ -5593,13 +5241,6 @@ impl Screen {
             .any(|id| !self.watcher_clients.contains_key(id));
         let has_watchers = !self.watcher_clients.is_empty(); // No change needed
 
-        self.sync_structured_client_viewports();
-        if self.every_client_awaits_a_frame_ack() {
-            self.render_waits_for_ack = true;
-            return Ok(());
-        }
-        self.render_waits_for_ack = false;
-        let _row_shifts = RowShiftsWhileRendering::new(self.row_shifts_possible());
         self.sync_attention_visibility();
         self.sync_plugin_visibility();
         self.sync_live_views();
@@ -5619,10 +5260,8 @@ impl Screen {
                     character_cell_size: self.character_cell_size.clone(),
                     kitty_image_store: self.kitty_image_store.clone(),
                     kitty_host_capabilities: self.kitty_host_capabilities.clone(),
-                    kitty_local_media: self.kitty_local_media.clone(),
                     kitty_host_state: self.client_kitty_host_state.clone(),
                     sixel_host_capabilities: self.sixel_host_capabilities.clone(),
-                    structured_render_clients: self.structured_render_clients.clone(),
                 },
                 crate::output::OutputCapabilities {
                     styled_underlines: self.styled_underlines,
@@ -5766,9 +5405,7 @@ impl Screen {
             }
 
             if non_watcher_output_was_dirty || has_bell || has_osc7_update {
-                let mut serialized_output = output.serialize().context(err_context)?;
-                self.pace_structured_payloads(&mut serialized_output)
-                    .context(err_context)?;
+                let serialized_output = output.serialize().context(err_context)?;
                 if !serialized_output.is_empty() {
                     let _ = self
                         .bus
@@ -5803,10 +5440,8 @@ impl Screen {
                         character_cell_size: self.character_cell_size.clone(),
                         kitty_image_store: self.kitty_image_store.clone(),
                         kitty_host_capabilities: self.kitty_host_capabilities.clone(),
-                        kitty_local_media: self.kitty_local_media.clone(),
                         kitty_host_state: self.client_kitty_host_state.clone(),
                         sixel_host_capabilities: self.sixel_host_capabilities.clone(),
-                        structured_render_clients: self.structured_render_clients.clone(),
                     },
                     crate::output::OutputCapabilities {
                         styled_underlines: self.styled_underlines,
@@ -5825,12 +5460,8 @@ impl Screen {
                 let followed_content = (followed_client_id, followed_content_size);
                 if self.watcher_followed_content != Some(followed_content) {
                     self.watcher_followed_content = Some(followed_content);
-                    let mut structured = self.structured_render_clients.borrow_mut();
-                    for (watcher_id, watcher_state) in self.watcher_clients.iter_mut() {
+                    for watcher_state in self.watcher_clients.values_mut() {
                         watcher_state.set_force_render();
-                        if let Some(state) = structured.get_mut(watcher_id) {
-                            state.force_full_repaint = true;
-                        }
                     }
                 }
 
@@ -5868,27 +5499,11 @@ impl Screen {
 
                 // Send the rendered output to all watcher clients
                 if watcher_output.is_dirty() {
-                    let mut watcher_render_output: HashMap<ClientId, RenderPayload> =
-                        HashMap::new();
+                    let mut watcher_render_output = HashMap::new();
 
                     // For each watcher, clone the output and serialize with size constraints
                     for (watcher_id, watcher_state) in &self.watcher_clients {
                         let mut watcher_specific_output = watcher_output.clone();
-                        let structured = self
-                            .structured_render_clients
-                            .borrow()
-                            .get(watcher_id)
-                            .map(|state| state.enabled)
-                            .unwrap_or(false);
-
-                        if structured {
-                            let frame = watcher_specific_output
-                                .serialize_watcher_frame(followed_client_id, *watcher_id)
-                                .context(err_context)?;
-                            watcher_render_output.insert(*watcher_id, RenderPayload::Frame(frame));
-                            continue;
-                        }
-
                         // Serialize this watcher's output with size constraints (cropping and padding handled inside)
                         let mut serialized_output = watcher_specific_output
                             .serialize_with_size(Some(watcher_state.size()), followed_content_size)
@@ -5897,8 +5512,7 @@ impl Screen {
                         // Get the output for the followed client and map it to this watcher
                         if let Some(followed_output) = serialized_output.remove(&followed_client_id)
                         {
-                            watcher_render_output
-                                .insert(*watcher_id, RenderPayload::Ansi(followed_output));
+                            watcher_render_output.insert(*watcher_id, followed_output);
                         }
                     }
 
@@ -5906,9 +5520,6 @@ impl Screen {
                     for watcher_state in self.watcher_clients.values_mut() {
                         watcher_state.clear_force_render();
                     }
-
-                    self.pace_structured_payloads(&mut watcher_render_output)
-                        .context(err_context)?;
 
                     // Send to server for delivery to watcher clients
                     if !watcher_render_output.is_empty() {
@@ -6608,7 +6219,7 @@ impl Screen {
         self.recently_disconnected_clients
             .retain(|disconnected| *disconnected != client_id);
         self.active_tab_ids.insert(client_id, tab_index);
-        self.release_kitty_host_state(client_id);
+        self.client_kitty_host_state.borrow_mut().remove(&client_id);
         self.connected_clients.borrow_mut().insert(client_id, ());
         self.assign_display_slot(client_id);
         self.tab_history.insert(client_id, tab_history);
@@ -6632,15 +6243,6 @@ impl Screen {
             .with_context(|| err_context(tab_index))?;
         if !self.nested_ancestry.is_empty() || !self.host_descend_keys.is_empty() {
             self.update_all_clients_nesting_mode_info();
-        }
-        if let Some(mode) = self.host_terminal_theme_mode {
-            let _ =
-                self.bus
-                    .senders
-                    .send_to_server(ServerInstruction::HostTerminalThemeModeChanged(
-                        Some(client_id),
-                        mode,
-                    ));
         }
         self.report_client_count_to_remote_service();
         Ok(())
@@ -6722,8 +6324,7 @@ impl Screen {
         }
         self.connected_clients.borrow_mut().remove(&client_id);
         self.report_client_count_to_remote_service();
-        self.release_kitty_host_state(client_id);
-        self.kitty_local_media.borrow_mut().remove(&client_id);
+        self.client_kitty_host_state.borrow_mut().remove(&client_id);
         let removed_kitty_capability = self
             .kitty_host_capabilities
             .borrow_mut()
@@ -6742,7 +6343,6 @@ impl Screen {
         }
         self.client_sizes.remove(&client_id);
         self.client_display_slots.borrow_mut().remove(&client_id);
-        self.release_structured_render_state(client_id);
         self.pane_render_subscribers.remove(&client_id);
         self.event_subscribers.remove(&client_id);
         self.background_plugin_subscriptions
@@ -6824,22 +6424,6 @@ impl Screen {
             // Every watcher mirrors the same client.
             watcher.watching = self.followed_client_id;
         }
-        for (client_id, host_terminal_env) in &self.client_host_terminal_env {
-            if let Some(client) = clients.get_mut(client_id) {
-                client.in_desktop_window = host_terminal_env
-                    .contains_key(zellij_utils::input::cli_assets::DESKTOP_TERMINAL_ENV_KEY);
-            }
-        }
-        for (client_id, state) in self.structured_render_clients.borrow().iter() {
-            if let Some(client) = clients.get_mut(client_id) {
-                client.structured_frames = state.enabled;
-                client.last_frame_ack = state.last_ack_rtt;
-                client.frame_awaiting_ack = state
-                    .in_flight
-                    .and(state.in_flight_since)
-                    .map(|since| since.elapsed());
-            }
-        }
         clients
     }
 
@@ -6858,7 +6442,6 @@ impl Screen {
 
     pub fn remove_watcher_client(&mut self, client_id: ClientId) {
         self.watcher_clients.remove(&client_id);
-        self.release_structured_render_state(client_id);
     }
 
     pub fn set_followed_client(&mut self, client_id: ClientId) -> Result<()> {
@@ -8399,18 +7982,13 @@ impl Screen {
         false
     }
     pub fn resize_pane_with_id(&mut self, resize: ResizeStrategy, pane_id: PaneId) {
-        let mut resized_tab_id = None;
         for tab in self.tabs.values_mut() {
             if tab.has_pane_with_pid(&pane_id) {
                 tab.resize_pane_with_id(resize, pane_id).non_fatal();
-                resized_tab_id = Some(tab.id);
-                break;
+                return;
             }
         }
-        match resized_tab_id {
-            Some(tab_id) => self.release_structured_delivery_for_tab(tab_id),
-            None => log::error!("Failed to find pane with id: {:?} to resize", pane_id),
-        }
+        log::error!("Failed to find pane with id: {:?} to resize", pane_id);
     }
     pub fn break_pane(
         &mut self,
@@ -9333,11 +8911,6 @@ impl Screen {
             )]))
             .with_context(err_context)?;
 
-        let _ = self
-            .bus
-            .senders
-            .send_to_server(ServerInstruction::HostTerminalThemeModeChanged(None, mode));
-
         // forward DSR to opted-in terminal panes
         let mut pty_writes: Vec<(Vec<u8>, u32)> = vec![];
         for tab in self.tabs.values_mut() {
@@ -9694,11 +9267,6 @@ impl Screen {
                         let _ = self.sync_scroll_mode_on_focus(client_id);
                     }
                     should_render = true;
-                }
-                if mouse_effect.pane_resized {
-                    if let Some(tab_id) = self.active_tab_ids.get(&client_id).copied() {
-                        self.release_structured_delivery_for_tab(tab_id);
-                    }
                 }
                 if !mouse_effect.leave_clipboard_message && !is_bare_motion {
                     let target_plugin_ids =
@@ -10529,6 +10097,7 @@ pub(crate) fn screen_thread_main(
     let explicit_theme_hue = config.options.explicit_theme_hue;
 
     let config_options = config.options;
+    let plugin_aliases = config.plugins;
     let host_notification_protocol = config_options
         .host_notification_protocol
         .unwrap_or_default();
@@ -11264,9 +10833,6 @@ pub(crate) fn screen_thread_main(
                     }
                 }
                 drop(completion_tx);
-                if let Some(tab_id) = screen.active_tab_ids.get(&client_id).copied() {
-                    screen.release_structured_delivery_for_tab(tab_id);
-                }
                 screen.render(None)?;
                 screen.log_and_report_session_state()?;
             },
@@ -12541,7 +12107,7 @@ pub(crate) fn screen_thread_main(
                 layout,
                 floating_panes_layout,
                 tab_name,
-                (swap_tiled_layouts, swap_floating_layouts),
+                (mut swap_tiled_layouts, mut swap_floating_layouts),
                 initial_panes,
                 block_on_first_terminal,
                 should_change_focus_to_new_tab,
@@ -12556,6 +12122,11 @@ pub(crate) fn screen_thread_main(
                     None
                 };
 
+                Layout::remove_retired_swap_bars(
+                    swap_tiled_layouts.as_deref_mut().unwrap_or_default(),
+                    swap_floating_layouts.as_deref_mut().unwrap_or_default(),
+                    &plugin_aliases,
+                );
                 let resolved_swap_layouts = (
                     swap_tiled_layouts
                         .unwrap_or_else(|| screen.default_layout.swap_tiled_layouts.clone()),
@@ -12860,9 +12431,8 @@ pub(crate) fn screen_thread_main(
             ScreenInstruction::SetKittyGraphicsSupport {
                 client_id,
                 supported,
-                local_media,
             } => {
-                screen.update_kitty_graphics_support(client_id, supported, local_media);
+                screen.update_kitty_graphics_support(client_id, supported);
             },
             ScreenInstruction::SetKittyZlibSupport {
                 client_id,
@@ -12875,28 +12445,6 @@ pub(crate) fn screen_thread_main(
                 supported,
             } => {
                 screen.update_sixel_support(client_id, supported);
-            },
-            ScreenInstruction::SetStructuredRenderSupport {
-                client_id,
-                supported,
-                row_shifts,
-            } => {
-                screen.update_structured_render_support(client_id, supported);
-                screen.set_row_shift_support(client_id, row_shifts);
-                screen.render(None)?;
-            },
-            ScreenInstruction::SetClipboardPasteSupport {
-                client_id,
-                supported,
-                shortcut,
-            } => {
-                screen.update_clipboard_paste_support(client_id, supported, shortcut);
-            },
-            ScreenInstruction::PasteFromClipboard { client_id, pane_id } => {
-                screen.paste_from_clipboard(client_id, pane_id);
-            },
-            ScreenInstruction::RenderFrameAck { client_id, seq } => {
-                screen.handle_render_frame_ack(client_id, seq)?;
             },
             ScreenInstruction::ForwardHostQuery { pane_id, query } => {
                 screen.forward_host_query(pane_id, query);
@@ -13339,6 +12887,18 @@ pub(crate) fn screen_thread_main(
                     log::error!("No tab layouts found, cannot override.");
                     mark_action_as_failed(&mut completion_tx, "No tab layouts found");
                     continue;
+                }
+                for tab in &mut tab_layouts {
+                    Layout::remove_retired_tab_bars(
+                        &mut tab.tiled_layout,
+                        &mut tab.floating_layouts,
+                        &plugin_aliases,
+                    );
+                    Layout::remove_retired_swap_bars(
+                        tab.swap_tiled_layouts.as_deref_mut().unwrap_or_default(),
+                        tab.swap_floating_layouts.as_deref_mut().unwrap_or_default(),
+                        &plugin_aliases,
+                    );
                 }
                 // 1. Determine which tabs to close (exist but not in layout)
                 let existing_tab_indices: HashSet<usize> = screen.tabs.keys().copied().collect();
@@ -15358,6 +14918,16 @@ pub(crate) fn screen_thread_main(
             } => {
                 let actions = screen.contextual_help_actions(popup_id, client_id, &binding);
                 let _ = response.send(actions);
+            },
+            ScreenInstruction::PageContextualHelp {
+                client_id,
+                key,
+                response,
+                claimed_or_cancelled,
+            } => {
+                let _ = response.send(screen.page_contextual_help(client_id, key, || {
+                    !claimed_or_cancelled.swap(true, Ordering::Relaxed)
+                }));
             },
             ScreenInstruction::OpenPluginPopup {
                 requesting_plugin_id,

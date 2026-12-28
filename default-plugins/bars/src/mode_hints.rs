@@ -1,6 +1,10 @@
-use crate::compact_bar::tooltip::TooltipRenderer;
+mod action_types;
+mod keybind_utils;
+mod tooltip;
+
 use crate::keybinds::KeybindStore;
 use std::collections::{BTreeMap, BTreeSet};
+use tooltip::TooltipRenderer;
 use zellij_tile::graphemes::{clusters, display_width};
 use zellij_tile::prelude::*;
 
@@ -257,7 +261,7 @@ impl ModeHints {
                         0
                     },
                 )
-                .render(content_rows, cols - 4, None);
+                .render(content_rows, cols - 4);
         }
         render_frame(&mode_label(mode_info.mode), rows, cols);
         if lent {

@@ -1118,13 +1118,7 @@ pub fn threads(
             view.queues.iter().map(queue_row).collect(),
         ),
         (
-            &[
-                "Client",
-                "Kind",
-                "Output backlog",
-                "Last frame ack",
-                "Waiting for ack",
-            ][..],
+            &["Client", "Kind", "Output backlog"][..],
             view.clients.iter().map(client_row).collect(),
         ),
         (
@@ -1191,11 +1185,6 @@ fn client_row(client: &ClientRow) -> Row {
         client.id,
         if client.is_you { " (you)" } else { "" }
     );
-    let kind = if client.structured_frames {
-        format!("{}, structured", client.kind)
-    } else {
-        client.kind.clone()
-    };
     Row::new(
         client.id.to_string(),
         vec![
@@ -1204,7 +1193,7 @@ fn client_row(client: &ClientRow) -> Row {
             } else {
                 Cell::plain(id)
             },
-            Cell::plain(kind),
+            Cell::plain(client.kind.clone()),
             match client.backlog {
                 Some(backlog) => Cell::alarm_if(
                     format!("{} / {}", thousands(backlog), thousands(client.limit)),
@@ -1212,19 +1201,6 @@ fn client_row(client: &ClientRow) -> Row {
                 ),
                 None => Cell::dim("no buffer"),
             },
-            // Only structured clients acknowledge frames; ANSI ones
-            // (terminals, watchers, browsers) get a plain byte stream.
-            if client.structured_frames {
-                Cell::plain(client.last_frame_ack_us.map(duration).unwrap_or_default())
-            } else {
-                Cell::dim("n/a (ANSI)")
-            },
-            Cell::plain(
-                client
-                    .frame_awaiting_ack_us
-                    .map(duration)
-                    .unwrap_or_default(),
-            ),
         ],
     )
 }
@@ -1233,14 +1209,6 @@ fn client_details(client: &ClientRow) -> Details {
     let you = if client.is_you { " (you)" } else { "" };
     Details::new(format!("client_{}{you}", client.id))
         .field("Kind", &client.kind)
-        .field(
-            "Frames",
-            if client.structured_frames {
-                "structured: the client acknowledges each frame"
-            } else {
-                "ANSI: a plain byte stream"
-            },
-        )
         .field(
             "Output backlog",
             match client.backlog {
@@ -1252,17 +1220,6 @@ fn client_details(client: &ClientRow) -> Details {
                 ),
                 None => "no buffer".to_string(),
             },
-        )
-        .field(
-            "Last frame ack",
-            client.last_frame_ack_us.map(duration).unwrap_or_default(),
-        )
-        .field(
-            "Waiting for ack",
-            client
-                .frame_awaiting_ack_us
-                .map(|us| format!("{} so far", duration(us)))
-                .unwrap_or_default(),
         )
 }
 

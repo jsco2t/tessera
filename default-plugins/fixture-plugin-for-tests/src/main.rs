@@ -30,7 +30,6 @@ fn session_pane_command_for_key(character: char) -> &'static str {
     match character {
         'j' => "mark_seen",
         'k' => "mark_all_seen",
-        'l' => "open_window",
         'm' => "write",
         'n' => "send_key",
         'o' => "mute",
@@ -44,7 +43,6 @@ fn run_session_pane_command(command: &str, session: &str, pane: PaneId) {
     match command {
         "mark_seen" => mark_session_pane_seen(session, pane),
         "mark_all_seen" => mark_all_seen(Some(session)),
-        "open_window" => open_session_terminal(session, true),
         "write" => write_to_session_pane(session, pane, b"typed by the fixture".to_vec()),
         "send_key" => send_key_to_session_pane(session, pane, KeyWithModifier::new(BareKey::Enter)),
         "mute" => toggle_session_pane_mute(session, pane),
@@ -698,7 +696,7 @@ impl ZellijPlugin for State {
                 BareKey::Char('7') if key.has_only_modifiers(&[KeyModifier::Ctrl]) => {
                     switch_session_with_layout(
                         Some("my_other_new_session"),
-                        LayoutInfo::BuiltIn("compact".to_owned()),
+                        LayoutInfo::BuiltIn("tab-bar-simple".to_owned()),
                         None,
                     );
                 },
@@ -712,7 +710,7 @@ impl ZellijPlugin for State {
                 BareKey::Char('9') if key.has_only_modifiers(&[KeyModifier::Ctrl]) => {
                     switch_session_with_layout(
                         Some("my_other_new_session_with_cwd"),
-                        LayoutInfo::BuiltIn("compact".to_owned()),
+                        LayoutInfo::BuiltIn("tab-bar-simple".to_owned()),
                         Some(std::path::PathBuf::from("/foo/bar")),
                     );
                 },
@@ -1328,7 +1326,7 @@ impl ZellijPlugin for State {
                     let mut context = BTreeMap::new();
                     context.insert("override_test".to_owned(), "value".to_owned());
                     override_layout(
-                        LayoutInfo::BuiltIn("compact".to_owned()),
+                        LayoutInfo::BuiltIn("tab-bar-simple".to_owned()),
                         false, // retain_existing_terminal_panes
                         false, // retain_existing_plugin_panes
                         false, // apply_only_to_active_tab

@@ -30,22 +30,21 @@ fn single_pane_scroll_shows_on_the_tab_line() {
     let mut zellij = start_zellij();
     fill_pane_past_viewport(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('s'));
-    zellij.send_stdin(&keys::ctrl('b'));
+    zellij.send_stdin(b"\x00[\x02");
 
     let grid_snapshot = zellij.wait_until(
         "scroll indicator appears on the tab line",
         |grid_snapshot| tab_line_shows_scroll(grid_snapshot) && !grid_snapshot.contains(LAST_LINE),
     );
     assert!(
-        !grid_snapshot.contains("SCROLL:"),
+        !grid_snapshot.contains("[ SCROLL: "),
         "the single-pane tab-line indicator uses the colon-free format:\n{}",
         grid_snapshot.text
     );
 
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("back in the base mode after scrolling", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     split_right_and_wait_for_prompt(&zellij);
 
@@ -63,7 +62,7 @@ fn an_unscrolled_single_pane_shows_no_scroll_indicator() {
     let terminal = fill_pane_past_viewport(&zellij);
     terminal.output(b"$ ");
     let grid_snapshot = zellij.wait_until("the pane is at its bottom", |grid_snapshot| {
-        grid_snapshot.contains(LAST_LINE) && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains(LAST_LINE) && grid_snapshot.workspace_interface_appears()
     });
     assert!(
         !tab_line_shows_scroll(&grid_snapshot),

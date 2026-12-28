@@ -86,7 +86,6 @@ pub struct MouseEffect {
     pub ungroup: bool,
     pub open_context_menu: Option<ContextMenuRequest>,
     pub run_actions: Option<Vec<Action>>,
-    pub pane_resized: bool,
 }
 
 const CLICK_TIME_THRESHOLD_MS: u128 = 400;
@@ -204,13 +203,6 @@ impl MouseEffect {
     pub fn state_changed() -> Self {
         MouseEffect {
             state_changed: true,
-            ..Default::default()
-        }
-    }
-    pub fn pane_resized() -> Self {
-        MouseEffect {
-            state_changed: true,
-            pane_resized: true,
             ..Default::default()
         }
     }
@@ -1318,7 +1310,7 @@ impl MouseHandler {
                 let state_changed = Self::continue_pane_resize_with_mouse(tab, position, client_id)
                     .with_context(err_context)?;
                 if state_changed {
-                    Ok(MouseEffect::pane_resized())
+                    Ok(MouseEffect::state_changed())
                 } else {
                     Ok(MouseEffect::default())
                 }
@@ -1651,7 +1643,7 @@ impl MouseHandler {
             }
             return Ok(MouseEffect::state_changed());
         }
-        Ok(MouseEffect::pane_resized())
+        Ok(MouseEffect::state_changed())
     }
 
     fn execute_focus_pane(
@@ -2952,7 +2944,7 @@ impl MouseHandler {
         }
 
         tab.set_force_render();
-        Ok(MouseEffect::pane_resized())
+        Ok(MouseEffect::state_changed())
     }
 
     fn handle_resize_scroll_down(
@@ -2987,7 +2979,7 @@ impl MouseHandler {
         }
 
         tab.set_force_render();
-        Ok(MouseEffect::pane_resized())
+        Ok(MouseEffect::state_changed())
     }
 
     pub(super) fn get_pane_at<'a>(

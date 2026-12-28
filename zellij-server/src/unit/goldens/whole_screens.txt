@@ -122,10 +122,10 @@ indic_thai_scripts grapheme=false size=20x80 0ce41a1ee17aa474
 indic_thai_scripts grapheme=false size=7x13 94916aeb2e8c499b
 indic_thai_scripts grapheme=true size=20x80 0ce41a1ee17aa474
 indic_thai_scripts grapheme=true size=7x13 94916aeb2e8c499b
-layout_for_resurrection.kdl grapheme=false size=20x80 ffa0e70c555ada2b
-layout_for_resurrection.kdl grapheme=false size=7x13 28323e8bf4db68a0
-layout_for_resurrection.kdl grapheme=true size=20x80 ffa0e70c555ada2b
-layout_for_resurrection.kdl grapheme=true size=7x13 28323e8bf4db68a0
+layout_for_resurrection.kdl grapheme=false size=20x80 af9fd7714f40139c
+layout_for_resurrection.kdl grapheme=false size=7x13 a8fe5362b3ddd6f3
+layout_for_resurrection.kdl grapheme=true size=20x80 af9fd7714f40139c
+layout_for_resurrection.kdl grapheme=true size=7x13 a8fe5362b3ddd6f3
 move_cursor_below_scroll_region grapheme=false size=20x80 bb71ff432609b09f
 move_cursor_below_scroll_region grapheme=false size=7x13 a7480dbf0b357605
 move_cursor_below_scroll_region grapheme=true size=20x80 bb71ff432609b09f

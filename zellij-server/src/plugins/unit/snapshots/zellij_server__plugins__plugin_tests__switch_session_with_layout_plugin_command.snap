@@ -12,7 +12,7 @@ Some(
             pane_id: None,
             layout: Some(
                 BuiltIn(
-                    "compact",
+                    "tab-bar-simple",
                 ),
             ),
             cwd: Some(

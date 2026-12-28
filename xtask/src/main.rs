@@ -11,7 +11,6 @@ mod ci;
 mod flags;
 mod format;
 mod integration_test;
-mod metadata;
 mod pipelines;
 #[path = "../../zellij-utils/codegen/protobuf.rs"]
 mod protobuf_codegen;
@@ -97,10 +96,6 @@ fn workspace_members() -> &'static Vec<WorkspaceMember> {
             },
             WorkspaceMember {
                 crate_name: "zellij-server",
-                build: false,
-            },
-            WorkspaceMember {
-                crate_name: "zellij-terminal",
                 build: false,
             },
             WorkspaceMember {

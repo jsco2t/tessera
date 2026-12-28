@@ -7,4 +7,3 @@ expression: normalized(&grid_snapshot)
                                                        │ Pane #2 │
                                                        │ Pane #3 │
 $ █
- Ctrl + <g> LOCK  <p> PANE  <t> TAB  <n> RESIZE  <h> MOVE  <s> SEARCH  <o> SESSION  <q> QUIT        ...

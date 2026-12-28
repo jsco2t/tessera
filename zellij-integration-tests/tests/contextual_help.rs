@@ -15,7 +15,7 @@ const PHONE: Size = Size { cols: 40, rows: 20 };
 const QUIET: Duration = Duration::from_millis(400);
 const LAYOUT: &str = r#"
 layout {
-    pane size=1 borderless=true { plugin location="compact-bar"; }
+    pane size=1 borderless=true { plugin location="tab-bar"; }
     pane
 }
 "#;
@@ -33,7 +33,7 @@ fn leader_config(extra_tmux: &str) -> String {
 fn help_config(keymap: &str, enabled: bool, delay_ms: u64) -> String {
     format!(
         "{keymap}\nmouse_mode true\ntheme \"nightfox\"\nshow_startup_tips false\nshow_release_notes false\n\
-         plugins {{ compact-bar location=\"zellij:bars\" {{ role \"compact-bar\"; tooltip \"Ctrl ]\"; contextual_help {enabled}; contextual_help_delay_ms {delay_ms}; }}; }}\n"
+         plugins {{ tab-bar location=\"zellij:bars\" {{ role \"tab-bar\"; mode_indicator true; contextual_help {enabled}; contextual_help_delay_ms {delay_ms}; }}; }}\n"
     )
 }
 
@@ -51,8 +51,9 @@ fn start_with_keymap(
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     terminal.output(b"APPLICATION-READY");
-    zellij.wait_until("the compact-top layout and application are ready", |grid| {
-        grid.contains("NORMAL") && grid.contains("APPLICATION-READY")
+    zellij.wait_until("the top tab-bar layout and application are ready", |grid| {
+        // Wait for both the visible tab bar and its application pane.
+        grid.lines()[0].contains("Tab #1") && grid.contains("APPLICATION-READY")
     });
     terminal.disable_echo();
     (zellij, terminal)
@@ -99,32 +100,31 @@ fn click(zellij: &TestSession, grid: &GridSnapshot, label: &str) {
     zellij.send_stdin(&sgr(0, column, row, true));
 }
 
-fn configured_compact_top(size: Size) {
+fn configured_top_bar(size: Size) {
     let session_name = zellij_integration_tests::test_env::unique_session_name();
     let layout_dir = zellij_integration_tests::test_env::init()
         .join("config")
         .join(format!("{session_name}-layouts"));
     std::fs::create_dir_all(&layout_dir).unwrap();
     std::fs::write(
-        layout_dir.join("compact-top.kdl"),
-        include_str!("fixtures/contextual_compact_top.kdl"),
+        layout_dir.join("configured-top.kdl"),
+        include_str!("fixtures/contextual_top_bar.kdl"),
     )
     .unwrap();
     let config = format!(
         r#"{}
 theme "nightfox"
-default_layout "compact-top"
+default_layout "configured-top"
 layout_dir "{}"
 simplified_ui true
 session_indicator true
 mouse_mode true
 ui {{ pane_frames {{ rounded_corners true; hide_session_name true; }}; }}
 plugins {{
-    compact-bar location="zellij:bars" {{
-        role "compact-bar"
+    tab-bar location="zellij:bars" {{
+        role "tab-bar"
         hide_zellij true
         mode_indicator true
-        tooltip "Ctrl ]"
         contextual_help true
         contextual_help_delay_ms 0
     }}
@@ -205,13 +205,13 @@ plugins {{
 }
 
 #[test]
-fn configured_compact_top_honors_mode_branding_and_help_on_desktop() {
-    configured_compact_top(DESKTOP);
+fn configured_top_bar_honors_mode_branding_and_help_on_desktop() {
+    configured_top_bar(DESKTOP);
 }
 
 #[test]
-fn configured_compact_top_honors_mode_branding_and_help_on_phone() {
-    configured_compact_top(PHONE);
+fn configured_top_bar_honors_mode_branding_and_help_on_phone() {
+    configured_top_bar(PHONE);
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn leader_preserves_pane_geometry_and_double_leader_writes_one_nul() {
     );
     assert!(
         grid.lines()[0].contains("TMUX"),
-        "the original compact bar stays at the top"
+        "the tab bar stays at the top"
     );
     zellij.send_stdin(&[0]);
     hidden(&zellij);
@@ -293,13 +293,345 @@ fn manual_help_and_suppression_do_not_change_keyboard_dispatch() {
 }
 
 #[test]
+fn ctrl_shift_space_toggles_help_in_initial_and_additional_sessions() {
+    ctrl_shift_space_in_independent_sessions(false);
+}
+
+#[test]
+fn ctrl_shift_space_toggles_help_with_the_configured_sidebar_provider() {
+    ctrl_shift_space_in_independent_sessions(true);
+}
+
+#[test]
+fn manual_help_without_a_provider_keeps_the_application_layout() {
+    let mut tessera = TestRunner::new(DESKTOP)
+        .with_layout(LayoutInfo::Stringified("layout { pane; }".to_owned()))
+        .start();
+    let terminal = tessera.expect_pty_spawn();
+    terminal.disable_echo();
+    terminal.output(b"APPLICATION-READY");
+    tessera.wait_until("the single terminal is ready", |grid| {
+        grid.contains("APPLICATION-READY")
+    });
+    terminal.wait_for_size("the application uses the entire view", |width, height| {
+        usize::from(width) == DESKTOP.cols && usize::from(height) == DESKTOP.rows
+    });
+    let before = terminal.size_history();
+
+    tessera.send_stdin(b"\x1b[32;6u");
+    tessera.send_stdin(b"after-help");
+    terminal.wait_for_stdin("typing remains available", |input| {
+        input.ends_with(b"after-help")
+    });
+    let grid =
+        tessera.wait_until_quiet_for_up_to("the application remains visible", QUIET, |grid| {
+            grid.contains("APPLICATION-READY")
+        });
+    assert!(!grid.contains("Tessera"), "{}", grid.text);
+    assert_eq!(terminal.size_history(), before);
+    tessera.quit();
+}
+
+fn ctrl_shift_space_in_independent_sessions(sidebar_provider: bool) {
+    let keymap = leader_config("").replacen(
+        "    shared {",
+        "    shared {\n        bind \"Ctrl Shift Space\" { MessagePlugin \"zellij:bars\" { name \"contextual_help_toggle\"; }; }",
+        1,
+    );
+    let layout_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        layout_dir.path().join("sidebar.kdl"),
+        include_str!("fixtures/contextual_sidebar.kdl"),
+    )
+    .unwrap();
+    let mut config = help_config(&keymap, true, 0);
+    if sidebar_provider {
+        config.push_str(&format!(
+            "default_layout \"sidebar\"\nlayout_dir \"{}\"\nhidden_bars_notification false\n",
+            layout_dir.path().display()
+        ));
+    }
+    let mut sessions = vec![];
+    for index in 0..3 {
+        let mut runner = TestRunner::new(DESKTOP).with_config(&config);
+        if !sidebar_provider {
+            runner = runner.with_layout(LayoutInfo::Stringified(LAYOUT.to_owned()));
+        }
+        if index != 0 {
+            runner = runner.skip_concurrency_slot();
+        }
+        let session = runner.start();
+        let terminal = session.expect_pty_spawn();
+        terminal.disable_echo();
+        terminal.output(b"INDEPENDENT-APPLICATION");
+        session.wait_until("the additional session is ready", |grid| {
+            grid.contains("INDEPENDENT-APPLICATION") && grid.contains("NORMAL")
+        });
+        let (cols, rows) = if sidebar_provider {
+            (DESKTOP.cols - 22, DESKTOP.rows)
+        } else {
+            (DESKTOP.cols, DESKTOP.rows - 1)
+        };
+        terminal.wait_for_size(
+            "startup layout has reached its final size",
+            |width, height| usize::from(width) == cols && usize::from(height) == rows,
+        );
+        sessions.push((session, terminal));
+    }
+    // Kitty CSI-u encodes Shift (1) + Ctrl (4) + 1 as modifier 6.
+    // A legacy NUL is the unshifted leader and cannot prove this shortcut.
+    for index in [0, 1, 2, 0] {
+        let (session, terminal) = &sessions[index];
+        let before = terminal.stdin_bytes();
+        let pane_size = terminal.size();
+        session.send_stdin(b"\x1b[32;6u");
+        session.wait_until(
+            "Ctrl+Shift+Space opens this session's Normal help",
+            |grid| grid.contains("┌ NORMAL") && grid.contains("Enter Tmux mode"),
+        );
+        for (other_index, (other, _)) in sessions.iter().enumerate() {
+            if other_index != index {
+                assert!(!overlay(&other.snapshot()), "help leaked between sessions");
+            }
+        }
+        session.send_stdin(b"\x1b[32;6u");
+        hidden(session);
+        assert_eq!(
+            terminal.size(),
+            pane_size,
+            "help changed application geometry in session {index}: {:?}",
+            terminal.size_history()
+        );
+        enter(session);
+        session.send_stdin(b"\x1b[32;6u");
+        hidden(session);
+        session.send_stdin(b"\x1b[32;6u");
+        session.wait_until("the shortcut reopens suppressed Tmux help", |grid| {
+            grid.contains("┌ TMUX") && grid.contains("Focus pane left")
+        });
+        session.send_stdin(&keys::ctrl(']'));
+        hidden(session);
+        session.send_stdin(&keys::ESC);
+        hidden(session);
+        assert_eq!(
+            terminal.stdin_bytes(),
+            before,
+            "help keys reached the application"
+        );
+    }
+    for (mut session, _) in sessions {
+        session.quit();
+    }
+}
+
+const ALT_PAGE_DOWN: &[u8] = b"\x1b[6;3~";
+const ALT_PAGE_UP: &[u8] = b"\x1b[5;3~";
+
+fn help_range(grid: &GridSnapshot) -> (usize, usize, usize) {
+    let pattern = regex::Regex::new(r"(\d+)-(\d+)/(\d+)").unwrap();
+    let captures = pattern
+        .captures(&grid.text)
+        .expect("help has a visible range");
+    (
+        captures[1].parse().unwrap(),
+        captures[2].parse().unwrap(),
+        captures[3].parse().unwrap(),
+    )
+}
+
+#[test]
+fn built_in_keyboard_paging_reaches_every_phone_help_row_without_application_input() {
+    let (mut zellij, terminal) = start(PHONE, true, "");
+    let before = terminal.stdin_bytes();
+    let mut grid = enter(&zellij);
+    let (mut first, mut last, total) = help_range(&grid);
+    assert_eq!(first, 1);
+    assert!(last < total, "the fixture must overflow");
+    while last < total {
+        zellij.send_stdin(ALT_PAGE_DOWN);
+        grid = zellij.wait_until("Alt-PageDown advances the visible help content", |grid| {
+            overlay(grid) && help_range(grid).0 > first
+        });
+        let next = help_range(&grid);
+        assert!(next.0 <= last + 1, "paging cannot skip any rows");
+        assert_eq!(next.2, total);
+        first = next.0;
+        last = next.1;
+    }
+    assert!(
+        grid.contains("Quit Tessera"),
+        "the final partial page is reachable"
+    );
+    assert!(
+        grid.contains("Alt-PgDn"),
+        "the keyboard shortcut is discoverable"
+    );
+    zellij.send_stdin(ALT_PAGE_DOWN);
+    zellij.wait_until_quiet_for_up_to("the final page clamps", QUIET, |grid| {
+        overlay(grid) && help_range(grid) == (first, last, total)
+    });
+    assert_eq!(
+        terminal.stdin_bytes(),
+        before,
+        "paging cannot reach the application"
+    );
+    zellij.send_stdin(ALT_PAGE_UP);
+    grid = zellij.wait_until("Alt-PageUp returns to earlier content", |grid| {
+        overlay(grid) && help_range(grid).0 < first
+    });
+    let previous = help_range(&grid).0;
+    let (column, row) = grid.position_of("┌ TMUX").unwrap();
+    zellij.send_stdin(&sgr(65, column + 4, row + 3, false));
+    grid = zellij.wait_until("wheel scrolling continues between keyboard pages", |grid| {
+        overlay(grid) && help_range(grid).0 > previous
+    });
+    let previous = help_range(&grid).0;
+    zellij.send_stdin(&sgr(0, column + 4, row + 6, false));
+    zellij.send_stdin(&sgr(32, column + 4, row + 4, false));
+    zellij.send_stdin(&sgr(0, column + 4, row + 4, true));
+    grid = zellij.wait_until(
+        "touch-style dragging continues after keyboard and wheel input",
+        |grid| overlay(grid) && help_range(grid).0 > previous,
+    );
+    while help_range(&grid).0 > 1 {
+        let previous = help_range(&grid).0;
+        zellij.send_stdin(ALT_PAGE_UP);
+        grid = zellij.wait_until(
+            "keyboard paging returns to the first row after dragging",
+            |grid| overlay(grid) && help_range(grid).0 < previous,
+        );
+    }
+    click(&zellij, &grid, "Focus pane left");
+    hidden(&zellij);
+    assert_eq!(
+        terminal.stdin_bytes(),
+        before,
+        "mixed navigation and the explicit click preserve input"
+    );
+    enter(&zellij);
+    zellij.send_stdin(&keys::ESC);
+    hidden(&zellij);
+    assert!(!overlay(&zellij.snapshot()));
+    zellij.quit();
+}
+
+#[test]
+fn single_page_help_keeps_paging_harmless_and_closed_help_passes_keys_through() {
+    let keymap = r#"keybinds clear-defaults=true {
+        normal { bind "Ctrl ]" { MessagePlugin "zellij:bars" { name "contextual_help_toggle"; }; }; }
+        shared { bind "Ctrl q" { Quit; }; }
+    }"#;
+    let (mut zellij, terminal) = start_with_keymap(Size { cols: 24, rows: 18 }, keymap, true, 0);
+    zellij.send_stdin(&keys::ctrl(']'));
+    let grid = zellij.wait_until("a small Normal help view is shown", overlay);
+    let range = help_range(&grid);
+    assert_eq!(range.1, range.2, "all commands must fit on one page");
+    let before = terminal.stdin_bytes();
+    for key in [ALT_PAGE_DOWN, ALT_PAGE_DOWN, ALT_PAGE_UP] {
+        zellij.send_stdin(key);
+    }
+    zellij.wait_until_quiet_for_up_to(
+        "single-page keyboard navigation is a stable no-op",
+        QUIET,
+        |grid| overlay(grid) && help_range(grid) == range,
+    );
+    assert_eq!(terminal.stdin_bytes(), before);
+    zellij.send_stdin(&keys::ctrl(']'));
+    hidden(&zellij);
+    zellij.send_stdin(ALT_PAGE_DOWN);
+    let input = terminal.wait_for_stdin(
+        "the closed view leaves Alt-PageDown to the application",
+        |bytes| bytes.len() > before.len(),
+    );
+    assert_eq!(&input[before.len()..], ALT_PAGE_DOWN);
+    zellij.quit();
+}
+
+#[test]
+fn a_custom_paging_chord_keeps_its_bound_command_and_does_not_show_a_false_hint() {
+    let (mut zellij, terminal) = start(
+        PHONE,
+        true,
+        r#"bind "Alt PageDown" { WriteChars "CUSTOM-PAGING"; }"#,
+    );
+    let grid = enter(&zellij);
+    let before = terminal.stdin_bytes();
+    let range = help_range(&grid);
+    assert!(!grid.contains("Alt-PgDn"));
+    assert!(grid.contains("Alt-PgUp"));
+    zellij.send_stdin(ALT_PAGE_DOWN);
+    let input = terminal.wait_for_stdin(
+        "the user's explicit key action retains precedence",
+        |bytes| bytes.ends_with(b"CUSTOM-PAGING"),
+    );
+    assert_eq!(&input[before.len()..], b"CUSTOM-PAGING");
+    zellij.wait_until_quiet_for_up_to("the explicit action does not also page", QUIET, |grid| {
+        overlay(grid) && help_range(grid) == range
+    });
+    zellij.quit();
+}
+
+#[test]
+fn stock_scroll_and_search_help_page_with_alt_chords_without_stealing_page_scroll_actions() {
+    let keymap = r#"
+default_mode "normal"
+keybinds {
+    shared {
+        bind "Ctrl ]" { MessagePlugin "zellij:bars" { name "contextual_help_toggle"; }; }
+    }
+}
+"#;
+    let (mut zellij, terminal) = start_with_keymap(PHONE, keymap, true, 0);
+    let history = (0..100)
+        .map(|i| format!("APP-LINE-{i:03}\r\n"))
+        .collect::<String>();
+    terminal.output(history.as_bytes());
+    zellij.wait_until("application history reaches the bottom", |grid| {
+        grid.contains("APP-LINE-099")
+    });
+    let before = terminal.stdin_bytes();
+    zellij.send_stdin(&[0, b'[']);
+    for mode in ["SCROLL", "SEARCH"] {
+        if mode == "SEARCH" {
+            zellij.send_stdin(b"/");
+            zellij.send_stdin(&keys::ENTER);
+        }
+        let mut grid = zellij.wait_until("stock Scroll/Search help is open", |grid| {
+            grid.contains(&format!("┌ {mode}"))
+        });
+        let (_, mut last, total) = help_range(&grid);
+        assert!(last < total, "stock command help must overflow");
+        while last < total {
+            let first = help_range(&grid).0;
+            zellij.send_stdin(ALT_PAGE_DOWN);
+            grid = zellij.wait_until(
+                "Alt paging works despite stock bare PageDown bindings",
+                |grid| overlay(grid) && help_range(grid).0 > first,
+            );
+            last = help_range(&grid).1;
+        }
+        assert_eq!(help_range(&grid).2, total);
+        assert_eq!(terminal.stdin_bytes(), before);
+    }
+    zellij.send_stdin(&keys::PAGE_UP);
+    zellij.send_stdin(&keys::ctrl(']'));
+    let history = hidden(&zellij);
+    assert!(
+        !history.contains("APP-LINE-099"),
+        "bare PageUp must still scroll the application history"
+    );
+    assert_eq!(terminal.stdin_bytes(), before);
+    zellij.quit();
+}
+
+#[test]
 fn phone_overlay_scrolls_by_drag_without_executing_and_taps_execute() {
     let (mut zellij, terminal) = start(PHONE, true, "");
     let before = terminal.stdin_bytes();
     let first = enter(&zellij);
     assert!(
-        first.contains("drag/wheel"),
-        "overflow must advertise how to reach remaining commands"
+        first.contains("Alt-PgDn"),
+        "overflow must advertise keyboard access while preserving pointer access"
     );
     let (column, row) = first
         .position_of("Focus pane left")
@@ -382,7 +714,23 @@ fn complete_metadata_refreshes_after_configuration_reload() {
         changed, original,
         "the single keybinds fixture is actually changed"
     );
-    std::fs::write(&path, changed).unwrap();
+    // Editors can atomically save without advancing the file timestamp. This
+    // must reach the server whether its watcher has enrolled already or starts
+    // after the server's initial configuration was loaded.
+    let timestamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let replacement = path.with_extension("replacement.kdl");
+    std::fs::write(&replacement, changed).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(timestamp))
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(&replacement).unwrap().modified().unwrap(),
+        timestamp,
+    );
+    std::fs::rename(replacement, &path).unwrap();
     zellij.wait_until("the watched configuration change reaches help", |grid| {
         grid.contains("┌ TMUX")
             && grid.contains("Focus pane down")
@@ -423,7 +771,7 @@ fn complete_metadata_refreshes_after_configuration_reload() {
 fn attached_clients_have_independent_help_and_suppression() {
     let (mut zellij, _terminal) = start(DESKTOP, true, "");
     let second = zellij.attach_client(DESKTOP);
-    second.wait_until("the second client sees the normal compact bar", |grid| {
+    second.wait_until("the second client sees the normal top tab bar", |grid| {
         grid.contains("NORMAL") && !overlay(grid)
     });
     let initial = enter(&zellij);
@@ -491,57 +839,31 @@ fn disabling_contextual_help_preserves_native_input() {
 }
 
 #[test]
-fn native_tooltip_reproduces_mode_only_tmux_and_working_scroll_hints() {
-    let (mut zellij, _terminal) = start(DESKTOP, false, "");
-    zellij.send_stdin(&[0]);
-    zellij.wait_until("native Tmux mode is active", |grid| {
+fn disabled_contextual_help_keeps_manual_toggle_closed_in_command_modes() {
+    let (mut tessera, terminal) = start(DESKTOP, false, "");
+    let before = terminal.stdin_bytes();
+    tessera.send_stdin(&[0]);
+    tessera.wait_until("TMUX mode is active", |grid| {
         grid.lines()[0].contains("TMUX")
     });
-    // Native Tmux is deliberately excluded from automatic tooltip launch in this
-    // revision, so reproduce the user's manual Ctrl ] invocation explicitly.
-    zellij.send_stdin(&keys::ctrl(']'));
-    zellij.wait_until("native Tmux tooltip body arrives", |grid| {
-        grid.lines()
-            .iter()
-            .skip(1)
-            .any(|line| line.contains("Tmux"))
+    tessera.send_stdin(&keys::ctrl(']'));
+    tessera.wait_until_quiet_for_up_to("manual toggle leaves help disabled", QUIET, |grid| {
+        grid.lines()[0].contains("TMUX") && !overlay(grid)
     });
-    let tmux = zellij.wait_until_quiet_for_up_to(
-        "the native floating tooltip renders its Tmux body below the compact bar",
-        QUIET,
-        |grid| {
-            grid.lines()
-                .iter()
-                .skip(1)
-                .any(|line| line.contains("Tmux"))
-        },
-    );
-    assert!(!tmux.contains("Focus pane left"));
-    assert!(!tmux.contains("New pane down"));
-    zellij.send_stdin(b"[");
-    zellij.wait_until("native Scroll tooltip hints arrive", |grid| {
-        grid.lines()
-            .iter()
-            .skip(1)
-            .any(|line| line.contains("- Scroll"))
+    tessera.send_stdin(b"[");
+    tessera.wait_until("Scroll mode is active", |grid| {
+        grid.lines()[0].contains("SCROLL")
     });
-    let scroll = zellij.wait_until_quiet_for_up_to(
-        "the same native tooltip renders actual Scroll hints",
-        QUIET,
-        |grid| {
-            grid.lines()
-                .iter()
-                .skip(1)
-                .any(|line| line.contains("- Scroll"))
-        },
-    );
-    assert!(scroll.lines()[0].contains("SCROLL"));
-    zellij.send_stdin(b"q");
-    zellij.wait_until(
-        "native manual tooltip updates on return to Normal",
-        |grid| grid.lines()[0].contains("NORMAL") && !grid.contains("- Scroll"),
-    );
-    zellij.quit();
+    tessera.send_stdin(&keys::ctrl(']'));
+    tessera.wait_until_quiet_for_up_to("Scroll help stays disabled", QUIET, |grid| {
+        grid.lines()[0].contains("SCROLL") && !overlay(grid)
+    });
+    assert_eq!(terminal.stdin_bytes(), before);
+    tessera.send_stdin(b"q");
+    tessera.wait_until("the command returns to Normal", |grid| {
+        grid.lines()[0].contains("NORMAL") && !overlay(grid)
+    });
+    tessera.quit();
 }
 
 #[test]
@@ -672,7 +994,7 @@ fn drag_outside_before_first_hover_cannot_turn_into_a_click_on_reentry() {
     let grid = enter(&zellij);
     let (column, row) = grid.position_of("Focus pane left").unwrap();
     // There is deliberately no hover report before this press. The first motion
-    // leaves the popup for the compact bar, then returns to the exact same cell.
+    // leaves the popup for the top bar, then returns to the exact same cell.
     zellij.send_stdin(&sgr(0, column, row, false));
     zellij.send_stdin(&sgr(32, 0, 0, false));
     zellij.send_stdin(&sgr(32, column, row, false));
@@ -712,8 +1034,7 @@ fn tabs_fullscreen_and_detach_do_not_leave_orphaned_client_help() {
     zellij.wait_until("a one-shot new tab leaves no old help", |grid| {
         grid.contains("OTHER-TAB") && !overlay(grid)
     });
-    // The initial compact-top view is configured for contextual help; the new
-    // default-layout view is not. Its mode must not expose the first tab's popup.
+    // Returning from another tab must not expose its popup.
     zellij.send_stdin(&[0]);
     zellij.send_stdin(b"p");
     zellij.wait_until("the previous tab is restored without stale help", |grid| {
@@ -821,20 +1142,20 @@ fn stock_keymap_uses_the_same_passive_help_and_ordinary_dispatch() {
 default_mode "normal"
 keybinds {
     shared {
-        bind "Ctrl ]" { MessagePlugin "compact-bar" { name "contextual_help_toggle"; }; }
+        bind "Ctrl ]" { MessagePlugin "zellij:bars" { name "contextual_help_toggle"; }; }
         bind "Ctrl q" { Quit; }
     }
 }
 "#;
     let (mut zellij, first) = start_with_keymap(DESKTOP, keymap, true, 0);
-    zellij.send_stdin(&keys::ctrl('p'));
+    zellij.send_stdin(&[0]);
     zellij.wait_until(
-        "stock Pane bindings appear in the enabled passive view",
+        "stock TMUX bindings appear in the enabled passive view",
         |grid| {
-            grid.contains("┌ PANE") && grid.contains("Focus pane left") && grid.contains("New pane")
+            grid.contains("┌ TMUX") && grid.contains("Focus pane left") && grid.contains("New pane")
         },
     );
-    zellij.send_stdin(b"r");
+    zellij.send_stdin(b"v");
     let second = zellij.expect_pty_spawn();
     second.output(b"STOCK-SPLIT");
     zellij.wait_until(

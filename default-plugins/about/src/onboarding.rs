@@ -1,11 +1,6 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use zellij_tile::prelude::actions::Action;
-use zellij_tile::prelude::desktop_integration::{
-    window_welcome_points, REMOTE_WARNING, WINDOW_WELCOME_EMPHASIS,
-};
 use zellij_tile::prelude::*;
 
 use crate::active_component::{ActiveComponent, ClickAction};
@@ -15,18 +10,11 @@ use crate::pages::{
     TextOrCustomRender,
 };
 
-pub const DESKTOP_TIP_INDEX: usize = 12;
-pub const LAST_ONBOARDING_TIP_INDEX: usize = 16;
+pub const FIRST_ONBOARDING_TIP_INDEX: usize = 12;
+pub const LAST_ONBOARDING_TIP_INDEX: usize = 15;
 pub const INTEGRATIONS_URL: &str = "https://zellij.dev/documentation/inbox-integrations.html";
 pub const HOME_MANAGER_NOTE: &str =
     "For Home Manager, update the declarative source of this Tessera config.";
-
-#[derive(Debug, Clone, Default)]
-pub struct DesktopFacts {
-    pub launcher_installable: bool,
-    pub in_desktop_terminal: bool,
-    pub session_name: Option<String>,
-}
 
 pub fn line(text: &str) -> ComponentLine {
     ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(
@@ -38,31 +26,12 @@ pub fn styled(text: Text) -> ComponentLine {
     ComponentLine::new(vec![ActiveComponent::new(TextOrCustomRender::Text(text))])
 }
 
-fn key_line(key: &str, what: &str) -> ComponentLine {
-    styled(Text::from(format!("{} {}", key, what)).color_substring(3, key))
-}
-
-pub fn mode_keys(base_mode: InputMode, mode_letter: char, key: &str) -> String {
-    match base_mode {
-        InputMode::Locked => format!("Ctrl g + {} + {}", mode_letter, key),
-        _ => format!("Ctrl {} + {}", mode_letter, key),
-    }
-}
-
-fn session_mode_keys(base_mode: InputMode, key: &str) -> String {
-    mode_keys(base_mode, 'o', key)
-}
-
-fn pane_mode_keys(base_mode: InputMode, key: &str) -> String {
-    mode_keys(base_mode, 'p', key)
+fn tmux_keys(key: &str) -> String {
+    format!("Ctrl+Space, then {key}")
 }
 
 fn esc_help() -> Text {
     Text::from("Help: <ESC> - Go back").color_range(1, 6..=10)
-}
-
-fn command_line(command: &str) -> ComponentLine {
-    styled(Text::from(format!("$ {}", command)).color_substring(3, command))
 }
 
 fn text_piece(text: &str) -> ActiveComponent {
@@ -91,11 +60,6 @@ fn try_it_out_line(keys: Option<String>, fallback: &str, action: ClickAction) ->
     ])
 }
 
-fn terminal_page_action(shared: &Shared) -> ClickAction {
-    let shared = shared.clone();
-    ClickAction::new_change_page(move || Page::new_desktop_app(&shared))
-}
-
 fn open_inbox_action(shared: &Shared) -> ClickAction {
     let keybinding_state = shared.keybinding_state.clone();
     ClickAction::new_run(move || keybinding_state.borrow().open_inbox())
@@ -107,91 +71,32 @@ fn open_session_manager_action(shared: &Shared) -> ClickAction {
 }
 
 impl Page {
-    pub fn new_desktop_app(shared: &Shared) -> Page {
-        let facts = shared.facts.borrow().clone();
-        let mut keys = vec![];
-        if !facts.in_desktop_terminal {
-            keys.push(key_line("<w>", "open this session in a window"));
-        }
-        if facts.launcher_installable {
-            keys.push(key_line("<i>", "add Tessera to your app menu"));
-        }
-        keys.push(key_line(
-            "<s>",
-            "Setup Tessera: tray icon, default terminal and more",
-        ));
-        let mut help = String::from("Help:");
-        if !facts.in_desktop_terminal {
-            help.push_str(" <w> - Open in a window,");
-        }
-        if facts.launcher_installable {
-            help.push_str(" <i> - Add to app menu,");
-        }
-        help.push_str(" <s> - Setup Tessera, <ESC> - Go back");
-        Page::new()
-            .with_kind(PageKind::DesktopApp)
-            .with_title(Text::from("Tessera Can Now be Your Terminal").color_range(0, ..))
-            .with_paragraph(vec![
-                line("Tessera can now also be your terminal, giving you a native multiplexer"),
-                line("experience inside a desktop application. Tessera can still run inside"),
-                line("another terminal, and sessions can be shared between the two and remotely."),
-            ])
-            .with_paragraph(vec![line("Try it out:"), command_line("tessera terminal")])
-            .with_paragraph(vec![
-                line("Install it on your desktop and tray:"),
-                command_line("tessera setup --install-desktop-entry"),
-            ])
-            .with_paragraph(keys)
-            .with_paragraph(vec![settings_link_line(
-                "Configure it: ",
-                &[("Tessera terminal", "tessera_terminal")],
-            )])
-            .with_paragraph(vec![styled(Text::from(REMOTE_WARNING).color_range(1, ..))])
-            .with_help(Box::new(
-                move |_hovering_over_link, _menu_item_is_selected| {
-                    Text::from(help.clone())
-                        .color_substring(1, "<w>")
-                        .color_substring(1, "<i>")
-                        .color_substring(1, "<s>")
-                        .color_substring(1, "<ESC>")
-                },
-            ))
-    }
-
     pub fn new_inbox(shared: &Shared) -> Page {
-        let terminal = link("terminal", terminal_page_action(shared));
         let inbox_keys = shared.keybinding_state.borrow().inbox_keys();
         let mut page = Page::new()
             .with_kind(PageKind::Inbox)
-            .with_title(Text::from("Inbox").color_range(0, ..))
+            .with_title(Text::from("Status").color_range(0, ..))
             .with_paragraph(vec![
                 line(
-                    "Tessera now includes a built-in attention system managed inside a new Inbox.",
+                    "Tessera now includes a built-in attention system managed in the Status view.",
                 ),
                 line("Programs and shells can request your attention, and you can follow running"),
                 line("programs to find out when they are done or have errored."),
             ])
-            .with_paragraph(vec![
-                ComponentLine::new(vec![
-                    text_piece("The inbox integrates natively with the desktop "),
-                    terminal,
-                    text_piece(" and system tray."),
-                ]),
-                ComponentLine::new(vec![
-                    text_piece("Many programs will work out of the box. For others, see "),
-                    link(
-                        "our integrations",
-                        ClickAction::new_open_link(
-                            INTEGRATIONS_URL.to_owned(),
-                            shared.link_executable.clone(),
-                        ),
+            .with_paragraph(vec![ComponentLine::new(vec![
+                text_piece("Many programs will work out of the box. For others, see "),
+                link(
+                    "our integrations",
+                    ClickAction::new_open_link(
+                        INTEGRATIONS_URL.to_owned(),
+                        shared.link_executable.clone(),
                     ),
-                    text_piece("."),
-                ]),
-            ])
+                ),
+                text_piece("."),
+            ])])
             .with_paragraph(vec![try_it_out_line(
                 inbox_keys,
-                "open the inbox",
+                "open Status",
                 open_inbox_action(shared),
             )]);
         for feature in [Feature::Inbox, Feature::SessionHistory] {
@@ -219,12 +124,7 @@ impl Page {
                     text_piece(" now includes session previews, allowing you to"),
                 ]),
                 line("both view all sessions running on the machine and type into them for quick"),
-                line("commands without switching. This also integrates with the"),
-                ComponentLine::new(vec![
-                    link("desktop client and tray icon", terminal_page_action(shared)),
-                    text_piece(", allowing you to browse sessions at a glance"),
-                ]),
-                line("without opening a terminal."),
+                line("commands without switching."),
             ])
             .with_paragraph(vec![try_it_out_line(
                 session_manager_keys,
@@ -282,60 +182,6 @@ impl Page {
             .with_help(Box::new(feature_page_help))
     }
 
-    pub fn new_window_welcome(missing_services: &[String], only_missing: bool) -> Page {
-        let title = if only_missing {
-            "Something is missing on this desktop"
-        } else {
-            "Welcome to the Tessera terminal"
-        };
-        let mut lines = vec![];
-        for text in window_welcome_points(only_missing) {
-            lines.extend(bulleted(&text, 76));
-        }
-        for text in missing_services {
-            for wrapped in wrap(text, 76) {
-                lines.push(line(&wrapped));
-            }
-        }
-        Page::new()
-            .main_screen()
-            .with_title(Text::from(title).color_range(2, ..))
-            .with_paragraph(lines)
-            .with_help(Box::new(|_hovering_over_link, _menu_item_is_selected| {
-                Text::from("Help: <ESC> - Dismiss").color_range(1, 6..=10)
-            }))
-    }
-
-    pub fn new_repair(missing: &str, current: &str) -> Page {
-        let mut lines = vec![];
-        for wrapped in wrap(
-            &format!(
-                "Your Tessera launcher points to {}, which no longer exists. Point it at this copy ({})?",
-                missing, current
-            ),
-            76,
-        ) {
-            lines.push(line(&wrapped));
-        }
-        Page::new()
-            .main_screen()
-            .with_title(Text::from("Your Tessera launcher is broken").color_range(2, ..))
-            .with_paragraph(lines)
-            .with_paragraph(vec![styled(
-                Text::from("<y> yes · <n> no · <v> never ask again")
-                    .color_substring(3, "<y>")
-                    .color_substring(3, "<n>")
-                    .color_substring(3, "<v>"),
-            )])
-            .with_help(Box::new(|_hovering_over_link, _menu_item_is_selected| {
-                Text::from("Help: <y> - Fix it, <n> - Not now, <v> - Never, <ESC> - Not now")
-                    .color_substring(1, "<y>")
-                    .color_substring(1, "<n>")
-                    .color_substring(1, "<v>")
-                    .color_substring(1, "<ESC>")
-            }))
-    }
-
     pub fn new_message(title: &str, message_lines: &[String]) -> Page {
         let mut lines = vec![];
         for text in message_lines {
@@ -351,68 +197,39 @@ impl Page {
             }))
     }
 
-    pub fn tip_desktop_app() -> Page {
+    pub fn tip_inbox_keys() -> Page {
         tip_page(
-            DESKTOP_TIP_INDEX,
-            vec![
-                styled(
-                    Text::from("Tessera can run as its own app: tessera terminal")
-                        .color_substring(3, "tessera terminal"),
-                ),
-                line("It has a tray icon and desktop notifications, and closing a window keeps"),
-                line("its session running. Its launcher's right-click menu has Show Inbox and"),
-                line(
-                    "Show Sessions, and Tessera can become your default terminal (Setup Tessera).",
-                ),
-                styled(Text::from(REMOTE_WARNING).dim_all()),
-            ],
-        )
-    }
-
-    pub fn tip_inbox_keys(base_mode: Rc<RefCell<InputMode>>) -> Page {
-        let base_mode = *base_mode.borrow();
-        tip_page(
-            DESKTOP_TIP_INDEX + 1,
+            FIRST_ONBOARDING_TIP_INDEX,
             vec![
                 styled(
                     Text::from(format!(
-                        "Press {} to open the inbox: everything that needs you, in every",
-                        session_mode_keys(base_mode, "i")
+                        "Press {} to open Status: everything that needs you, in every",
+                        tmux_keys("i")
                     ))
-                    .color_substring(3, session_mode_keys(base_mode, "i")),
+                    .color_substring(3, tmux_keys("i")),
                 ),
                 line("session. Preview a pane's output, reply to it, or go straight there."),
                 styled(
-                    Text::from(format!(
-                        "{} jumps to the next item.",
-                        session_mode_keys(base_mode, "n")
-                    ))
-                    .color_substring(3, session_mode_keys(base_mode, "n")),
+                    Text::from(format!("{} jumps to the next item.", tmux_keys("Alt+a")))
+                        .color_substring(3, tmux_keys("Alt+a")),
                 ),
             ],
         )
     }
 
-    pub fn tip_pane_controls(base_mode: Rc<RefCell<InputMode>>) -> Page {
-        let base_mode = *base_mode.borrow();
-        let mute = pane_mode_keys(base_mode, "u");
-        let ignore = pane_mode_keys(base_mode, "g");
-        let watch = pane_mode_keys(base_mode, "v");
+    pub fn tip_pane_controls() -> Page {
+        let mute = tmux_keys("u");
+        let ignore = tmux_keys("g");
+        let watch = tmux_keys("Shift+v");
         tip_page(
-            DESKTOP_TIP_INDEX + 2,
+            FIRST_ONBOARDING_TIP_INDEX + 1,
             vec![
                 line("Too many notifications from one pane?"),
+                styled(Text::from(format!("{mute} mutes it.")).color_substring(3, &mute)),
+                styled(Text::from(format!("{ignore} ignores output.")).color_substring(3, &ignore)),
                 styled(
-                    Text::from(format!("{} mutes it, {} ignores its output,", mute, ignore))
-                        .color_substring(3, &mute)
-                        .color_substring(3, &ignore),
-                ),
-                styled(
-                    Text::from(format!(
-                        "and {} watches it: you hear about every pause in its output.",
-                        watch
-                    ))
-                    .color_substring(3, &watch),
+                    Text::from(format!("{watch} reports every pause in its output."))
+                        .color_substring(3, &watch),
                 ),
             ],
         )
@@ -420,7 +237,7 @@ impl Page {
 
     pub fn tip_run_notify() -> Page {
         tip_page(
-            DESKTOP_TIP_INDEX + 3,
+            FIRST_ONBOARDING_TIP_INDEX + 2,
             vec![
                 styled(
                     Text::from("tessera run --notify -- cargo build")
@@ -432,27 +249,23 @@ impl Page {
         )
     }
 
-    pub fn tip_session_history(base_mode: Rc<RefCell<InputMode>>) -> Page {
-        let base_mode = *base_mode.borrow();
-        let back = session_mode_keys(base_mode, "Tab");
-        let left = session_mode_keys(base_mode, "Left");
-        let right = session_mode_keys(base_mode, "Right");
-        let next = session_mode_keys(base_mode, "n");
+    pub fn tip_session_history() -> Page {
+        let back = tmux_keys("Shift+Tab");
+        let left = tmux_keys("Ctrl+Left");
+        let right = tmux_keys("Ctrl+Right");
+        let next = tmux_keys("Alt+a");
         tip_page(
-            DESKTOP_TIP_INDEX + 4,
+            FIRST_ONBOARDING_TIP_INDEX + 3,
             vec![
                 styled(
                     Text::from(format!("{} returns to the previous session.", back))
                         .color_substring(3, &back),
                 ),
                 styled(
-                    Text::from(format!(
-                        "{} / {} step through recent sessions.",
-                        left, right
-                    ))
-                    .color_substring(3, &left)
-                    .color_substring(3, &right),
+                    Text::from(format!("{left} goes back through recent sessions."))
+                        .color_substring(3, &left),
                 ),
+                styled(Text::from(format!("{right} goes forward.")).color_substring(3, &right)),
                 styled(
                     Text::from(format!("{} jumps to the next one that needs you.", next))
                         .color_substring(3, &next),
@@ -475,11 +288,6 @@ fn tip_page(index: usize, lines: Vec<ComponentLine>) -> Page {
             .color_range(1, 23..=26)
             .color_range(1, 43..=50)
         }))
-}
-
-pub fn open_setup() {
-    let configuration = BTreeMap::from([("rerun_setup".to_owned(), "true".to_owned())]);
-    open_plugin_pane_floating("zellij:configuration", configuration, None, BTreeMap::new());
 }
 
 pub fn open_settings(page: Option<&str>) {
@@ -514,40 +322,6 @@ pub fn kdl_for_binds(binds: &[(InputMode, KeyWithModifier, Vec<Action>)]) -> Vec
     lines
 }
 
-fn emphasis_ranges(text: &str) -> Vec<(usize, usize, usize)> {
-    WINDOW_WELCOME_EMPHASIS
-        .iter()
-        .filter_map(|(phrase, level)| {
-            text.find(phrase).map(|byte_start| {
-                let start = text[..byte_start].chars().count();
-                (start, start + phrase.chars().count(), *level)
-            })
-        })
-        .collect()
-}
-
-pub fn bulleted(text: &str, width: usize) -> Vec<ComponentLine> {
-    let ranges = emphasis_ranges(text);
-    let mut lines = vec![];
-    let mut position = 0;
-    for (index, wrapped) in wrap(text, width.saturating_sub(2)).into_iter().enumerate() {
-        let length = wrapped.chars().count();
-        let prefix = if index == 0 { "- " } else { "  " };
-        let mut styled_line = Text::from(format!("{}{}", prefix, wrapped));
-        for (start, end, level) in &ranges {
-            let from = (*start).max(position);
-            let to = (*end).min(position + length);
-            if from < to {
-                styled_line =
-                    styled_line.color_range(*level, from - position + 2..to - position + 2);
-            }
-        }
-        lines.push(styled(styled_line));
-        position += length + 1;
-    }
-    lines
-}
-
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![];
     let mut current = String::new();
@@ -568,34 +342,4 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
         lines.push(current);
     }
     lines
-}
-
-#[cfg(test)]
-mod window_welcome_tests {
-    use super::*;
-
-    #[test]
-    fn the_window_welcome_points_have_no_semicolons() {
-        for point in window_welcome_points(false) {
-            assert!(!point.contains(';'), "{}", point);
-        }
-    }
-
-    #[test]
-    fn every_emphasized_phrase_is_in_a_point() {
-        let points = window_welcome_points(false).join(" ");
-        for (phrase, _) in WINDOW_WELCOME_EMPHASIS {
-            assert!(points.contains(phrase), "{}", phrase);
-        }
-    }
-
-    #[test]
-    fn a_wrapped_point_has_one_bullet_and_an_indented_continuation() {
-        let text = window_welcome_points(false)[0].clone();
-        let ranges = emphasis_ranges(&text);
-        assert_eq!(ranges.len(), 1);
-        let wrapped = wrap(&text, 30);
-        assert!(wrapped.len() > 1);
-        assert_eq!(bulleted(&text, 32).len(), wrapped.len());
-    }
 }

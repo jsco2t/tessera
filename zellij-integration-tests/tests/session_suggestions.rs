@@ -6,17 +6,16 @@ use zellij_integration_tests::{
     split_right_and_wait_for_prompt, test_env, BackgroundTestSession, GridSnapshot, LayoutInfo,
     TestRunner, TestSession, PROMPT, TERMINAL_SIZE,
 };
-use zellij_utils::input::options::Options;
 use zellij_utils::session_index::{SessionIndex, SessionRow};
 
 const SESSION_FEATURES_ON: &str =
     "session_indicator true\nmouse_mode true\nattention {\n    startup_card \"always\"\n}";
 const CARD_OFF_INDICATOR_ON: &str = "session_indicator true\nmouse_mode true";
-const CARD_TITLE: &str = "Inbox (";
+const CARD_TITLE: &str = "Status (";
 const BROWSER_TABS: &str = "│ Sessions (";
 const DONT_SHOW_AGAIN: &str = "Don't show again";
 const PLACEHOLDER: &str = "—";
-const EMPTY_INBOX_SECTION: &str = "Nothing in the inbox";
+const EMPTY_INBOX_SECTION: &str = "Nothing in Status";
 const SESSIONS_HELP: &str = "<F1> all keys";
 const RESUME_LAYOUT: &str = r#"
 layout {
@@ -24,23 +23,22 @@ layout {
         plugin location="tab-bar"
     }
     pane
-    pane size=1 borderless=true {
-        plugin location="status-bar"
-    }
 }
 "#;
 
+fn top_bar_runner() -> TestRunner {
+    TestRunner::new(TERMINAL_SIZE).with_config("default_layout \"tab-bar\"")
+}
+
 fn start_running_session_in_background() -> BackgroundTestSession {
-    TestRunner::new(TERMINAL_SIZE)
+    top_bar_runner()
         .with_config(SESSION_FEATURES_ON)
         .skip_concurrency_slot()
         .start_in_background()
 }
 
 fn start_session_with_session_features() -> TestSession {
-    TestRunner::new(TERMINAL_SIZE)
-        .with_config(SESSION_FEATURES_ON)
-        .start()
+    top_bar_runner().with_config(SESSION_FEATURES_ON).start()
 }
 
 fn running_text(count: usize) -> String {
@@ -103,14 +101,13 @@ fn open_the_sessions_tab_with_the_inbox_key(zellij: &TestSession) {
 }
 
 fn open_and_close_session_manager(zellij: &TestSession) {
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'o']);
     zellij.wait_until("session manager opened", |grid_snapshot| {
-        grid_snapshot.contains("Session: ")
+        grid_snapshot.contains(BROWSER_TABS)
     });
     zellij.send_stdin(&keys::ESC);
     zellij.wait_until("session manager closed", |grid_snapshot| {
-        !grid_snapshot.contains("Session: ")
+        !grid_snapshot.contains(BROWSER_TABS)
     });
 }
 
@@ -125,7 +122,7 @@ fn wait_for_path_to_disappear(path: &std::path::Path, what: &str) {
 }
 
 fn leave_a_resurrectable_session() -> String {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = top_bar_runner()
         .with_config(&format!(
             "{}\nsession_serialization true",
             SESSION_FEATURES_ON
@@ -249,7 +246,7 @@ fn card_is_shown_on_reattach_with_the_time_away() {
     let other_terminal = other.expect_pty_spawn();
     other_terminal.output(PROMPT);
     wait_for_needs_you(other.session_name(), 0);
-    let target = TestRunner::new(TERMINAL_SIZE)
+    let target = top_bar_runner()
         .with_config(SESSION_FEATURES_ON)
         .start_in_background();
     target.expect_pty_spawn().output(PROMPT);
@@ -270,7 +267,7 @@ fn card_is_shown_on_reattach_with_the_time_away() {
 #[test]
 fn card_is_not_shown_on_resume() {
     let _other = start_running_session_in_background();
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = top_bar_runner()
         .with_config(&format!(
             "{}\nsession_serialization true",
             SESSION_FEATURES_ON
@@ -280,14 +277,14 @@ fn card_is_not_shown_on_resume() {
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("session loaded", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
+        grid_snapshot.tab_bar_appears()
     });
     zellij.save_session();
     zellij.wait_for_serialized_session();
     zellij.quit();
     zellij.resurrect(TERMINAL_SIZE);
     zellij.wait_until("resurrected session rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     open_and_close_session_manager(&zellij);
     assert!(!zellij.snapshot().contains(CARD_TITLE));
@@ -372,7 +369,7 @@ fn switch_and_close_removes_the_unused_session() {
 #[test]
 fn switch_and_close_keeps_a_resurrected_session() {
     let background = start_running_session_in_background();
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = top_bar_runner()
         .with_config(&format!(
             "{}\nsession_serialization true",
             SESSION_FEATURES_ON
@@ -381,14 +378,14 @@ fn switch_and_close_keeps_a_resurrected_session() {
         .start();
     zellij.expect_pty_spawn().output(PROMPT);
     zellij.wait_until("session loaded", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
+        grid_snapshot.tab_bar_appears()
     });
     zellij.save_session();
     zellij.wait_for_serialized_session();
     zellij.quit();
     zellij.resurrect(TERMINAL_SIZE);
     zellij.wait_until("resurrected session rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     let resurrected_session = zellij.session_name().to_owned();
     let socket = zellij.socket_path();
@@ -423,14 +420,13 @@ fn stays_true_once_true(what: &str, check: impl Fn() -> bool) {
 }
 
 #[test]
-fn space_in_tab_mode_changes_the_layout_and_shows_a_notification() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+fn space_in_tmux_mode_changes_the_layout_and_shows_a_notification() {
+    let mut zellij = top_bar_runner()
         .with_config("swap_layout_notification true")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('t'));
-    zellij.send_stdin(&keys::SPACE);
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b' ']);
     zellij.wait_until("the layout notification is shown", |grid_snapshot| {
         grid_snapshot.contains("Layout:")
     });
@@ -439,17 +435,16 @@ fn space_in_tab_mode_changes_the_layout_and_shows_a_notification() {
 
 #[test]
 fn automatic_layout_changes_do_not_show_a_notification() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+    let mut zellij = top_bar_runner()
         .with_config("swap_layout_notification true")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     split_right_and_wait_for_prompt(&zellij);
-    zellij.send_stdin(&keys::ctrl('p'));
-    zellij.send_stdin(&keys::key('d'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b's']);
     let third_terminal = zellij.expect_pty_spawn();
     third_terminal.output(PROMPT);
     zellij.wait_until("third terminal prompt rendered", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && grid_snapshot.cursor_is_at(col(62).row(13))
+        grid_snapshot.workspace_interface_appears() && grid_snapshot.cursor_is_at(col(62).row(14))
     });
     open_and_close_session_manager(&zellij);
     assert!(!zellij.snapshot().contains("Layout:"));
@@ -463,9 +458,9 @@ fn the_card_shows_the_running_count_and_its_controls() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     wait_for_card(&zellij, 2);
     let grid_snapshot = zellij.wait_until("the card shows the inbox key", |grid_snapshot| {
-        grid_snapshot.contains("<Ctrl o> <i>")
+        grid_snapshot.contains("<Ctrl SPACE> <i>")
     });
-    assert!(grid_snapshot.contains("Open inbox ›"));
+    assert!(grid_snapshot.contains("Open Status ›"));
     assert!(grid_snapshot.contains(DONT_SHOW_AGAIN));
     zellij.quit();
 }
@@ -575,7 +570,7 @@ fn the_sessions_tab_lists_sessions_as_an_expandable_tree() {
 }
 
 fn start_welcome_screen() -> TestSession {
-    TestRunner::new(TERMINAL_SIZE)
+    top_bar_runner()
         .with_config(SESSION_FEATURES_ON)
         .with_layout(LayoutInfo::BuiltIn("welcome".to_owned()))
         .start()
@@ -584,7 +579,10 @@ fn start_welcome_screen() -> TestSession {
 #[test]
 fn enter_in_the_welcome_screen_starts_a_default_session_without_the_card() {
     let background = start_running_session_in_background();
-    let mut zellij = start_welcome_screen();
+    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_config(SESSION_FEATURES_ON)
+        .with_layout(LayoutInfo::BuiltIn("welcome".to_owned()))
+        .start();
     zellij.wait_until("the welcome screen is shown", |grid_snapshot| {
         grid_snapshot.contains("Enter a session name to create it")
             && grid_snapshot.contains("new session with a random name")
@@ -702,9 +700,7 @@ fn a_named_session_created_from_the_welcome_screen_has_no_card_even_with_other_l
 #[test]
 fn with_the_card_turned_off_it_is_not_shown_at_startup_but_the_inbox_key_still_opens_the_browser() {
     let background = start_running_session_in_background();
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
-        .with_config(CARD_OFF_INDICATOR_ON)
-        .start();
+    let mut zellij = top_bar_runner().with_config(CARD_OFF_INDICATOR_ON).start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     assert_no_card_after_the_session_settles(&zellij);
     open_the_sessions_tab_with_the_inbox_key(&zellij);
@@ -725,30 +721,37 @@ fn the_inbox_key_opens_and_closes_the_browser_in_the_default_keys_preset() {
 }
 
 #[test]
-fn the_inbox_key_opens_and_closes_the_browser_from_locked_mode_of_the_unlock_first_preset() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+fn a_custom_inbox_key_opens_and_closes_the_browser_from_locked_mode() {
+    let mut zellij = top_bar_runner()
         .with_config(SESSION_FEATURES_ON)
-        .with_cli_options(Options {
-            keybinds_preset: Some("unlock-first".to_owned()),
-            ..Default::default()
-        })
+        .with_config(
+            r#"
+                default_mode "locked"
+                keybinds {
+                    locked {
+                        bind "Alt i" { ToggleSessionCard; }
+                        bind "Ctrl g" { SwitchToMode "Normal"; }
+                    }
+                }
+            "#,
+        )
         .start();
     let terminal = zellij.expect_pty_spawn();
     terminal.output(PROMPT);
     zellij.wait_until("the session starts locked", |grid_snapshot| {
         grid_snapshot.tab_bar_appears()
-            && grid_snapshot.contains("UNLOCK")
+            && grid_snapshot.contains("LOCKED")
             && grid_snapshot.cursor_is_at(col(2).row(1))
     });
-    zellij.send_stdin(&keys::INBOX_KEY_FROM_LOCKED);
+    zellij.send_stdin(&keys::alt('i'));
     zellij.wait_until("the inbox browser opened", |grid_snapshot| {
         grid_snapshot.contains(BROWSER_TABS)
     });
-    zellij.send_stdin(&keys::INBOX_KEY_FROM_LOCKED);
+    zellij.send_stdin(&keys::alt('i'));
     wait_for_the_browser_to_close(&zellij);
     zellij.send_stdin(&keys::ctrl('g'));
     zellij.wait_until("the session is unlocked", |grid_snapshot| {
-        grid_snapshot.contains("PANE")
+        grid_snapshot.contains("NORMAL")
     });
     zellij.quit();
 }
@@ -776,12 +779,12 @@ fn escape_closes_the_browser_without_reaching_the_terminal() {
 
 #[test]
 fn sessions_without_a_folder_or_a_branch_are_listed() {
-    let never_recorded = TestRunner::new(TERMINAL_SIZE)
+    let never_recorded = top_bar_runner()
         .skip_concurrency_slot()
         .start_in_background();
     let outside_git = start_running_session_in_background();
     let repository = create_git_repository("gitrepo", "feat-x");
-    let in_git = TestRunner::new(TERMINAL_SIZE)
+    let in_git = top_bar_runner()
         .with_config(&format!(
             "{}\ndefault_cwd \"{}\"",
             SESSION_FEATURES_ON,
@@ -906,7 +909,7 @@ fn the_reattach_card_closes_itself_once_its_last_item_is_seen() {
     let mut zellij = start_session_with_session_features();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     zellij.wait_until("the session is drawn", |grid_snapshot| {
-        grid_snapshot.status_bar_appears()
+        grid_snapshot.workspace_interface_appears()
     });
     zellij.detach_main_client();
     other_terminal.output(&blocked("Which branch?"));
@@ -941,7 +944,7 @@ fn attaching_to_go_to_a_pane_skips_the_reattach_card() {
     let other = start_running_session_in_background();
     let other_terminal = other.expect_pty_spawn();
     other_terminal.output(PROMPT);
-    let target = TestRunner::new(TERMINAL_SIZE)
+    let target = top_bar_runner()
         .with_config(SESSION_FEATURES_ON)
         .start_in_background();
     let terminal = target.expect_pty_spawn();
@@ -950,7 +953,7 @@ fn attaching_to_go_to_a_pane_skips_the_reattach_card() {
     wait_for_needs_you(other.session_name(), 1);
     let mut zellij = target.attach_focusing(TERMINAL_SIZE, Some((terminal.terminal_id(), false)));
     zellij.wait_until("the session counts the item", |grid_snapshot| {
-        grid_snapshot.status_bar_appears() && bar_says(grid_snapshot, "1 need you")
+        grid_snapshot.workspace_interface_appears() && bar_says(grid_snapshot, "1 need you")
     });
     std::thread::sleep(std::time::Duration::from_millis(1500));
     let grid_snapshot = zellij.snapshot();
@@ -990,14 +993,12 @@ fn answers(name: &str) -> bool {
 
 #[test]
 fn delete_on_a_running_session_asks_before_stopping_it() {
-    let background = TestRunner::new(TERMINAL_SIZE)
+    let background = top_bar_runner()
         .with_config(CARD_OFF_INDICATOR_ON)
         .skip_concurrency_slot()
         .start_in_background();
     let name = background.session_name().to_owned();
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
-        .with_config(CARD_OFF_INDICATOR_ON)
-        .start();
+    let mut zellij = top_bar_runner().with_config(CARD_OFF_INDICATOR_ON).start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     open_sessions_and_select(&zellij, &name);
     let question = format!("This will stop the session {}", name);
@@ -1025,9 +1026,7 @@ fn delete_on_a_running_session_asks_before_stopping_it() {
 
 #[test]
 fn ctrl_r_renames_the_current_session() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
-        .with_config(CARD_OFF_INDICATOR_ON)
-        .start();
+    let mut zellij = top_bar_runner().with_config(CARD_OFF_INDICATOR_ON).start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let new_name = format!("{}-rn", zellij.session_name());
     open_the_sessions_tab_with_the_inbox_key(&zellij);
@@ -1057,9 +1056,7 @@ fn lock_file_of(socket: &std::path::Path) -> std::path::PathBuf {
 
 #[test]
 fn quitting_a_renamed_session_leaves_no_socket_under_either_name() {
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
-        .with_config(CARD_OFF_INDICATOR_ON)
-        .start();
+    let mut zellij = top_bar_runner().with_config(CARD_OFF_INDICATOR_ON).start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let old_name = zellij.session_name().to_owned();
     let new_name = format!("{}-renamed", old_name);
@@ -1090,9 +1087,7 @@ fn quitting_a_renamed_session_leaves_no_socket_under_either_name() {
 #[test]
 fn enter_on_an_exited_session_resumes_it() {
     let resurrectable = leave_a_resurrectable_session();
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
-        .with_config(CARD_OFF_INDICATOR_ON)
-        .start();
+    let mut zellij = top_bar_runner().with_config(CARD_OFF_INDICATOR_ON).start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     open_the_sessions_tab_with_the_inbox_key(&zellij);
     zellij.wait_until("the exited session is listed as recent", |grid_snapshot| {
@@ -1131,15 +1126,13 @@ fn preview_of_a_busy_session(zellij: &TestSession, name: &str) -> GridSnapshot {
 
 #[test]
 fn the_sessions_tab_shows_the_bottom_of_a_running_session_live() {
-    let background = TestRunner::new(TERMINAL_SIZE)
+    let background = top_bar_runner()
         .with_config(CARD_OFF_INDICATOR_ON)
         .skip_concurrency_slot()
         .start_in_background();
     let terminal = background.expect_pty_spawn();
     numbered_output(&terminal, 60);
-    let mut zellij = TestRunner::new(TERMINAL_SIZE)
-        .with_config(CARD_OFF_INDICATOR_ON)
-        .start();
+    let mut zellij = top_bar_runner().with_config(CARD_OFF_INDICATOR_ON).start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     preview_of_a_busy_session(&zellij, background.session_name());
     let grid_snapshot = zellij.wait_until("the preview is live", |grid_snapshot| {
@@ -1165,7 +1158,7 @@ fn clicking_a_card_target_goes_there() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
     wait_for_card(&zellij, 2);
     let grid_snapshot = zellij.snapshot();
-    let (column, line) = position_of(&grid_snapshot, "Open inbox ›");
+    let (column, line) = position_of(&grid_snapshot, "Open Status ›");
     zellij.send_stdin(&sgr_left_click(column + 1, line));
     zellij.wait_until("the card opened the browser", |grid_snapshot| {
         grid_snapshot.contains(BROWSER_TABS)

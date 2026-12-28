@@ -378,7 +378,7 @@ pub fn next_session_after<'a>(
 ) -> Option<String> {
     let mut names: Vec<&String> = names
         .into_iter()
-        .filter(|name| !crate::consts::is_app_socket_name(name))
+        .filter(|name| !crate::consts::is_internal_session_name(name))
         .collect();
     names.sort();
     names.dedup();

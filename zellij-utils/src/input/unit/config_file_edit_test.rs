@@ -215,6 +215,8 @@ fn every_setting_round_trips_through_a_new_file() {
     let saved = defaults();
     let mut runtime = every_setting_set();
     runtime.keybinds_layers.user = Default::default();
+    runtime.keybinds_layers.config_default_mode = runtime.options.default_mode;
+    runtime.options.scroll_mode_sync = Some(true);
     runtime.resolve_keybinds();
     let edits = edits_between(&saved, &runtime);
     let text = apply_edits(None, &edits, &runtime).unwrap();
@@ -1028,41 +1030,6 @@ fn a_comment_inside_a_one_line_empty_block_is_kept_when_the_first_child_is_added
     assert!(text.contains("rounded_corners true"), "{}", text);
 }
 
-#[test]
-fn terminal_settings_go_inside_terminal_creating_it_when_missing() {
-    let text = saved_text_after("mouse_mode true\n", |saved| {
-        reconfigure(
-            saved,
-            "terminal { opacity 0.85; paste_keys \"Ctrl Shift v\" \"Shift Insert\"; theme { red \"#ff0000\"; }; }",
-        )
-    });
-    assert_eq!(
-        text,
-        "mouse_mode true\nterminal {\n    opacity 0.85\n    paste_keys \"Ctrl Shift v\" \"Shift insert\"\n    theme {\n        red \"#ff0000\"\n    }\n}\n"
-    );
-}
-
-#[test]
-fn a_window_colour_given_as_three_numbers_is_replaced_whole() {
-    let file = "terminal {\n    theme {\n        red 1 2 3\n    }\n}\n";
-    let text = saved_text_after(file, |saved| {
-        reconfigure(saved, "terminal { theme { red \"#0a0b0c\"; }; }")
-    });
-    assert_eq!(
-        text,
-        "terminal {\n    theme {\n        red \"#0a0b0c\"\n    }\n}\n"
-    );
-}
-
-#[test]
-fn a_shorter_window_key_list_drops_the_extra_keys() {
-    let file = "terminal {\n    paste_keys \"Ctrl Shift v\" \"Shift Insert\"\n}\n";
-    let text = saved_text_after(file, |saved| {
-        reconfigure(saved, "terminal { paste_keys \"Super v\"; }")
-    });
-    assert_eq!(text, "terminal {\n    paste_keys \"Super v\"\n}\n");
-}
-
 const ALIAS_FILE: &str = "plugins {
     // status bar hints
     zjhints location=\"zellij:zjhints\" {
@@ -1325,4 +1292,25 @@ fn an_option_added_to_a_one_line_alias_block_replaces_the_alias() {
         text,
         "plugins {\n    my-plugin location=\"zellij:strider\" {\n        a \"1\"\n        b \"2\"\n    }\n}\n"
     );
+}
+
+#[test]
+fn editing_legacy_badge_colors_preserves_the_other_colors() {
+    let file = r##"
+attention {
+    tray_badge_colors {
+        failed "#aabbcc"
+        done "#123456"
+    }
+}
+"##;
+    assert!(settings_set_in_file(file).contains(&SettingKey::AttentionBadgeColorFailed));
+    let text = saved_text_after(file, |saved| {
+        let mut runtime = saved.clone();
+        unset_setting(&mut runtime, SettingKey::AttentionBadgeColorFailed);
+        runtime
+    });
+    let parsed = load(&text);
+    assert_eq!(parsed.attention.badge_colors.failed, None);
+    assert_eq!(parsed.attention.badge_colors.done, Some([0x12, 0x34, 0x56]));
 }

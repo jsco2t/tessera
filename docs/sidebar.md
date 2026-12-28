@@ -1,32 +1,43 @@
 # Sidebar
 
-The sidebar is an optional, selectable view of running sessions, tabs, and panes. It
-uses the bundled `bars` native component and can replace the horizontal bars or run beside
-them.
-
-Start a session with either bundled layout:
+The sidebar is the default interface for running sessions, tabs, and panes. Start
+it explicitly from the command line.
 
 ```sh
 tessera --new-session-with-layout sidebar
-tessera --new-session-with-layout sidebar-with-bars
 ```
 
-To use it for new sessions, add `default_layout "sidebar"` to your configuration.
-Both layouts include a default tab template, so newly created tabs retain the sidebar.
-The existing default layout stays the same.
+The bundled layout keeps the sidebar when you create a tab. To select the sidebar
+explicitly in your configuration, use `default_layout "sidebar"`.
 
 ## Navigation
 
-Use your usual pane navigation to focus the sidebar: with the default bindings,
-`Ctrl p`, then `h` or Left. Up/Down pane movements, including custom bindings, move
+With the stock TMUX bindings, press **Ctrl+Space**, then **h** or **Left** to focus
+the sidebar. Up/Down pane movements, including custom bindings, move
 through its entries. Right moves focus back into the content panes. In normal or
 locked mode, Up/Down and `j`/`k` move through entries. The hierarchy stays expanded;
 Left or `h` leaves it unchanged. Right or `l` returns to content. Home/End and PageUp/PageDown navigate longer lists.
 
+In normal or locked mode, Tab selects the next session in the displayed order,
+skipping tab and pane children, including in the compact rail. From a child entry it
+advances past that entry's owning session. Repeated presses wrap from the last
+session to the first. From Status, or after the selected session disappears, Tab
+selects the first session. With one session it stays on that session; with none it
+stays on Status. Tab changes only your selection: press Enter to activate it.
+Each attached client keeps its own selection.
+
+These local keys apply when the key reaches the focused sidebar. Configured global
+or mode bindings take precedence; Tmux mode keeps its configured keys. Tab in a
+terminal pane retains its application behavior. Rename prompts, text-entry modes
+and modal dialogs keep their existing input handling.
+
 Enter on a session, tab, or pane moves focus to that destination. Enter on the
-Inbox action opens the full session manager on its Inbox tab, including when the
-Inbox is empty or attention is disabled. This also works in the compact
+Status action opens the full session manager on its Status tab, including when
+Status is empty or attention is disabled. This also works in the compact
 sidebar. Navigating alone does not open a tooltip.
+
+The `initial_view "inbox"` configuration value opens Status directly, even
+when attention tracking is disabled.
 
 In Normal mode while the sidebar has keyboard focus, `r` opens a rename prompt for
 the selected live session, tab, or pane. Enter confirms and Esc cancels. The prompt
@@ -34,15 +45,15 @@ identifies the target and starts with its current name; it also works from the
 collapsed rail, where session and tab rows are available. `c` creates a new tab in
 the selected session, or in the owning session of a selected tab or pane, without
 moving focus out of the sidebar. Other live sessions can be managed this way too.
-Inbox and unavailable entries cannot be renamed or receive new tabs. Older session
+Status and unavailable entries cannot be renamed or receive new tabs. Older session
 metadata without a stable session identity must refresh before these actions are
 available.
 
 If Tessera cannot confirm a change, reopen help to refresh the session information
 before trying again. The original change may already have completed.
 
-Activate your configured help-tooltip key while focused in the sidebar to see its
-available `r` and `c` shortcuts. Help does not take keyboard focus. Entering Tmux mode
+Press **Ctrl+Shift+Space** while focused in the sidebar to see its available
+Tab, Enter, `r` and `c` shortcuts. Help does not take keyboard focus. Entering Tmux mode
 uses that mode's configured shortcuts and help instead; the sidebar-local shortcuts
 resume when you return to Normal mode. Outside the sidebar, these letters keep their
 normal application or configured keybinding behavior.
@@ -54,11 +65,11 @@ pane frames and does not take keyboard focus. Enter confirms; your configured
 Esc or Ctrl-C cancellation restores the original name.
 
 The framed panel has a full-width mode header using the same mode colors as the
-horizontal bars. Its `‹` control collapses the sidebar. The Inbox action has a `›`
+horizontal bars. Its `‹` control collapses the sidebar. The Status action has a `›`
 marker and separate counts below it:
 
 ```text
-Inbox:
+Status:
   1 working
   5 running
 ```
@@ -67,7 +78,7 @@ Working counts unmuted panes actively working, including remote panes. Running
 counts local sessions, including the current session and detached sessions.
 A separate warning reports items needing input. Working shows `-` while attention
 tracking is disabled or its first update is pending. Running stays available.
-Clicking the Inbox label or either count opens the full Inbox. The Sessions
+Clicking the Status label or either count opens the full Status view. The Sessions
 heading shows the number of running local sessions. These controls stay pinned while
 the hierarchy scrolls. Below them, the tree lists running sessions, including detached
 sessions, with tabs and content panes underneath. UI
@@ -85,20 +96,20 @@ the entry stops working or becomes muted; entries needing input retain their urg
 
 ## Collapse and configuration
 
-While the sidebar is focused in normal or locked mode, Tab toggles between the default
+While the sidebar is focused in normal or locked mode, Shift-Tab toggles between the default
 22 columns and a 4-column rail. You can also click the expanded header’s `‹` or the
 compact mode indicator to toggle. Compact mode shows a bracketed mode letter such as
 `[N]│`, followed by the same counts:
 
 ```text
-i:
+s:
 1w
 5r
 ```
 
 Counts above 99 use `+w` or `+r`; expand the sidebar for exact values. Disabled or
 pending attention tracking shows `-w`. Session and tab initials with one-based indices
-follow the Inbox block. Pane entries are hidden,
+follow the Status block. Pane entries are hidden,
 and gaps separate sessions. Three cells hold each label; the fourth draws the right
 boundary. Enter keeps the same activation behavior.
 
@@ -122,7 +133,7 @@ plugins {
         role "sidebar"
         width "30"
         collapsed_width "4" // default; 3 keeps the legacy rail without a boundary
-        toggle_key "Tab"
+        toggle_key "Shift Tab"
     }
 }
 ```
@@ -131,6 +142,11 @@ plugins {
 and accepts values of at least `5`; missing, invalid, or smaller values use `22`.
 The sidebar applies it when its pane opens, including in newly created tabs,
 and uses it again when expanding from the collapsed rail.
+
+`toggle_key` changes the local collapse shortcut. Plain Tab is reserved for session
+selection, so an older `toggle_key "Tab"` setting uses Shift-Tab for collapse.
+Other configured collapse keys, the header controls and the `sidebar_toggle` plugin
+message continue to work. Shift-Tab does not navigate backward between sessions.
 
 With the bundled `sidebar` layout, the configuration above is enough to use
 30 columns. Its initial layout size of 22 does not need to be edited. This sets
@@ -159,8 +175,7 @@ layout {
 ```
 
 The sidebar applies the configured width after opening even if the layout's initial
-size differs. Top and bottom bars can be placed around this split, as in
-`sidebar-with-bars`; neither is required.
+size differs. Use the area beside it for tiled, stacked, or floating content panes.
 
 ## Automatic collapsed opening
 
@@ -188,7 +203,7 @@ mouse, or pipe toggle. A new opening or reattachment can evaluate the rule again
 
 Sidebar widths and collapse state are shared within a session. The effective full
 terminal area follows the smallest participating attached client, so a narrow phone
-attachment can collapse the sidebars for desktop clients too. A wide attachment does
+attachment can collapse the sidebars for wider clients too. A wide attachment does
 not force an already collapsed sidebar to expand.
 
 ## Testing a development build
@@ -196,8 +211,7 @@ not force an already collapsed sidebar to expand.
 For a debug build of the application and bundled components, run:
 
 ```sh
-cargo build --bin tessera --no-default-features \
-    --features vendored_curl,terminal
+cargo build --bin tessera
 ```
 
 Then start a fresh server session with `target/debug/tessera --new-session-with-layout sidebar`.
@@ -242,3 +256,12 @@ cargo test -p session-manager
 
 These check cached-frame reuse, timer lifecycle, and the absence of inventory,
 preview, focus, or geometry requests during sidebar animation ticks.
+
+## Git worktrees
+
+The sidebar groups running worktree sessions beneath their parent session. The
+expanded sidebar marks them with a `[wt]` indicator. The relationship survives
+parent renaming. If the parent is unavailable, the expanded sidebar shows its
+recorded name next to the worktree session. Open the session navigator and press
+Alt+g to create, open or remove worktrees.
+[Learn more about worktree sessions](git-worktrees.md).

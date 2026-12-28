@@ -305,14 +305,14 @@ impl SessionSuggestionsService {
 
     fn enabled(&self) -> bool {
         self.index.is_some()
-            && !self.is_app_session()
+            && !self.is_internal_session()
             && (self.startup_card != StartupCard::Never || self.session_indicator)
     }
 
-    fn is_app_session(&self) -> bool {
+    fn is_internal_session(&self) -> bool {
         self.session_name
             .as_deref()
-            .map(zellij_utils::consts::is_app_socket_name)
+            .map(zellij_utils::consts::is_internal_session_name)
             .unwrap_or(false)
     }
 
@@ -362,7 +362,7 @@ impl SessionSuggestionsService {
                 startup_card,
             } => {
                 let rule = startup_card.unwrap_or(self.startup_card);
-                if rule != StartupCard::Never && !self.is_app_session() {
+                if rule != StartupCard::Never && !self.is_internal_session() {
                     self.ensure_index();
                     self.pending_card = Some(PendingCard {
                         client_id,
@@ -497,7 +497,7 @@ impl SessionSuggestionsService {
         }
         self.start_reporting_counts();
         let rule = startup_card.unwrap_or(self.startup_card);
-        let wants_card = rule != StartupCard::Never && !self.is_app_session();
+        let wants_card = rule != StartupCard::Never && !self.is_internal_session();
         if let (Some(client_id), true) = (card_for_client, wants_card) {
             self.pending_card = Some(PendingCard {
                 client_id,
@@ -854,7 +854,6 @@ impl SessionSuggestionsService {
             })
             .collect();
         let ranked = rank_candidates(&context, &rules, then, candidates, &column_facts);
-        let desktop_windows = desktop_window_sessions();
         let base = SessionSuggestions {
             folder: context.folder.as_ref().map(|f| folder_key(f)),
             branch: context.branch.clone(),
@@ -868,8 +867,6 @@ impl SessionSuggestionsService {
             suggestions: vec![],
             command_submitted: self.command_submitted,
             from_script: false,
-            desktop_app_running: desktop_windows.is_some(),
-            desktop_window_sessions: desktop_windows.unwrap_or_default(),
         };
         let senders = self.senders.clone();
         let send = move |senders: &ThreadSenders, suggestions: SessionSuggestions| {
@@ -954,22 +951,6 @@ impl SessionSuggestionsService {
             },
         }
     }
-}
-
-fn desktop_window_sessions() -> Option<Vec<String>> {
-    let socket = zellij_utils::consts::app_control_socket();
-    if cfg!(unix) && !socket.exists() {
-        return None;
-    }
-    let state = zellij_utils::app_control::describe_app_at(&socket).ok()?;
-    let mut sessions: Vec<String> = state
-        .windows
-        .into_iter()
-        .filter_map(|window| window.session)
-        .collect();
-    sessions.sort();
-    sessions.dedup();
-    Some(sessions)
 }
 
 fn script_candidates(ranked: &[RankedCandidate]) -> Vec<RankedCandidate> {
@@ -1517,7 +1498,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_hidden_panel_session_never_opens_a_card() {
+    fn a_legacy_internal_session_never_opens_a_card() {
         let sock_dir = tempfile::tempdir().unwrap();
         std::fs::write(sock_dir.path().join("other"), b"").unwrap();
         let (mut service, screen_receiver) = service_capturing_screen(sock_dir.path());
@@ -1527,7 +1508,7 @@ mod tests {
             scanned: true,
         });
         service.handle(SessionSuggestionsJob::SessionStarted {
-            name: zellij_utils::consts::APP_PANEL_SESSION.to_owned(),
+            name: ".zj-panel".to_owned(),
             cwd: None,
             card_for_client: Some(1),
             startup_card: None,

@@ -107,7 +107,7 @@ pub fn generate_random_name() -> String {
 
 /// Dumps a layout by name and returns its KDL content as a String
 ///
-/// Supports both built-in layouts (eg. "default", "compact", "welcome")
+/// Supports both built-in layouts (for example "sidebar", "tab-bar", "welcome")
 /// and custom layouts from the plugin's layout directory.
 pub fn dump_layout(layout_name: &str) -> Result<String, String> {
     // Create the plugin command with the layout name
@@ -751,6 +751,10 @@ pub fn popup_to_floating_pane(coordinates: Option<FloatingPaneCoordinates>) {
     run_plugin_command(PluginCommand::PopupToFloatingPane(coordinates));
 }
 
+pub fn switch_session_and_close_current_with_options(target: ConnectToSession) {
+    run_plugin_command(PluginCommand::SwitchSessionAndCloseCurrent(target));
+}
+
 pub fn switch_session_and_close_current(
     name: &str,
     tab_position: Option<usize>,
@@ -812,32 +816,6 @@ pub fn mark_all_seen(session_name: Option<&str>) {
     run_plugin_command(PluginCommand::MarkAllSeen {
         session_name: session_name.map(|s| s.to_owned()),
     });
-}
-
-pub fn open_session_terminal(session_name: &str, new_window: bool) {
-    run_plugin_command(PluginCommand::OpenSessionTerminal(
-        SessionTerminalRequest::existing(session_name, None, new_window),
-    ));
-}
-
-pub fn open_session_pane_terminal(session_name: &str, pane_id: PaneId, new_window: bool) {
-    run_plugin_command(PluginCommand::OpenSessionTerminal(
-        SessionTerminalRequest::existing(session_name, Some(pane_id), new_window),
-    ));
-}
-
-pub fn request_session_terminal(request: SessionTerminalRequest) {
-    run_plugin_command(PluginCommand::OpenSessionTerminal(request));
-}
-
-pub fn open_new_session_terminal(
-    session_name: Option<&str>,
-    layout: Option<LayoutInfo>,
-    cwd: Option<PathBuf>,
-) {
-    run_plugin_command(PluginCommand::OpenSessionTerminal(
-        SessionTerminalRequest::new_session(session_name, layout, cwd),
-    ));
 }
 
 pub fn write_to_session_pane(session_name: &str, pane_id: PaneId, bytes: Vec<u8>) {
@@ -916,10 +894,6 @@ pub fn set_live_view_input(capture: bool) {
 
 pub fn get_saved_session_preview(name: &str) {
     run_plugin_command(PluginCommand::GetSavedSessionPreview(name.to_owned()));
-}
-
-pub fn request_desktop_integration(request: &zellij_utils::desktop_integration::Request) {
-    run_plugin_command(PluginCommand::DesktopIntegration(request.to_json()));
 }
 
 pub fn remote_connections(command: zellij_utils::remote::RemoteCommand) {
@@ -2642,6 +2616,55 @@ pub fn prompt(request: PromptRequest) -> u64 {
 pub fn reply_to_prompt(request_id: u64, result: PromptResult) {
     let plugin_command = PluginCommand::ReplyToPrompt { request_id, result };
     let _ = native::command(plugin_command);
+}
+
+/// List owned Git worktrees, including interrupted operations requiring cleanup.
+pub fn list_worktree_sessions() -> Result<Vec<zellij_utils::worktrees::WorktreeSession>, String> {
+    match native::command(PluginCommand::ListWorktreeSessions) {
+        HostResponse::Worktrees(result) => result,
+        response => panic!("unexpected native host response: {response:?}"),
+    }
+}
+/// Create a new branch and owned checkout related to the calling session.
+pub fn create_worktree_session(
+    branch: &str,
+) -> Result<zellij_utils::worktrees::WorktreeSession, String> {
+    match native::command(PluginCommand::CreateWorktreeSession {
+        branch: branch.into(),
+    }) {
+        HostResponse::Worktree(result) => result,
+        response => panic!("unexpected native host response: {response:?}"),
+    }
+}
+/// Explicitly remove a stopped session's owned checkout and associated resources.
+pub fn remove_worktree_session(session_id: &str) -> Result<(), String> {
+    match native::command(PluginCommand::RemoveWorktreeSession {
+        session_id: session_id.into(),
+    }) {
+        HostResponse::UnitResult(result) => result,
+        response => panic!("unexpected native host response: {response:?}"),
+    }
+}
+
+/// Worktrees in the current session's related family, including pending children.
+pub fn list_related_worktree_sessions(
+) -> Result<Vec<zellij_utils::worktrees::WorktreeSession>, String> {
+    match native::command(PluginCommand::ListRelatedWorktreeSessions) {
+        HostResponse::Worktrees(result) => result,
+        response => panic!("unexpected native host response: {response:?}"),
+    }
+}
+
+/// Validate an eligible worktree and restore its durable identity before opening.
+pub fn prepare_worktree_session(
+    session_id: &str,
+) -> Result<zellij_utils::worktrees::WorktreeSession, String> {
+    match native::command(PluginCommand::PrepareWorktreeSession {
+        session_id: session_id.into(),
+    }) {
+        HostResponse::Worktree(result) => result,
+        response => panic!("unexpected native host response: {response:?}"),
+    }
 }
 
 #[cfg(test)]

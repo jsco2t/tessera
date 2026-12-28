@@ -1,124 +1,94 @@
 # Contextual keybinding help
 
-This patch adds opt-in contextual help to the existing built-in `zellij:bars`
-plugin. It targets `1163a392ac241c5808fe69a7ff37e2d0dc9d9438`
-(`jsco2t/v0.47.0-1`, Zellij 0.47.0).
+Press **Ctrl+Space** to enter TMUX command mode. The bundled sidebar and top
+tab bars show an overlay with the current command bindings. Returning to
+application input, entering a text-entry state, or leaving the view dismisses
+the overlay. **Ctrl+Shift+Space** toggles help manually, including while a
+terminal pane has focus.
 
-Entering Tmux or another command mode opens a nonfocused overlay containing the
-active mode's effective bindings. Ordinary command keys retain their existing
-meaning. Returning to Normal, entering a text-entry mode, or leaving the
-applicable view dismisses the overlay. Manual help in Normal documents only
-Tessera's actual bindings, including the configured leader.
-
-The later user clarification authorizes clickable commands. A tap/click executes
-on release, after checking that no drag occurred and that the binding is still
-current. Dragging scrolls instead of executing the pressed row. The help never
-intercepts keyboard input or executes a command merely because it is displayed.
+Click or tap a binding to run it. Tessera waits for release and checks that the
+binding is still current. Dragging scrolls the overlay.
 
 ## Configuration
 
-Keep the existing compact-top layout and unrelated configuration. Add the new
-settings to the existing alias; `contextual_help` and
-`contextual_help_delay_ms` are settings introduced by this patch. `role` and
-`tooltip` already exist in this revision.
+The bundled `sidebar`, `tab-bar`, and `tab-bar-simple` layouts enable contextual
+help. Set `contextual_help true` on the sidebar or tab bar entry used in a
+custom layout to show help while a terminal pane has focus.
 
 ```kdl
 plugins {
-    compact-bar location="zellij:bars" {
-        role "compact-bar"
-        tooltip "Ctrl ]"
+    tab-bar location="zellij:bars" {
+        role "tab-bar"
+        tab_style "simple"
         contextual_help true
-        contextual_help_delay_ms 0
+        contextual_help_delay_ms 150
     }
 }
 ```
 
-The layout must load the same configured alias. Check the actual
-`~/.config/tessera/layouts/compact-top.kdl`: if it loads `tab-bar`, settings on
-`compact-bar` do not apply. That mismatch leaves the default branding/mode
-presentation and prevents automatic contextual help. Change only that plugin
-reference to `compact-bar`; retain any existing `hide_zellij` and
-`mode_indicator` settings in the alias. The matching layout is:
+Load this alias in your layout.
 
 ```kdl
 layout {
     pane size=1 borderless=true {
-        plugin location="compact-bar"
+        plugin location="tab-bar"
     }
     pane
 }
 ```
 
-Configure manual help explicitly through the ordinary keymap. With contextual
-help enabled, the compact bar does **not** install or rewrite the shortcut at
-runtime. Raw SSH Ctrl ] (`0x1d`) is normalized to the chord only when that mode
-explicitly binds it. Unbound control bytes keep their prior mode-specific
-handling, including application pass-through in Normal/Locked. Existing CSI-u
-input is unaffected. The `tooltip` value remains an indicator; the explicit binding below
-makes Ctrl ] operate the new help. Merge these bindings into existing blocks,
-retaining the user's `clear-defaults`, leader, cancellation and other actions.
-Combine the snippets into the existing single top-level `keybinds` block; do not
-append another one, because this parser reads the first such block.
+While contextual help is visible, **Alt+PageDown** advances by one visible page
+and **Alt+PageUp** returns by one page. The final partial page stays visible;
+pressing next again does not wrap. On a single-page view these keys leave the
+content unchanged. Help advertises available paging keys in the footer, moving a
+paging hint into the title on narrow terminals to preserve pointer controls.
+Wheel scrolling,
+touch dragging, clicking commands, and the existing dismissal shortcut continue
+to work between keyboard paging actions.
+
+These built-in keys apply only to the current client's visible help. A key
+explicitly bound in the current mode keeps its configured action and is not
+advertised as a built-in paging key. Use a configured paging binding such as the
+examples below if the Alt chords are already assigned. Bare PageDown/PageUp keep
+their normal Scroll/Search actions. Closed help, key pass-through, captured live
+views, and focused popups leave keyboard handling unchanged.
+
+With a custom keymap, merge these example bindings into your existing
+`keybinds` block to use **Ctrl+]** for manual help and optional command-mode
+paging keys. The shortcut takes effect in modes where you bind it.
 
 ```kdl
 keybinds {
     shared {
         bind "Ctrl ]" {
-            MessagePlugin "compact-bar" { name "contextual_help_toggle"; }
+            MessagePlugin "zellij:bars" { name "contextual_help_toggle"; }
         }
     }
     shared_except "normal" "locked" "entersearch" "renametab" "renamepane" "renamesession" "prompt" {
         bind "Ctrl n" {
-            MessagePlugin "compact-bar" { name "contextual_help_next"; }
+            MessagePlugin "zellij:bars" { name "contextual_help_next"; }
         }
         bind "Ctrl p" {
-            MessagePlugin "compact-bar" { name "contextual_help_previous"; }
+            MessagePlugin "zellij:bars" { name "contextual_help_previous"; }
         }
     }
 }
 ```
 
-These paging keys are examples, not defaults or reserved keys. Choose keys that
-are free in the resolved command-mode map. Normal application input gains no
-paging bindings from this example. The overlay also has clickable `<`, `>` and
-`Hide` controls, so a manually opened Normal reference can be paged by pointer
-without assigning more global keys.
+The Ctrl+n/Ctrl+p paging keys above are optional examples. Choose keys that are
+free in the resolved command-mode map. This example adds no paging bindings to
+Normal application input. The built-in Alt+PageDown/Alt+PageUp chords still work
+in a manually opened Normal reference, without assigning global keys. The overlay
+also retains clickable `<`, `>` and `Hide` controls.
 
-The leader itself continues to use ordinary bindings, for example:
-
-```kdl
-keybinds {
-    normal {
-        bind "Ctrl Space" { SwitchToMode "Tmux"; }
-    }
-    tmux {
-        bind "h" "Left" { MoveFocus "Left"; SwitchToMode "Normal"; }
-        bind "r" { SwitchToMode "Resize"; }
-        bind "[" { SwitchToMode "Scroll"; }
-        bind "Esc" "Enter" "Ctrl c" { SwitchToMode "Normal"; }
-        bind "Ctrl Space" { Write 0; SwitchToMode "Normal"; }
-    }
-}
-```
-
-A fuller [leader regression fixture](../default-plugins/bars/src/contextual_help/fixtures/leader.kdl)
-is parsed by the target parser in tests. Its correct stacked-pane spelling is
-`NewPane "stacked"`. The fixture is test input, never a production source of
-help data. Do not replace an existing configuration wholesale with that fixture.
-
-| New setting | Default | Meaning |
+| Setting | Default on a custom pane | Meaning |
 | --- | --- | --- |
-| `contextual_help` | `false` | Enable the contextual overlay for this compact bar's tab. |
+| `contextual_help` | `false` | Enable the contextual overlay for terminal panes on this bar's tab. |
 | `contextual_help_delay_ms` | `0` | Automatic show delay, clamped to 0–10000 ms. Invalid values use zero. Manual invocation is immediate. |
 
-Enable/disable settings apply to loaded plugin slots. Validate changes in a new
-session using the patched executable. An older installed binary or already
-running server can also report 0.47.0 while lacking this feature; a client binary
-replacement does not upgrade an existing server. Keep long-lived sessions running
-until an explicit restart is appropriate. New sessions load the corrected alias
-and keep existing pane invocations and the hidden-bars fallback consistent. Keybinding reloads are live: help receives the
-host's newly resolved map and invalidates old click targets. No independent
-configuration reader or file watcher is added.
+Open a new session to load layout and plugin alias changes. Keybinding reloads
+are live. Help receives the newly resolved bindings and replaces the old click
+targets.
 
 ## Reading and using help
 
@@ -134,7 +104,7 @@ Wide popups use two columns, preserving priority across the top row. Narrow
 popups wrap keys and labels into a single column. Dimensions are clamped by the
 host to the workspace viewport, without resizing terminal panes or adding a
 permanent row. Existing themed text primitives use the active client theme,
-including Nightfox. The popup stays below the existing top compact bar when the
+including Nightfox. The popup stays below the top tab bar when the
 workspace viewport permits it.
 
 The footer shows the visible line range and total. Use wheel scrolling,
@@ -152,7 +122,7 @@ a mode/keymap/view change can cause the host to reject a stale request, and a
 normal dispatcher error or terminating action can stop a sequence. No action is
 replayed automatically.
 
-Ctrl ] closes an open or delayed overlay and suppresses automatic reopening for
+The manual toggle closes an open or delayed overlay and suppresses automatic reopening for
 the rest of that mode visit. A later explicit toggle can reopen it. Changing to
 another command mode replaces the contents; Normal and text-entry modes are not
 automatically obstructed. Missing metadata displays `Keymap not available yet`;
@@ -165,17 +135,9 @@ test cannot establish device behavior.
 
 ## Architecture and trust boundary
 
-The existing native tooltip deliberately selects predefined actions per mode and
-returns no entries for Tmux. Its restricted automatic-mode policy also excludes
-Tmux. This patch retains that native behavior when the new feature is disabled.
-It reuses the built-in shared bars component and existing nonfocused information
-popup machinery.
-
-Moving the renderer into the server core would couple the description, layout and
-pointer controller to the core and duplicate existing UI machinery. Built-in
-components already have broad authority. A separate native component would add
-another component and callback lifecycle to maintain. Keeping this UI in shared
-bars preserves its state and host-service boundaries.
+The sidebar and tab bar use the same native bars instance for contextual help.
+The renderer and pointer state live in that instance. The server places the
+overlay and verifies requests to run a shortcut.
 
 The former executable-plugin keymap protocol was lossy: unsupported actions and
 keys could be dropped, and some represented actions lost arguments. For example,
@@ -219,7 +181,7 @@ sanitized and label work is bounded. Requests redact action arguments in Debug,
 and codec errors use static messages. No help history or usage tracking is
 persisted. These safeguards are not an audit of Tessera, its component runtime or the OS.
 
-## Building this revision
+## Building and testing
 
 Native components are linked from the Rust workspace. Build and verify the contextual
 help behavior with:

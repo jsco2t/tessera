@@ -57,6 +57,10 @@ fn validate_session(name: &str) -> Result<String, String> {
     args_override_self = true
 )]
 pub struct CliArgs {
+    /// Internal reconnect intent; never parsed from command-line/config input.
+    #[clap(skip)]
+    #[serde(skip)]
+    pub managed_worktree_id: Option<String>,
     /// Maximum panes on screen, caution: opening more panes will close old ones
     #[clap(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
     pub max_panes: Option<usize>,
@@ -183,13 +187,9 @@ pub enum Command {
     )]
     #[clap(arg_required_else_help = true)]
     Prompt(PromptCli),
-    /// Open a session in the Tessera terminal, without another terminal emulator
-    #[clap(name = "terminal")]
-    Terminal(TerminalArgs),
-
     #[clap(
         name = "remote",
-        about = "Manage the remote Tessera servers whose sessions and inbox appear in the session manager"
+        about = "Manage the remote Tessera servers whose sessions and Status items appear in the session manager"
     )]
     #[clap(subcommand)]
     Remote(RemoteCli),
@@ -637,153 +637,6 @@ impl AttachArgs {
         self.session_name
             .as_deref()
             .filter(|name| name.starts_with("http://") || name.starts_with("https://"))
-    }
-}
-
-#[derive(Debug, Args, Default, Clone, Serialize, Deserialize)]
-pub struct TerminalArgs {
-    #[clap(flatten)]
-    pub attach: AttachArgs,
-
-    /// Follow the screen of the session's first client, read-only
-    #[clap(long, conflicts_with_all = &["create", "force_run_commands", "index", "initial_command"])]
-    pub watch: bool,
-
-    /// Render nothing and open no window; for fixture capture and debugging
-    #[clap(long, hide = true)]
-    pub headless: bool,
-
-    /// Record the received message stream to a fixture file
-    #[clap(long, value_name = "PATH", hide = true)]
-    pub record: Option<PathBuf>,
-
-    /// Rows to advertise while headless
-    #[clap(long, hide = true)]
-    pub rows: Option<usize>,
-
-    /// Columns to advertise while headless
-    #[clap(long, hide = true)]
-    pub cols: Option<usize>,
-
-    /// Character cell width in pixels to advertise while headless
-    #[clap(long, default_value_t = 10, hide = true)]
-    pub cell_width: usize,
-
-    /// Character cell height in pixels to advertise while headless
-    #[clap(long, default_value_t = 20, hide = true)]
-    pub cell_height: usize,
-
-    /// Detach after this many seconds
-    #[clap(long, value_name = "SECONDS", hide = true)]
-    pub duration_secs: Option<u64>,
-
-    #[clap(
-        long,
-        value_enum,
-        value_name = "MODE",
-        help = "Open the window windowed, maximized, fullscreen, or the way the last one was closed (remember), overriding startup_mode in the terminal section of the configuration"
-    )]
-    pub startup_mode: Option<crate::input::terminal::StartupMode>,
-
-    #[clap(
-        long,
-        help = "Open this window on its own instead of handing it to the running desktop app (no tray, no notifications from this process)"
-    )]
-    pub standalone: bool,
-
-    #[clap(
-        long,
-        value_name = "PATH",
-        help = "Use this folder for session sockets instead of the default, so this window, its desktop app and its sessions are separate from every other Tessera (same as setting ZELLIJ_SOCKET_DIR)"
-    )]
-    pub socket_dir: Option<PathBuf>,
-
-    #[clap(
-        long,
-        conflicts_with_all = &["sessions", "standalone", "watch", "headless"],
-        help = "Show or hide the inbox panel of the running desktop app (starting it if needed), for a desktop keyboard shortcut"
-    )]
-    pub inbox: bool,
-
-    #[clap(
-        long,
-        conflicts_with_all = &["standalone", "watch", "headless"],
-        help = "Show or hide the sessions panel of the running desktop app (starting it if needed), for a desktop keyboard shortcut"
-    )]
-    pub sessions: bool,
-
-    #[clap(
-        short = 'e',
-        value_name = "COMMAND",
-        num_args = 1..,
-        allow_hyphen_values = true,
-        conflicts_with_all = &["watch", "inbox", "sessions", "headless", "initial_command", "background"],
-        help = "Run this command (and every argument after it) as the first pane, close the pane when it exits, and wait for it, exiting with its exit code (as terminal emulators do)"
-    )]
-    pub execute: Vec<String>,
-
-    #[clap(
-        long,
-        value_name = "DIR",
-        help = "Start in this folder instead of the current one"
-    )]
-    pub working_directory: Option<PathBuf>,
-
-    #[clap(
-        long,
-        help = "Keep the command's pane open after the command exits, showing its output (requires a command)"
-    )]
-    pub hold: bool,
-
-    #[clap(
-        long,
-        hide = true,
-        conflicts_with_all = &["inbox", "sessions", "standalone", "watch", "headless"],
-        help = "Start the desktop app without opening a window"
-    )]
-    pub background: bool,
-
-    #[clap(
-        long,
-        conflicts_with_all = &["session_name", "index", "watch"],
-        help = "Open a new session even if the configuration names one with session_name"
-    )]
-    pub new_session: bool,
-
-    #[clap(skip)]
-    #[serde(skip)]
-    pub from_double_click: bool,
-}
-
-impl TerminalArgs {
-    pub const DEFAULT_ROWS: usize = 40;
-    pub const DEFAULT_COLS: usize = 120;
-
-    pub fn command(&self) -> &[String] {
-        if self.execute.is_empty() {
-            &self.attach.initial_command
-        } else {
-            &self.execute
-        }
-    }
-
-    pub fn waits_for_command(&self) -> bool {
-        !self.execute.is_empty()
-    }
-
-    pub fn closes_command_on_exit(&self) -> bool {
-        if self.hold {
-            false
-        } else {
-            self.waits_for_command() || self.attach.close_on_exit
-        }
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        if self.hold && self.command().is_empty() {
-            return Err("--hold needs a command to keep open: give one with -e".to_owned());
-        }
-        Ok(())
     }
 }
 
@@ -1423,7 +1276,7 @@ pub enum CliAction {
     ToggleBars {
         #[clap(
             value_parser,
-            help = "Bars to hide, eg. tab-bar, status-bar, compact-bar, a plugin alias or location, or all"
+            help = "Bars to hide, for example tab-bar, sidebar, a plugin alias or location, or all"
         )]
         bars: Vec<String>,
     },
@@ -1431,7 +1284,7 @@ pub enum CliAction {
     HideBars {
         #[clap(
             value_parser,
-            help = "Bars to hide, eg. tab-bar, status-bar, compact-bar, a plugin alias or location, or all"
+            help = "Bars to hide, for example tab-bar, sidebar, a plugin alias or location, or all"
         )]
         bars: Vec<String>,
     },
@@ -2196,10 +2049,6 @@ tessera action pipe --name my_pipe_name -- my_arbitrary_data
         about = "Jump to the next pane that needs attention in any session, switching session if needed"
     )]
     GoToNextAttention,
-    #[clap(
-        about = "Show or hide the desktop app's tray / menu-bar icon until the app restarts (sessions and notifications continue)"
-    )]
-    ToggleTrayIcon,
     #[clap(about = "Mark a pane as seen, clearing past events (the focused pane by default)")]
     MarkPaneSeen {
         #[clap(
@@ -2450,6 +2299,25 @@ mod tests {
         });
         for section in DiagnosticsSection::ALL {
             assert!(help.contains(&section.name()), "{section:?} in {help}");
+        }
+    }
+
+    #[test]
+    fn bar_action_help_lists_the_supported_bars() {
+        use clap::CommandFactory;
+
+        for name in ["hide-bars", "toggle-bars"] {
+            let help = on_large_stack(move || {
+                CliArgs::command()
+                    .find_subcommand_mut("action")
+                    .and_then(|action| action.find_subcommand_mut(name))
+                    .expect("bar action subcommand")
+                    .render_long_help()
+                    .to_string()
+            });
+            assert!(help.contains("tab-bar, sidebar"), "{help}");
+            assert!(!help.contains("compact-bar"), "{help}");
+            assert!(!help.contains("status-bar"), "{help}");
         }
     }
 

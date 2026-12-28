@@ -119,19 +119,6 @@ fn isolate_process_environment(test_root: &Path) {
     std::env::set_current_dir(test_root.join("cwd")).unwrap();
 }
 
-pub fn prepare_setup_wizard(show: bool) {
-    let path = zellij_utils::desktop_integration::state_path();
-    if show {
-        std::env::remove_var("DISPLAY");
-        std::env::remove_var("WAYLAND_DISPLAY");
-        let _ = std::fs::remove_file(&path);
-    } else if !path.exists() {
-        let _ = zellij_utils::desktop_integration::update(|state| {
-            state.set(zellij_utils::desktop_integration::Flag::SetupNeverShow);
-        });
-    }
-}
-
 pub fn unique_session_name() -> String {
     let session_index = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("test-{}", session_index)
@@ -265,6 +252,7 @@ pub fn acquire_concurrency_slot() -> ConcurrencySlot {
 pub const DEFAULT_TEST_CONFIG: &str = r#"
 show_startup_tips false
 show_release_notes false
+show_setup_screen false
 session_serialization false
 disable_session_metadata true
 visual_bell false

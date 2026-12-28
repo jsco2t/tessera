@@ -7,11 +7,10 @@ fn launch_session_manager_plugin() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('w'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'o']);
 
     zellij.wait_until("session manager plugin opened", |grid_snapshot| {
-        grid_snapshot.contains("Session Manager") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("Session Manager") && grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }
@@ -21,11 +20,10 @@ fn launch_about_plugin() {
     let mut zellij = start_zellij();
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.send_stdin(&keys::key('a'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'A']);
 
     zellij.wait_until("about plugin opened", |grid_snapshot| {
-        grid_snapshot.contains("About Tessera") && grid_snapshot.status_bar_appears()
+        grid_snapshot.contains("About Tessera") && grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
 }

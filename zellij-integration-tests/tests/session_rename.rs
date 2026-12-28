@@ -15,6 +15,7 @@ use zellij_utils::sessions::{resolve_session_socket_path, PaneSession};
 #[test]
 fn rename_keeps_socket_and_reattaches_by_new_name() {
     let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mirror_session true")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
@@ -64,9 +65,7 @@ fn rename_keeps_socket_and_reattaches_by_new_name() {
     reattached.wait_until(
         "reattached client loads the app by the new name",
         |grid_snapshot| {
-            grid_snapshot.tab_bar_appears()
-                && grid_snapshot.status_bar_appears()
-                && grid_snapshot.cursor_is_at(col(2).row(1))
+            grid_snapshot.tab_bar_appears() && grid_snapshot.cursor_is_at(col(2).row(1))
         },
     );
 }
@@ -84,22 +83,19 @@ fn wait_for_session_name(name: &str) {
 }
 
 #[test]
-fn rename_from_session_mode_shows_the_draft_live_and_applies_it_on_enter() {
+fn rename_with_the_tmux_binding_shows_the_draft_live_and_applies_it_on_enter() {
     let zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_config("mirror_session false")
         .start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let old_name = zellij.session_name().to_string();
     let other_client = zellij.attach_client_by_name(&old_name, TERMINAL_SIZE);
     other_client.wait_until("second client loads the app", |grid_snapshot| {
-        grid_snapshot.tab_bar_appears() && grid_snapshot.status_bar_appears()
+        grid_snapshot.tab_bar_appears()
     });
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.wait_until("session mode active", |grid_snapshot| {
-        grid_snapshot.contains("Detach")
-    });
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'R']);
     zellij.wait_until("the session name is cleared", |grid_snapshot| {
         grid_snapshot.contains("(Enter name...)")
     });
@@ -124,8 +120,8 @@ fn rename_from_session_mode_shows_the_draft_live_and_applies_it_on_enter() {
     other_client.wait_until("the other client sees the new name", |grid_snapshot| {
         grid_snapshot.contains(&format!("({})", new_name))
     });
-    zellij.wait_until("the status bar leaves session mode", |grid_snapshot| {
-        !grid_snapshot.contains("RENAMING SESSION") && !grid_snapshot.contains("Detach")
+    zellij.wait_until("the client returns to normal mode", |grid_snapshot| {
+        grid_snapshot.lines()[0].contains(" NORMAL ")
     });
     let after_enter =
         String::from_utf8_lossy(&zellij.raw_bytes()[bytes_before_enter..]).into_owned();
@@ -137,15 +133,11 @@ fn rename_from_session_mode_shows_the_draft_live_and_applies_it_on_enter() {
 
 #[test]
 fn escape_cancels_a_session_rename() {
-    let zellij = TestRunner::new(TERMINAL_SIZE).start();
+    let zellij = TestRunner::new(TERMINAL_SIZE).with_top_bar().start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let old_name = zellij.session_name().to_string();
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.wait_until("session mode active", |grid_snapshot| {
-        grid_snapshot.contains("Detach")
-    });
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'R']);
     for character in "never-applied".chars() {
         zellij.send_stdin(&keys::key(character));
     }
@@ -162,15 +154,11 @@ fn escape_cancels_a_session_rename() {
 
 #[test]
 fn a_rejected_session_rename_shows_why_and_restores_the_name() {
-    let zellij = TestRunner::new(TERMINAL_SIZE).start();
+    let zellij = TestRunner::new(TERMINAL_SIZE).with_top_bar().start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let old_name = zellij.session_name().to_string();
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.wait_until("session mode active", |grid_snapshot| {
-        grid_snapshot.contains("Detach")
-    });
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'R']);
     zellij.wait_until("the session name is cleared", |grid_snapshot| {
         grid_snapshot.contains("(Enter name...)")
     });
@@ -188,20 +176,17 @@ fn a_rejected_session_rename_shows_why_and_restores_the_name() {
 #[test]
 fn renaming_to_the_name_of_another_running_session_is_rejected() {
     let other = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .skip_concurrency_slot()
         .start_in_background();
     let other_name = other.session_name().to_string();
     wait_for_session_name(&other_name);
 
-    let zellij = TestRunner::new(TERMINAL_SIZE).start();
+    let zellij = TestRunner::new(TERMINAL_SIZE).with_top_bar().start();
     claim_first_terminal_and_wait_for_prompt(&zellij);
     let old_name = zellij.session_name().to_string();
 
-    zellij.send_stdin(&keys::ctrl('o'));
-    zellij.wait_until("session mode active", |grid_snapshot| {
-        grid_snapshot.contains("Detach")
-    });
-    zellij.send_stdin(&keys::key('r'));
+    zellij.send_stdin(&[keys::TMUX_PREFIX, b'R']);
     zellij.wait_until("the session name is cleared", |grid_snapshot| {
         grid_snapshot.contains("(Enter name...)")
     });
@@ -226,7 +211,7 @@ fn renaming_to_the_name_of_another_running_session_is_rejected() {
 
 #[test]
 fn a_pane_of_a_renamed_session_reaches_it_even_after_another_session_takes_the_old_name() {
-    let zellij = TestRunner::new(TERMINAL_SIZE).start();
+    let zellij = TestRunner::new(TERMINAL_SIZE).with_top_bar().start();
     let pane = claim_first_terminal_and_wait_for_prompt(&zellij);
     let old_name = zellij.session_name().to_string();
     let pane_session_id = pane
@@ -244,6 +229,7 @@ fn a_pane_of_a_renamed_session_reaches_it_even_after_another_session_takes_the_o
     wait_for_session_name(new_name);
 
     let impostor = TestRunner::new(TERMINAL_SIZE)
+        .with_top_bar()
         .with_session_name(&old_name)
         .skip_concurrency_slot()
         .start_in_background();

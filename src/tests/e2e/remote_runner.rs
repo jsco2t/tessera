@@ -47,15 +47,8 @@ fn setup_remote_environment(channel: &mut ssh2::Channel, win_size: Size) {
 }
 
 fn stop_zellij(channel: &mut ssh2::Channel) {
-    // here we remove the status-bar-tips cache to make sure only the quicknav tip is loaded
-    channel
-        .write_all(b"find /tmp | grep status-bar-tips | xargs rm\n")
-        .unwrap();
     channel.write_all(b"killall -KILL tessera\n").unwrap();
-    channel.write_all(b"rm -rf /tmp/*\n").unwrap(); // remove temporary artifacts from previous
-                                                    // tests
-    channel.write_all(b"rm -rf /tmp/*\n").unwrap(); // remove temporary artifacts from previous
-    channel.write_all(b"rm -rf /tmp/*\n").unwrap(); // remove temporary artifacts from previous
+    channel.write_all(b"rm -rf /tmp/*\n").unwrap(); // remove temporary artifacts from previous tests
     channel
         .write_all(b"rm -rf ~/.cache/tessera/*/session_info\n")
         .unwrap();
@@ -64,7 +57,7 @@ fn stop_zellij(channel: &mut ssh2::Channel) {
         .unwrap();
     channel
         .write_all(
-            b"mkdir -p ~/.local/share/tessera && echo '{\"flags\":[\"SetupNeverShow\"]}' > ~/.local/share/tessera/desktop_integration.json\n",
+            b"export ZELLIJ_CONFIG_FILE=/tmp/tessera-e2e-config.kdl; printf 'show_setup_screen false\\n' > \"$ZELLIJ_CONFIG_FILE\"\n",
         )
         .unwrap();
     // create an arch-independent symlink so the binary path in snapshots is stable across
@@ -81,7 +74,7 @@ fn start_zellij(channel: &mut ssh2::Channel) {
     channel
         .write_all(
             format!(
-                "{} {} --session {} --data-dir {} options --show-release-notes false --show-startup-tips false\n",
+                "{} {} --session {} --data-dir {} --new-session-with-layout tab-bar options --show-release-notes false --show-startup-tips false\n",
                 SET_ENV_VARIABLES, ZELLIJ_EXECUTABLE_LOCATION, SESSION_NAME, ZELLIJ_DATA_DIR
             )
             .as_bytes(),
@@ -112,7 +105,7 @@ fn wait_for_startup(last_snapshot: &Arc<Mutex<String>>) {
     let start = std::time::Instant::now();
     let timeout = std::time::Duration::from_secs(10);
     loop {
-        if last_snapshot.lock().unwrap().contains("Ctrl +") {
+        if last_snapshot.lock().unwrap().contains("Tab #1") {
             break;
         }
         if start.elapsed() > timeout {
@@ -293,38 +286,11 @@ impl RemoteTerminal {
     pub fn cursor_position_is(&self, x: usize, y: usize) -> bool {
         x == self.cursor_x && y == self.cursor_y
     }
-    pub fn status_bar_appears(&self) -> bool {
-        self.last_snapshot.lock().unwrap().contains("Ctrl +")
-            && self.last_snapshot.lock().unwrap().contains("LOCK")
-    }
-    pub fn ctrl_plus_appears(&self) -> bool {
-        self.last_snapshot.lock().unwrap().contains("Ctrl +")
-    }
     pub fn tab_bar_appears(&self) -> bool {
         self.last_snapshot.lock().unwrap().contains("Tab #1")
     }
-    pub fn session_indicator_appears(&self) -> bool {
-        self.last_snapshot
-            .lock()
-            .unwrap()
-            .contains("[ 1 running ▾ ]")
-    }
     pub fn snapshot_contains(&self, text: &str) -> bool {
         self.last_snapshot.lock().unwrap().contains(text)
-    }
-    #[allow(unused)]
-    pub fn current_snapshot(&self) -> String {
-        // convenience method for writing tests,
-        // this should only be used when developing,
-        // please prefer "snapsht_contains" instead
-        self.last_snapshot.lock().unwrap().clone()
-    }
-    #[allow(unused)]
-    pub fn current_cursor_position(&self) -> String {
-        // convenience method for writing tests,
-        // this should only be used when developing,
-        // please prefer "cursor_position_is" instead
-        format!("x: {}, y: {}", self.cursor_x, self.cursor_y)
     }
     pub fn send_key(&mut self, key: &[u8]) {
         let mut channel = self.channel.lock().unwrap();
@@ -472,11 +438,6 @@ impl RemoteRunner {
         channel.flush().unwrap();
         sess.set_blocking(false);
         wait_for_shell_output(&mut channel, CLEANUP_DONE_MARKER);
-    }
-    #[allow(unused)]
-    pub fn retry_pause_ms(mut self, retry_pause_ms: usize) -> Self {
-        self.retry_pause_ms = retry_pause_ms;
-        self
     }
     pub fn add_step(mut self, step: Step) -> Self {
         self.steps.push(step);

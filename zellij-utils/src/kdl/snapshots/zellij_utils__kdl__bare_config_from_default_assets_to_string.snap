@@ -4,9 +4,6 @@ expression: fake_config_stringified
 ---
 plugins {
     about location="zellij:about"
-    compact-bar location="zellij:bars" {
-        role "compact-bar"
-    }
     configuration location="zellij:configuration"
     context-menu location="zellij:context-menu"
     devtools location="zellij:devtools"
@@ -17,10 +14,8 @@ plugins {
     prompt location="zellij:prompt"
     session-manager location="zellij:session-manager"
     sidebar location="zellij:bars" {
+        auto_collapse_below "80"
         role "sidebar"
-    }
-    status-bar location="zellij:bars" {
-        role "status-bar"
     }
     strider location="zellij:strider"
     tab-bar location="zellij:bars" {
@@ -35,3 +30,4 @@ load_plugins {
         role "link"
     }
 }
+scroll_mode_sync false

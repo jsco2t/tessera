@@ -2,9 +2,9 @@
 source: zellij-integration-tests/tests/nested_sessions.rs
 expression: normalized(&host_descended)
 ---
- Tessera (test)  Tab #1  + 
+ Tessera  NORMAL (test)  Tab #1  + 
                            test-1                          │                           Pane #2
- Tessera (test)  Tab #1  +                           │$
+ Tessera  NORMAL (test)  Tab #1  +                   │$
 █                                                          │
                                                            │
                                                            │
@@ -24,5 +24,5 @@ expression: normalized(&host_descended)
                                                            │
                                                            │
                                                            │
- Ctrl + g  p  t  n  h  s  o  q         ...│
- Ascend: Ctrl + <o> + <]>
+                                                           │
+                                                           │

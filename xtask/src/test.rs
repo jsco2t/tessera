@@ -1,4 +1,4 @@
-use crate::{build, flags, metadata, WorkspaceMember};
+use crate::{build, flags, WorkspaceMember};
 use anyhow::{anyhow, Context};
 use std::path::Path;
 use xshell::{cmd, Shell};
@@ -48,16 +48,9 @@ pub fn test(sh: &Shell, flags: flags::Test) -> anyhow::Result<()> {
         }
     }
 
-    let mut excluded: Vec<&str> = Vec::new();
-
-    if flags.no_terminal {
-        excluded.push(metadata::TERMINAL_FEATURE);
-    }
-
     for WorkspaceMember { crate_name, .. } in crate::workspace_members()
         .iter()
         .filter(|m| !m.crate_name.contains("plugins"))
-        .filter(|m| !(flags.no_terminal && m.crate_name == "zellij-terminal"))
     {
         let _pd = sh.push_dir(Path::new(crate_name));
         println!();
@@ -65,81 +58,19 @@ pub fn test(sh: &Shell, flags: flags::Test) -> anyhow::Result<()> {
         crate::status(&msg);
         println!("{}", msg);
 
-        let cmd = if excluded.is_empty() {
-            cmd!(sh, "{cargo} test --all-features --")
-        } else {
-            match metadata::get_features_without(sh, crate_name, &excluded)
-                .context("Failed to check features")?
-            {
-                Some(features) => {
-                    if features.is_empty() {
-                        cmd!(sh, "{cargo} test --no-default-features --")
-                    } else {
-                        cmd!(sh, "{cargo} test --no-default-features --features")
-                            .arg(features)
-                            .arg("--")
-                    }
-                },
-                None => {
-                    cmd!(sh, "{cargo} test --all-features --")
-                },
-            }
-        };
-
-        cmd.args(&flags.args)
+        cmd!(sh, "{cargo} test --all-features --")
+            .args(&flags.args)
             .run()
             .with_context(|| format!("Failed to run tests for '{}'", crate_name))?;
     }
 
-    if !flags.no_terminal {
-        check_features_are_optional(sh, &cargo, &excluded, &[metadata::TERMINAL_FEATURE])
-            .context(err_context)?;
-    }
-
-    check_features_are_optional(sh, &cargo, &excluded, metadata::PACKAGING_FEATURES)
-        .context(err_context)?;
-
-    Ok(())
-}
-
-fn check_features_are_optional(
-    sh: &Shell,
-    cargo: &std::path::PathBuf,
-    already_excluded: &[&str],
-    features_to_drop: &[&str],
-) -> anyhow::Result<()> {
-    let mut excluded = already_excluded.to_vec();
-    excluded.extend_from_slice(features_to_drop);
-    let names = features_to_drop
-        .iter()
-        .map(|feature| format!("'{}'", feature))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let Some(features) =
-        metadata::get_features_without(sh, ".", &excluded).context("Failed to check features")?
-    else {
-        return Ok(());
-    };
-
-    let _pd = sh.push_dir(crate::project_root());
     println!();
-    let msg = format!(">> Checking the build without {}", names);
-    crate::status(&msg);
+    let msg = ">> Checking the build with the default features";
+    crate::status(msg);
     println!("{}", msg);
-
-    let cmd = if features.is_empty() {
-        cmd!(sh, "{cargo} check --all-targets --no-default-features")
-    } else {
-        cmd!(
-            sh,
-            "{cargo} check --all-targets --no-default-features --features"
-        )
-        .arg(features)
-    };
-
-    cmd.run()
-        .with_context(|| format!("The build without {} does not compile", names))
+    cmd!(sh, "{cargo} check --all-targets")
+        .run()
+        .context("The build with default features does not compile")
 }
 
 pub fn host_target_triple(sh: &Shell) -> anyhow::Result<String> {

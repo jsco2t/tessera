@@ -185,6 +185,10 @@ impl FromStr for StackListOrientation {
 /// Options that can be set either through the config file,
 /// or cli flags - cli flags should take precedence over the config file
 pub struct Options {
+    /// Return to a previous local session after disconnection or closure (disabled by default)
+    #[clap(long, value_parser)]
+    #[serde(default)]
+    pub reconnect_to_previous_session: Option<bool>,
     /// Prefix terminal window titles with the server machine's hostname (true or false)
     #[clap(long, value_parser)]
     #[serde(default)]
@@ -403,7 +407,7 @@ pub struct Options {
         long,
         value_parser,
         help = "An extra key that gives typing back to a plugin while a live pane view inside it \
-                is taking the keyboard (default: none, Alt Enter, the inbox key or a click outside \
+                is taking the keyboard (default: none, Alt Enter, the Status key or a click outside \
                 always do it; a key written twice means pressing it twice)"
     )]
     #[serde(default)]
@@ -449,7 +453,7 @@ pub struct Options {
     #[serde(default)]
     pub show_release_notes: Option<bool>,
 
-    /// Whether to offer the desktop integration setup screen when a new session starts
+    /// Whether to offer the keybinding chooser when writing the first configuration file
     /// default is true
     #[clap(long, value_parser)]
     #[serde(default)]
@@ -558,7 +562,7 @@ pub struct Options {
     #[clap(
         long,
         value_parser,
-        help = "Whether to show the other sessions indicator in the tab bar and compact bar (true or false), default is true"
+        help = "Whether to show the other sessions indicator in the tab bar and sidebar (true or false), default is true"
     )]
     #[serde(default)]
     pub session_indicator: Option<bool>,
@@ -582,7 +586,7 @@ pub struct Options {
     #[clap(
         long,
         value_parser,
-        help = "Which bars a new session starts with hidden: bar names separated by commas (eg. tab-bar,status-bar), all or none. Default is none"
+        help = "Which bars a new session starts with hidden: bar names separated by commas (such as tab-bar,sidebar), all or none. Default is none"
     )]
     #[serde(default)]
     pub bars_hidden_on_start: Option<HiddenBars>,
@@ -703,6 +707,9 @@ impl Options {
         let theme_dark = other.theme_dark.or_else(|| self.theme_dark.clone());
         let theme_light = other.theme_light.or_else(|| self.theme_light.clone());
         let explicit_theme_hue = other.explicit_theme_hue.or(self.explicit_theme_hue);
+        let reconnect_to_previous_session = other
+            .reconnect_to_previous_session
+            .or(self.reconnect_to_previous_session);
         let on_force_close = other.on_force_close.or(self.on_force_close);
         let scroll_buffer_size = other.scroll_buffer_size.or(self.scroll_buffer_size);
         let copy_command = other.copy_command.or_else(|| self.copy_command.clone());
@@ -818,6 +825,7 @@ impl Options {
             pane_frames,
             pane_frame_style,
             mirror_session,
+            reconnect_to_previous_session,
             on_force_close,
             scroll_buffer_size,
             copy_command,

@@ -33,9 +33,6 @@ use zellij_utils::input::options::{StackListOrientation, DEFAULT_WORD_SEPARATORS
 use zellij_utils::position::Position;
 use zellij_utils::position::{Column, Line};
 use zellij_utils::shared::clean_string_from_control_and_linebreak;
-use zellij_utils::structured_render::{
-    PaneRect, PANE_FOCUSED, PANE_FRAMED, PANE_PLUGIN_UI, PANE_SELECTABLE, PANE_WANTS_MOUSE,
-};
 
 use crate::background_jobs::BackgroundJob;
 use crate::pane_groups::PaneGroups;
@@ -453,7 +450,7 @@ pub(crate) struct Tab {
     stack_list_session_is_mirrored: bool,
     max_panes: Option<usize>,
     viewport: Rc<RefCell<Viewport>>, // includes all non-UI panes
-    display_area: Rc<RefCell<Size>>, // includes all panes (including eg. the status bar and tab bar in the default layout)
+    display_area: Rc<RefCell<Size>>, // includes terminal panes and plugin UI panes such as the tab bar and sidebar
     character_cell_size: Rc<RefCell<Option<SizeInPixels>>>,
     sixel_image_store: Rc<RefCell<SixelImageStore>>,
     kitty_image_store: Rc<RefCell<KittyImageStore>>,
@@ -1051,9 +1048,6 @@ pub trait Pane {
     }
     fn scroll_position(&self) -> (usize, usize) {
         (0, 0)
-    }
-    fn viewport_scroll_state(&self) -> Option<(usize, u64)> {
-        None
     }
     fn is_held(&self) -> bool {
         false
@@ -6342,7 +6336,6 @@ impl Tab {
                 None
             };
             if self.has_focused_popup_for_client(client_id) && live_view_cursor.is_none() {
-                output.set_client_cursor(client_id, 0, 0, false, "");
                 output.add_post_vte_instruction_to_client(client_id, "\u{1b}[?25l");
                 continue;
             }
@@ -6405,13 +6398,6 @@ impl Tab {
                                     || previous_shape != &desired_cursor_shape
                             })
                             .unwrap_or(true);
-                        output.set_client_cursor(
-                            client_id,
-                            cursor_position_x,
-                            cursor_position_y,
-                            true,
-                            &desired_cursor_shape,
-                        );
                         if output.is_dirty() || cursor_changed_position_or_shape {
                             let show_cursor = "\u{1b}[?25h";
                             let goto_cursor_position = &format!(
@@ -6441,30 +6427,15 @@ impl Tab {
                             cursor_position_y + 1,
                             cursor_position_x + 1,
                         );
-                        output.set_client_cursor(
-                            client_id,
-                            cursor_position_x,
-                            cursor_position_y,
-                            false,
-                            "",
-                        );
                         output.add_post_vte_instruction_to_client(client_id, hide_cursor);
                         output.add_post_vte_instruction_to_client(client_id, goto_cursor_position);
                     } else {
                         let hide_cursor = "\u{1b}[?25l";
-                        output.set_client_cursor(
-                            client_id,
-                            cursor_position_x,
-                            cursor_position_y,
-                            false,
-                            "",
-                        );
                         output.add_post_vte_instruction_to_client(client_id, hide_cursor);
                     }
                 },
                 None => {
                     let hide_cursor = "\u{1b}[?25l";
-                    output.set_client_cursor(client_id, 0, 0, false, "");
                     output.add_post_vte_instruction_to_client(client_id, hide_cursor);
                 },
             }
@@ -7232,7 +7203,7 @@ impl Tab {
     }
     /// Hand a tiled pane's space to its neighbors, or take it back.
     ///
-    /// A pane that has nothing to show, such as a status bar whose content is empty, would
+    /// A plugin pane with no content to show would
     /// otherwise keep the row a layout reserved for it and draw it blank. Collapsing takes it
     /// out of the layout's arithmetic without taking it out of the layout, so expanding puts it
     /// back at the size the layout asked for.
@@ -7335,9 +7306,22 @@ impl Tab {
             !self.tiled_panes.pane_is_hidden_bar(&pane_id)
                 && !self.tiled_panes.pane_is_collapsed(&pane_id)
                 && self
-                    .bar_names_of_pane(pane_id)
-                    .map(|names| names.iter().any(|name| bar_shows_mode(name)))
-                    .unwrap_or(false)
+                    .tiled_panes
+                    .get_pane(pane_id)
+                    .and_then(|pane| pane.invoked_with().as_ref())
+                    .is_some_and(|run| {
+                        let mode_indicator = run.get_run_plugin().is_some_and(|plugin| {
+                            plugin
+                                .configuration
+                                .inner()
+                                .get("mode_indicator")
+                                .map(String::as_str)
+                                == Some("true")
+                        });
+                        run.bar_names()
+                            .iter()
+                            .any(|name| bar_shows_mode(name, mode_indicator))
+                    })
         })
     }
     pub fn set_pane_width(&mut self, pane_id: PaneId, columns: usize) {
@@ -10261,49 +10245,6 @@ fn without_paste_markers(mut bytes: Vec<u8>) -> Vec<u8> {
             },
             None => return bytes,
         }
-    }
-}
-
-pub fn pane_rect_for_pane(
-    pane: &dyn Pane,
-    framed: bool,
-    focused: bool,
-    extra_flags: u8,
-) -> PaneRect {
-    let cell = |value: usize| value.min(u16::MAX as usize) as u16;
-    let inset = |value: usize| value.min(u8::MAX as usize) as u8;
-    let x = pane.x();
-    let y = pane.y();
-    let cols = pane.cols();
-    let rows = pane.rows();
-    let left = pane.get_content_x().saturating_sub(x);
-    let top = pane.get_content_y().saturating_sub(y);
-    let mut flags = extra_flags;
-    if framed {
-        flags |= PANE_FRAMED;
-    }
-    if matches!(pane.pid(), PaneId::Plugin(_)) && !pane.supports_mouse_selection() {
-        flags |= PANE_PLUGIN_UI;
-    }
-    if focused {
-        flags |= PANE_FOCUSED;
-    }
-    if pane.selectable() {
-        flags |= PANE_SELECTABLE;
-    }
-    if pane.terminal_emulator_wants_mouse() {
-        flags |= PANE_WANTS_MOUSE;
-    }
-    PaneRect {
-        x: cell(x),
-        y: cell(y),
-        cols: cell(cols),
-        rows: cell(rows),
-        top: inset(top),
-        bottom: inset(rows.saturating_sub(top + pane.get_content_rows())),
-        left: inset(left),
-        right: inset(cols.saturating_sub(left + pane.get_content_columns())),
-        flags,
     }
 }
 

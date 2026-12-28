@@ -11,10 +11,9 @@ Tessera's acknowledgment follows the original text and is additive. Tessera
 modifications are distributed under that same MIT license.
 
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) describes bundled third-party
-code, fonts, icons and other assets. Their copyright notices and license texts
-remain in their original files, including the vendored termwiz license and
-bundled font licenses. Redistribution must retain applicable notices; changing
-the application name does not change those obligations.
+code, icons and other assets. Their copyright notices and license texts
+remain in their original files, including the vendored termwiz license.
+Retain applicable notices when redistributing Tessera.
 
 Historical references to Zellij, upstream release notes, contributor names,
 source URLs, Rust crate/API names, environment variables and `zellij:` component

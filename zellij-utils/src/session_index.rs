@@ -533,6 +533,15 @@ impl SessionIndex {
             .optional()?)
     }
 
+    /// Read context owned by an explicitly registered session identity.
+    pub fn get_by_registered_id(&self, id: &str) -> Result<Option<SessionRow>> {
+        let sql = format!("SELECT {} FROM sessions WHERE id = ?1", Self::COLUMNS);
+        Ok(self
+            .conn
+            .query_row(&sql, params![id], Self::row_from_sql)
+            .optional()?)
+    }
+
     pub fn write_context(&self, name: &str, context: &SessionContext, now: u64) -> Result<bool> {
         let context = &context.normalized();
         let existing = self.get(name)?;
@@ -627,6 +636,83 @@ impl SessionIndex {
         Ok(id)
     }
 
+    /// Reserve an immutable identity already held by a managed worktree operation.
+    /// Never adopt or replace an existing session with the same name or id.
+    pub fn register_managed_worktree(&self, name: &str, id: &str, folder: &Path) -> Result<()> {
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let occupied: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE name=?1 OR COALESCE(id,name)=?2)",
+            params![name, id],
+            |row| row.get(0),
+        )?;
+        if occupied {
+            return Err(SessionIndexError::Database(rusqlite::Error::InvalidQuery));
+        }
+        transaction.execute(
+            "INSERT INTO sessions (name,id,folder,facts,created_at,last_used_at) VALUES (?1,?2,?3,'{}',?4,?4)",
+            params![name,id,folder_key(folder),now_secs() as i64],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Restore a managed identity after disposable index loss without taking an
+    /// existing name or legacy endpoint from a different session.
+    pub fn restore_managed_worktree(&self, name: &str, id: &str, folder: &Path) -> Result<String> {
+        self.restore_managed_worktree_with_status(name, id, folder)
+            .map(|(name, _)| name)
+    }
+
+    /// Return the restored name and whether a new row was inserted.
+    pub fn restore_managed_worktree_with_status(
+        &self,
+        name: &str,
+        id: &str,
+        folder: &Path,
+    ) -> Result<(String, bool)> {
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let existing: Option<String> = transaction
+            .query_row("SELECT name FROM sessions WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if let Some(name) = existing {
+            return Ok((name, false));
+        }
+        // Rebuilding the index from layouts initially records each directory
+        // by its ID as a legacy name. Reclaim this exact saved layout's row.
+        let saved_layout = self.cache_dir.join(id).join(SESSION_LAYOUT_FILE_NAME);
+        let backfilled = saved_layout.is_file()
+            && transaction
+                .prepare("SELECT 1 FROM sessions WHERE name=?1 AND id IS NULL")?
+                .exists([id])?;
+        let occupied: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions
+             WHERE (name=?1 OR COALESCE(id,name)=?2)
+               AND NOT (?3 AND name=?2 AND id IS NULL))",
+            params![name, id, backfilled],
+            |row| row.get(0),
+        )?;
+        if occupied || (!(backfilled && name == id) && self.files_named(name)) {
+            return Err(SessionIndexError::Database(rusqlite::Error::InvalidQuery));
+        }
+        if backfilled {
+            transaction.execute(
+                "UPDATE sessions SET name=?1, id=?2, folder=COALESCE(folder, ?3)
+                 WHERE name=?2 AND id IS NULL",
+                params![name, id, folder_key(folder)],
+            )?;
+        } else {
+            transaction.execute(
+                "INSERT INTO sessions (name,id,folder,facts,created_at,last_used_at)
+                 VALUES (?1,?2,?3,'{}',?4,?4)",
+                params![name, id, folder_key(folder), now_secs() as i64],
+            )?;
+        }
+        transaction.commit()?;
+        Ok((name.to_owned(), !backfilled))
+    }
+
     /// Give the session with this id a new name. Nothing on disk is renamed: the socket and the
     /// cache folder stay named by the id.
     pub fn rename_by_id(&self, id: &str, new_name: &str, now: u64) -> Result<()> {
@@ -670,6 +756,17 @@ impl SessionIndex {
         query_names_by_id(&self.conn)
     }
 
+    /// Names whose immutable identities are explicitly registered in this index.
+    pub fn registered_names_by_id(&self) -> Result<HashMap<String, String>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, name FROM sessions WHERE id IS NOT NULL")?;
+        let names = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    }
+
     fn files_named(&self, name: &str) -> bool {
         self.sock_dir.join(name).exists() || self.cache_dir.join(name).exists()
     }
@@ -683,6 +780,14 @@ impl SessionIndex {
                 return Ok(candidate);
             }
         }
+    }
+
+    /// Remove only the explicitly registered identity, preserving legacy rows
+    /// whose display name happens to equal that ID.
+    pub fn delete_registered_id(&self, id: &str) -> Result<usize> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM sessions WHERE id=?1", [id])?)
     }
 
     pub fn delete_by_ids(&self, ids: &[String]) -> Result<usize> {
@@ -1052,7 +1157,7 @@ fn open_existing_default_index() -> Option<Connection> {
 }
 
 pub fn dead_session_ids_in(sock_dir: &Path, cache_dir: &Path) -> Vec<String> {
-    use crate::consts::{is_app_socket_name, is_ipc_socket};
+    use crate::consts::{is_internal_session_name, is_ipc_socket};
     let live_sessions: HashSet<String> = std::fs::read_dir(sock_dir)
         .map(|entries| {
             entries
@@ -1064,7 +1169,7 @@ pub fn dead_session_ids_in(sock_dir: &Path, cache_dir: &Path) -> Vec<String> {
                         .unwrap_or(false)
                 })
                 .filter_map(|entry| entry.file_name().into_string().ok())
-                .filter(|name| !is_app_socket_name(name))
+                .filter(|name| !is_internal_session_name(name))
                 .collect()
         })
         .unwrap_or_default();
@@ -1075,7 +1180,7 @@ pub fn dead_session_ids_in(sock_dir: &Path, cache_dir: &Path) -> Vec<String> {
             .filter_map(|entry| entry.file_name().into_string().ok())
             .filter(|id| {
                 !live_sessions.contains(id)
-                    && !is_app_socket_name(id)
+                    && !is_internal_session_name(id)
                     && crate::sessions::validate_session_folder_name(id).is_ok()
             })
             .collect(),
@@ -1134,6 +1239,15 @@ pub fn session_name_for_id(id: &str) -> Option<String> {
     query_session_name(&open_existing_default_index()?, id)
         .ok()
         .flatten()
+}
+
+/// Resolve only an explicitly registered ID, excluding legacy name-based rows.
+pub fn registered_session_name_for_id(id: &str) -> Option<String> {
+    open_existing_default_index()?
+        .query_row("SELECT name FROM sessions WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .ok()
 }
 
 pub fn session_names_by_id() -> HashMap<String, String> {
@@ -1235,6 +1349,91 @@ mod tests {
             branch: branch.map(|b| b.to_owned()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn managed_index_restore_preserves_identity_and_never_takes_another_sessions_name() {
+        let test = TestIndex::new();
+        test.index
+            .register_managed_worktree("owned-wt", "owned123", Path::new("/owned"))
+            .unwrap();
+        test.index
+            .rename_by_id("owned123", "renamed-wt", 1)
+            .unwrap();
+        assert_eq!(
+            test.index
+                .restore_managed_worktree("owned-wt", "owned123", Path::new("/owned"))
+                .unwrap(),
+            "renamed-wt"
+        );
+        let foreign = test.index.register("occupied-name", 1).unwrap();
+        assert!(test
+            .index
+            .restore_managed_worktree("occupied-name", "new123", Path::new("/owned"))
+            .is_err());
+        assert_eq!(
+            test.index.session_id("occupied-name").unwrap(),
+            Some(foreign)
+        );
+        assert_eq!(
+            test.index
+                .restore_managed_worktree("restored-wt", "restored123", Path::new("/owned"))
+                .unwrap(),
+            "restored-wt"
+        );
+        assert_eq!(
+            test.index.session_id("restored-wt").unwrap().as_deref(),
+            Some("restored123")
+        );
+    }
+
+    #[test]
+    fn managed_index_restore_reclaims_its_saved_layout_backfill_after_index_loss() {
+        let test = TestIndex::new();
+        test.mark_resumable("owned123");
+        let index = SessionIndex::open(
+            &test.root.path().join("rebuilt.sqlite"),
+            test.root.path().join("sock"),
+            test.root.path().join("cache"),
+        )
+        .unwrap();
+        let backfilled = index.get("owned123").unwrap().unwrap();
+        assert_eq!(
+            index.session_name("owned123").unwrap().as_deref(),
+            Some("owned123")
+        );
+        assert!(!index
+            .registered_names_by_id()
+            .unwrap()
+            .contains_key("owned123"));
+        let unrelated = index.register("occupied-name", 1).unwrap();
+
+        assert!(index
+            .restore_managed_worktree("occupied-name", "owned123", Path::new("/owned"))
+            .is_err());
+        assert_eq!(index.session_id("occupied-name").unwrap(), Some(unrelated));
+        assert_eq!(
+            index
+                .restore_managed_worktree_with_status("owned-wt", "owned123", Path::new("/owned"))
+                .unwrap(),
+            ("owned-wt".to_owned(), false)
+        );
+        assert_eq!(
+            index.session_id("owned-wt").unwrap().as_deref(),
+            Some("owned123")
+        );
+        assert_eq!(
+            index
+                .registered_names_by_id()
+                .unwrap()
+                .get("owned123")
+                .map(String::as_str),
+            Some("owned-wt")
+        );
+        assert!(index.get("owned123").unwrap().is_none());
+        let restored = index.get("owned-wt").unwrap().unwrap();
+        assert_eq!(restored.created_at, backfilled.created_at);
+        assert_eq!(restored.last_used_at, backfilled.last_used_at);
     }
 
     #[test]

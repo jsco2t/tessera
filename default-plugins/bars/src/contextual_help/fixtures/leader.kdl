@@ -82,8 +82,8 @@ keybinds clear-defaults=true {
         bind "Esc" { UndoRenameTab; SwitchToMode "Normal"; }
     }
     shared {
-        bind "Ctrl ]" { MessagePlugin "compact-bar" { name "contextual_help_toggle"; }; }
-        bind "Ctrl n" { MessagePlugin "compact-bar" { name "contextual_help_next"; }; }
-        bind "Ctrl p" { MessagePlugin "compact-bar" { name "contextual_help_previous"; }; }
+        bind "Ctrl ]" { MessagePlugin "zellij:bars" { name "contextual_help_toggle"; }; }
+        bind "Ctrl n" { MessagePlugin "zellij:bars" { name "contextual_help_next"; }; }
+        bind "Ctrl p" { MessagePlugin "zellij:bars" { name "contextual_help_previous"; }; }
     }
 }
