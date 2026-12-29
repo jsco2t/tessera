@@ -16,6 +16,7 @@ pub mod options;
 pub mod permission;
 pub mod plugins;
 pub mod session_suggestions;
+pub mod sidebar_keys;
 pub mod theme;
 pub mod theme_contrast;
 

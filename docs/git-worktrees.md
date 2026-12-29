@@ -4,8 +4,9 @@ Tessera can create a separate Git checkout and session for a task while keeping
 its relationship to the source session. Git must be installed. Start the source
 session in a non-bare Git repository with at least one commit.
 
-With the stock TMUX keymap, press **Ctrl+Space**, then **Ctrl+g**, to open
-**Git worktrees**. The TMUX help popup lists this command under **Session**.
+With a content pane focused and the stock TMUX keymap, press **Ctrl+Space**,
+then **Ctrl+g**, to open **Git worktrees**. The TMUX help popup lists this
+command under **Session**.
 From the Session Manager, switch to **Sessions** with **Tab** if needed,
 then press **Ctrl+g**. The Sessions footer shows this shortcut. **Alt+g**
 also works when your terminal sends it as a modified key.
@@ -17,6 +18,13 @@ Press **n**, enter a branch suffix, and press **Enter**. Tessera creates a new
 a session in its checkout. Its generated name includes `-wt-`.
 Existing branches and the source checkout are preserved. Changes in the source
 checkout are not copied into the new worktree.
+
+Press **Esc** to leave the Session Manager's worktree panel during a checkout.
+If the request was accepted, the checkout continues in the background. Reopen
+**Git worktrees** and select the finished worktree to open it.
+
+With the sidebar focused, **Ctrl+g** goes directly to the branch-suffix prompt
+in Normal or TMUX mode.
 
 The worktree list shows each related session's branch, checkout path, parent
 session and operation state. Use Up/Down to select a worktree and Enter to open
@@ -31,13 +39,40 @@ If the list is empty, it explains how to start a repository session and create a
 worktree. A non-repository source also produces that guidance when creation is
 attempted.
 
+## Checkout directory
+
+Set `worktree_dir` in `config.kdl` to choose the parent directory for new
+checkouts. For example, use one of these settings.
+
+```kdl
+worktree_dir "/srv/development/worktrees"
+worktree_dir "$HOME/worktrees"
+worktree_dir "~/worktrees"
+```
+
+Tessera expands `$NAME` and `${NAME}` using the server environment. Use `~`
+or a path beginning with `~/` for your home directory. Relative paths start
+from the directory Tessera uses to find the source checkout. The sidebar uses
+the hosting session's startup directory. Session Manager uses the session's
+last recorded working directory when the request is accepted. If the session has
+no recorded folder, Session Manager uses its launch directory. Tessera creates
+the parent if needed and names each checkout subdirectory for its managed session ID.
+Choose a directory outside the repository's Git metadata. On Unix, use a
+parent path whose directories are owned by you or root. Group-writable or
+world-writable directories on that path must have the sticky bit set.
+
+With the setting omitted, new checkouts use Tessera's durable user-data directory
+under `worktrees`, in the namespace for the session socket directory. Changing
+the setting affects new checkouts. Earlier worktrees can still be opened or
+removed at their recorded paths.
+
 ## Stop and remove
 
 Stopping a worktree session retains its checkout and branch. To remove them:
 
-1. In the parent session or another session in the same worktree family, open
-   the Session Manager with **Ctrl+Space**, then **o**. Use **Tab** to reach
-   **Sessions** if needed.
+1. In the parent session or another session in the same worktree family, focus
+   a content pane. Press **Ctrl+Space**, then **o**, to open the Session Manager.
+   Use **Tab** to reach **Sessions** if needed.
 2. Select the running worktree session. Press **Delete**, then **y** to stop
    it. The checkout and branch stay on disk.
 3. Press **Ctrl+g** from **Sessions** to open **Git worktrees**. Select the
@@ -57,16 +92,29 @@ save your files before retrying. If you have committed work, merge/preserve it a
 inspect the branch manually; Tessera does not force-delete it. An ownership error
 also requires manual inspection. No Git force-removal option is used.
 
+On Unix, a new custom checkout gives access to its owner only. Tessera can
+reopen or remove a checkout whose owner has since granted group read or traverse
+access. If the navigator reports a permissions problem, make sure you own the
+checkout, can read and traverse it, and have cleared the group and other write bits.
+Press Enter to retry opening the checkout or reopen **Git worktrees** to refresh
+the list.
+
 ## Interrupted operations
 
 Open **Git worktrees** from a session in the same worktree family to see interrupted
 operations, including those without a live session or saved layout. A `planned`
-record precedes Git dispatch. A `materialized` record means
+record precedes Git creation. With a configured `worktree_dir`, a `reserved`
+record identifies an empty directory created before Git creation starts.
+`reservation-failed` means the directory reservation failed before Git creation.
+Tessera removes an empty reservation only when its recorded identity still
+matches the directory.
+Inspect any replacement, unrecognized, or nonempty directory before retrying.
+A `materialized` record means
 Git creation finished but the session handoff did not. A `removed-git` record
 means Git removal finished but session-data release did not. The
-`materialization-failed` and `removal-failed` states mean Git returned an error and
-its process was confirmed stopped. These known states support identity-checked
-cleanup or retry with Delete after inspection.
+`materialization-failed` and `removal-failed` states mean the operation stopped
+at a point where Tessera can check ownership before cleanup. Inspect the recorded
+paths and then use Delete to retry cleanup.
 
 A `materializing` or `removing-git` record means Git effects are uncertain: a Git
 child may outlive an interrupted Tessera process. Tessera refuses destructive
@@ -76,12 +124,13 @@ processes and `git worktree list` in the source repository, preserve your work,
 and recover the displayed checkout and branch manually. The custody record stays
 visible; Tessera does not claim automatic recovery for an uncertain effect.
 
-Working copies, ownership records, persistent lease files and removal tombstones
-live in Tessera's durable user-data directory under `worktrees`, separated by the
-same socket-directory namespace as sessions. They are independent of versioned
-cache data. The session index remains disposable name/context information; the
-navigator restores the original managed identity safely when opening after cache
-loss. A conflicting session name produces an error instead of replacing it.
+Ownership records, persistent lease files and removal tombstones live in
+Tessera's durable user-data directory under `worktrees`, separated by the
+same socket-directory namespace as sessions. They are independent of checkout
+placement and versioned cache data. The session index remains disposable name
+and context information. The navigator restores the original managed identity
+safely when opening after cache loss. A conflicting session name produces an
+error instead of replacing it.
 
 Opening a managed worktree carries its exact session identity through the client
 reconnect. If removal wins that race, opening fails instead of creating an

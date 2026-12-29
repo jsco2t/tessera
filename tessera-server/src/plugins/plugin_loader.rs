@@ -135,6 +135,7 @@ impl<'a> PluginLoader<'a> {
             default_shell: l.default_shell.clone(),
             layout_dir: l.layout_dir.clone(),
             plugin_cwd: l.plugin_cwd.clone(),
+            session_cwd: l.session_cwd.clone(),
             session_env_vars: l.session_env_vars.clone(),
             input_pipes_to_unblock: Arc::new(Mutex::new(HashSet::new())),
             input_pipes_to_block: Arc::new(Mutex::new(HashSet::new())),

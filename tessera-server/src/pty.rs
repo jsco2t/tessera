@@ -8,7 +8,7 @@ use crate::terminal_bytes::TerminalBytes;
 use crate::{
     panes::PaneId,
     plugins::{DumpSessionLayoutResponse, PluginId, PluginInstruction},
-    screen::{ScreenInstruction, TabOverrideResult},
+    screen::{LayoutOverrideSettings, ScreenInstruction, TabOverrideResult, TabOverrideTarget},
     session_layout_metadata::SessionLayoutMetadata,
     thread_bus::{Bus, ThreadSenders},
     ClientId, ServerInstruction,
@@ -31,7 +31,7 @@ use tessera_utils::{
         command::{OpenFilePayload, RunCommand, RunCommandAction, TerminalAction},
         layout::{
             FloatingPaneLayout, Layout, Run, RunPluginOrAlias, SwapFloatingLayout, SwapTiledLayout,
-            TabLayoutInfo, TiledPaneLayout,
+            TiledPaneLayout,
         },
     },
     pane_size::Size,
@@ -101,11 +101,10 @@ pub enum PtyInstruction {
         Option<NotificationEnd>, // completion signal
     ), // the String is the tab name
     OverrideLayout(
-        Option<PathBuf>,                                           // CWD
-        Option<TerminalAction>,                                    // Default Shell
-        Vec<(TabLayoutInfo, HashMap<RunPluginOrAlias, Vec<u32>>)>, // (layout, plugin_ids) per tab
-        bool,                                                      // retain_existing_terminal_panes
-        bool,                                                      // retain_existing_plugin_panes
+        Option<PathBuf>,        // CWD
+        Option<TerminalAction>, // Default Shell
+        Vec<(TabOverrideTarget, HashMap<RunPluginOrAlias, Vec<u32>>)>,
+        LayoutOverrideSettings,
         ClientId,
         Option<NotificationEnd>,
     ),
@@ -575,7 +574,7 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: Str
                     crate::pty::LayoutSpawnContext {
                         cwd,
                         default_shell: terminal_action.clone(),
-                        tab_index,
+                        tab_id: tab_index,
                         client_id,
                     },
                     crate::pty::PtyLayoutRequest {
@@ -596,8 +595,7 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: Str
                 cwd,
                 default_shell,
                 tab_layouts_with_plugin_ids,
-                retain_existing_terminal_panes,
-                retain_existing_plugin_panes,
+                settings,
                 client_id,
                 completion_tx,
             ) => {
@@ -606,34 +604,29 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: Str
                 let mut all_tab_results = Vec::new();
 
                 // Process each tab
-                for (tab_layout_info, plugin_ids) in tab_layouts_with_plugin_ids {
+                for (TabOverrideTarget { tab_id, layout }, plugin_ids) in
+                    tab_layouts_with_plugin_ids
+                {
                     match pty.spawn_terminals_for_layout_override(
                         crate::pty::LayoutSpawnContext {
                             cwd: cwd.clone(),
                             default_shell: default_shell.clone(),
-                            tab_index: tab_layout_info.tab_index,
+                            tab_id,
                             client_id,
                         },
                         crate::pty::PtyLayoutRequest {
-                            layout: tab_layout_info.tiled_layout,
-                            floating_panes_layout: tab_layout_info.floating_layouts,
+                            layout: layout.tiled_layout,
+                            floating_panes_layout: layout.floating_layouts,
                             plugin_ids,
                         },
-                        tab_layout_info.tab_name,
-                        tab_layout_info.swap_tiled_layouts,
-                        tab_layout_info.swap_floating_layouts,
-                        crate::tab::RetainPanes {
-                            terminal: retain_existing_terminal_panes,
-                            plugin: retain_existing_plugin_panes,
-                        },
+                        layout.tab_name,
+                        layout.swap_tiled_layouts,
+                        layout.swap_floating_layouts,
+                        settings.retain,
                     ) {
                         Ok(tab_result) => all_tab_results.push(tab_result),
                         Err(e) => {
-                            log::error!(
-                                "Failed to spawn terminals for tab {}: {:?}",
-                                tab_layout_info.tab_index,
-                                e
-                            );
+                            log::error!("Failed to spawn terminals for tab {}: {:?}", tab_id, e);
                             // Continue with other tabs (best-effort approach)
                         },
                     }
@@ -644,8 +637,7 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: Str
                     .senders
                     .send_to_screen(ScreenInstruction::OverrideLayoutComplete(
                         all_tab_results,
-                        retain_existing_terminal_panes,
-                        retain_existing_plugin_panes,
+                        settings,
                         client_id,
                         completion_tx,
                     ))
@@ -1383,7 +1375,7 @@ impl Pty {
         let LayoutSpawnContext {
             cwd,
             default_shell,
-            tab_index,
+            tab_id,
             client_id,
         } = context;
         let err_context = || "failed to spawn terminals for layout for".to_string();
@@ -1524,7 +1516,7 @@ impl Pty {
                 new_tab_pane_ids.clone(),
                 new_tab_floating_pane_ids.clone(),
                 plugin_ids,
-                tab_index,
+                tab_id,
                 should_change_focus_to_new_tab,
                 client_id,
                 direct_completion_tx,
@@ -1603,7 +1595,7 @@ impl Pty {
         let LayoutSpawnContext {
             cwd,
             default_shell,
-            tab_index,
+            tab_id,
             client_id,
         } = context;
         let crate::tab::RetainPanes {
@@ -1696,7 +1688,7 @@ impl Pty {
             .collect();
 
         let tab_result = TabOverrideResult {
-            tab_index,
+            tab_id,
             tab_name,
             tiled_layout: layout,
             floating_layouts: floating_panes_layout,
@@ -2807,7 +2799,7 @@ pub struct PtyLayoutRequest {
 pub struct LayoutSpawnContext {
     pub cwd: Option<PathBuf>,
     pub default_shell: Option<TerminalAction>,
-    pub tab_index: usize,
+    pub tab_id: usize,
     pub client_id: ClientId,
 }
 

@@ -1704,9 +1704,11 @@ pub struct TiledPaneLayout {
     pub attention_muted: ::core::option::Option<bool>,
     #[prost(bool, optional, tag = "18")]
     pub ignore_output: ::core::option::Option<bool>,
-    /// NOTE: run_instructions_to_ignore is not represented here because it's a field used only inside the server itself and not part of the server/client contract
     #[prost(string, optional, tag = "19")]
     pub stack_orientation: ::core::option::Option<::prost::alloc::string::String>,
+    /// NOTE: run_instructions_to_ignore is not represented here because it's a field used only inside the server itself and not part of the server/client contract
+    #[prost(bool, tag = "20")]
+    pub name_follows_layout: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FloatingPaneLayout {
@@ -1744,6 +1746,8 @@ pub struct FloatingPaneLayout {
     pub attention_muted: ::core::option::Option<bool>,
     #[prost(bool, optional, tag = "17")]
     pub ignore_output: ::core::option::Option<bool>,
+    #[prost(bool, tag = "18")]
+    pub name_follows_layout: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SwapTiledLayout {
@@ -2141,6 +2145,10 @@ pub struct Options {
     pub window_title_hostname: ::core::option::Option<bool>,
     #[prost(bool, optional, tag = "92")]
     pub reconnect_to_previous_session: ::core::option::Option<bool>,
+    #[prost(string, optional, tag = "93")]
+    pub worktree_dir: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "94")]
+    pub default_pane_name: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// Pane-targeting action messages
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3713,7 +3721,7 @@ impl PreviewAnchor {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ClientToServerMsg {
-    #[prost(oneof = "client_to_server_msg::Message", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 22, 23, 24, 27, 28, 31, 33, 34, 35, 36, 38")]
+    #[prost(oneof = "client_to_server_msg::Message", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 22, 23, 24, 27, 28, 31, 33, 34, 35, 36, 38, 40")]
     pub message: ::core::option::Option<client_to_server_msg::Message>,
 }
 /// Nested message and enum types in `ClientToServerMsg`.
@@ -3778,6 +3786,8 @@ pub mod client_to_server_msg {
         AdoptSessionHistory(super::AdoptSessionHistoryMsg),
         #[prost(message, tag = "38")]
         SubscribeToEvents(super::SubscribeToEventsMsg),
+        #[prost(message, tag = "40")]
+        ManageSessionInRuntime(super::ManageSessionInRuntimeMsg),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3856,6 +3866,23 @@ pub struct ClientExitedMsg {
 /// Empty message
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct KillSessionMsg {
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ManageSessionInRuntimeMsg {
+    #[prost(string, tag = "1")]
+    pub runtime_id: ::prost::alloc::string::String,
+    #[prost(oneof = "manage_session_in_runtime_msg::Command", tags = "2, 3")]
+    pub command: ::core::option::Option<manage_session_in_runtime_msg::Command>,
+}
+/// Nested message and enum types in `ManageSessionInRuntimeMsg`.
+pub mod manage_session_in_runtime_msg {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Command {
+        #[prost(message, tag = "2")]
+        Action(::prost::alloc::boxed::Box<super::Action>),
+        #[prost(message, tag = "3")]
+        Stop(super::KillSessionMsg),
+    }
 }
 /// Empty message (just indicates connection status request)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

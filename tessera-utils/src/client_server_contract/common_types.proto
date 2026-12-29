@@ -1101,6 +1101,7 @@ message TiledPaneLayout {
   optional bool attention_muted = 17;
   optional bool ignore_output = 18;
   optional string stack_orientation = 19;
+  bool name_follows_layout = 20;
   // NOTE: run_instructions_to_ignore is not represented here because it's a field used only inside the server itself and not part of the server/client contract
 }
 
@@ -1122,6 +1123,7 @@ message FloatingPaneLayout {
   optional BorderStyleOverride border_style = 15;
   optional bool attention_muted = 16;
   optional bool ignore_output = 17;
+  bool name_follows_layout = 18;
 }
 
 message SwapTiledLayout {
@@ -1384,6 +1386,8 @@ message Options {
   optional bool redact_diagnostics = 90;
   optional bool window_title_hostname = 91;
   optional bool reconnect_to_previous_session = 92;
+  optional string worktree_dir = 93;
+  optional string default_pane_name = 94;
 }
 
 enum OnForceClose {

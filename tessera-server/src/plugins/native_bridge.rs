@@ -134,6 +134,7 @@ pub struct LoadingContext {
     pub plugin_id: PluginId,
     pub client_id: ClientId,
     pub plugin_cwd: PathBuf,
+    pub session_cwd: PathBuf,
     pub plugin_own_data_dir: PathBuf,
     pub plugin_own_cache_dir: PathBuf,
     pub plugin_config: PluginConfig,
@@ -185,6 +186,7 @@ impl LoadingContext {
             path_to_default_shell: native_bridge.path_to_default_shell.clone(),
             session_env_vars: native_bridge.session_env_vars.clone(),
             plugin_cwd: cwd.unwrap_or_else(|| native_bridge.tessera_cwd.clone()),
+            session_cwd: native_bridge.session_cwd.clone(),
             default_shell: native_bridge.default_shell.clone(),
             layout_dir: native_bridge.layout_dir.clone(),
             keybinds,
@@ -289,6 +291,7 @@ pub struct NativeBridge {
     path_to_default_shell: PathBuf,
     watcher: Option<Debouncer<RecommendedWatcher, RecommendedCache>>,
     tessera_cwd: PathBuf,
+    session_cwd: PathBuf,
     session_env_vars: std::collections::BTreeMap<String, String>,
     default_shell: Option<TerminalAction>,
     cached_plugin_map:
@@ -325,6 +328,7 @@ impl NativeBridge {
         let NativeBridgeSettings {
             path_to_default_shell,
             tessera_cwd,
+            session_cwd,
             session_env_vars,
             default_shell,
             layout_dir,
@@ -361,6 +365,7 @@ impl NativeBridge {
             plugins_to_unload_once_loaded: HashSet::new(),
             pending_plugin_reloads: HashSet::new(),
             tessera_cwd,
+            session_cwd,
             session_env_vars,
             default_shell,
             cached_plugin_map: HashMap::new(),
@@ -4349,6 +4354,7 @@ pub struct PluginPanePlacement {
 pub struct NativeBridgeSettings {
     pub path_to_default_shell: PathBuf,
     pub tessera_cwd: PathBuf,
+    pub session_cwd: PathBuf,
     pub session_env_vars: std::collections::BTreeMap<String, String>,
     pub default_shell: Option<TerminalAction>,
     pub layout_dir: Option<PathBuf>,

@@ -533,13 +533,31 @@ impl SessionIndex {
             .optional()?)
     }
 
-    /// Read context owned by an explicitly registered session identity.
-    pub fn get_by_registered_id(&self, id: &str) -> Result<Option<SessionRow>> {
-        let sql = format!("SELECT {} FROM sessions WHERE id = ?1", Self::COLUMNS);
-        Ok(self
-            .conn
-            .query_row(&sql, params![id], Self::row_from_sql)
-            .optional()?)
+    /// Read the last recorded folder without initializing the index or waiting
+    /// for a writer. The checkout worker repairs a missing index separately.
+    pub fn recorded_folder_for_registered_id(id: &str) -> Result<Option<PathBuf>> {
+        let path = default_index_path();
+        Self::recorded_folder_from(&path, id)
+    }
+
+    fn recorded_folder_from(path: &Path, id: &str) -> Result<Option<PathBuf>> {
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::ZERO)?;
+        if !has_id_column(&conn)? {
+            return Ok(None);
+        }
+        let folder: Option<Option<String>> = conn
+            .query_row("SELECT folder FROM sessions WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(folder.flatten().map(PathBuf::from))
     }
 
     pub fn write_context(&self, name: &str, context: &SessionContext, now: u64) -> Result<bool> {
@@ -1087,14 +1105,17 @@ impl SessionIndex {
     }
 }
 
+fn has_id_column(conn: &Connection) -> Result<bool> {
+    Ok(conn
+        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'id'")?
+        .exists([])?)
+}
+
 // Sessions are named on disk (socket, cache folder) by an id. Indexes created before ids existed
 // lack the column; their rows, like sessions started by older versions, have no id and use their
 // name as their id, hence the `COALESCE(id, name)` lookups.
 fn add_id_column(conn: &Connection) -> Result<()> {
-    let has_id_column = conn
-        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'id'")?
-        .exists([])?;
-    if !has_id_column {
+    if !has_id_column(conn)? {
         if let Err(e) = conn.execute_batch("ALTER TABLE sessions ADD COLUMN id TEXT") {
             // Another process may have added it since we looked.
             if !e.to_string().contains("duplicate column name") {
@@ -2035,6 +2056,10 @@ mod tests {
         let cache_dir = root.path().join("cache");
         {
             let conn = Connection::open(&path).unwrap();
+            assert_eq!(
+                SessionIndex::recorded_folder_from(&path, "old").unwrap(),
+                None
+            );
             conn.execute_batch(
                 "CREATE TABLE sessions (
                     name TEXT PRIMARY KEY,
@@ -2050,10 +2075,29 @@ mod tests {
             )
             .unwrap();
         }
+        assert_eq!(
+            SessionIndex::recorded_folder_from(&path, "old").unwrap(),
+            None
+        );
         let index = SessionIndex::open(&path, sock_dir.clone(), cache_dir.clone()).unwrap();
         assert_eq!(index.session_id("old").unwrap(), Some("old".to_owned()));
         let id = index.register("new", 2).unwrap();
         assert_eq!(index.session_name(&id).unwrap(), Some("new".to_owned()));
+        let folder = root.path().join("checkout");
+        index
+            .write_context(
+                "new",
+                &SessionContext {
+                    folder: Some(folder.clone()),
+                    ..Default::default()
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(
+            SessionIndex::recorded_folder_from(&path, &id).unwrap(),
+            Some(folder)
+        );
         drop(index);
         let reopened = SessionIndex::open(&path, sock_dir, cache_dir).unwrap();
         assert_eq!(reopened.session_id("new").unwrap(), Some(id));

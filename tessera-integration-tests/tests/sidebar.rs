@@ -108,6 +108,276 @@ fn sidebar_shortcuts_rename_selected_items_and_create_a_tab() {
 }
 
 #[test]
+fn normal_sidebar_shortcuts_work_with_locked_as_the_default_mode() {
+    let layout = SIDEBAR_LAYOUT.replace(
+        "role \"sidebar\";",
+        "role \"sidebar\"; toggle_key \"Alt y\";",
+    );
+    let (mut session, terminal) = start(
+        &layout,
+        r#"
+default_mode "locked"
+keybinds {
+    locked { bind "Ctrl g" { SwitchToMode "Normal"; }; }
+    normal {
+        bind "d" { SwitchToMode "Locked"; }
+        bind "x" { WriteChars "content input"; }
+    }
+}
+"#,
+    );
+    session.wait_until("client starts in Locked mode", |grid| {
+        sidebar_text(grid, 22).contains("LOCKED")
+    });
+    session.send_stdin(&keys::ctrl('g'));
+    ready(&session);
+    enter_sidebar(&session);
+    session.send_stdin(&keys::TAB);
+    session.send_stdin(b"c");
+    session.wait_until("Tab selects the session and c creates a tab", |grid| {
+        grid.contains("Tab #2") && grid.cursor.is_none()
+    });
+    session.send_stdin(&keys::alt('y'));
+    session.wait_until("configured width shortcut collapses the sidebar", |grid| {
+        sidebar_text(grid, 4).contains("[N]│")
+    });
+    session.send_stdin(&keys::alt('y'));
+    session.wait_until("configured width shortcut restores the sidebar", |grid| {
+        sidebar_text(grid, 22).contains("NORMAL")
+    });
+    session.send_stdin(b"d");
+    session.wait_until("explicit Normal binding takes precedence", |grid| {
+        sidebar_text(grid, 22).contains("LOCKED")
+    });
+    session.send_stdin(&keys::ctrl('g'));
+    session.wait_until("the sidebar returns to Normal mode", |grid| {
+        sidebar_text(grid, 22).contains("NORMAL")
+    });
+    session.send_stdin(&keys::RIGHT);
+    session.wait_until("Right returns focus to the content pane", |grid| {
+        grid.cursor.is_some()
+    });
+    session.send_stdin(b"x");
+    terminal.wait_for_stdin("explicit content binding reaches the shell", |bytes| {
+        bytes.ends_with(b"content input")
+    });
+    session.quit();
+}
+
+#[test]
+fn sidebar_shortcuts_create_and_close_content_in_the_selected_tab() {
+    let (mut session, source) = start(SIDEBAR_LAYOUT, "");
+    ready(&session);
+    source.output(b"ORIGINAL CONTENT");
+    enter_sidebar(&session);
+    select_session_item(&session, session.session_name(), 0);
+    session.send_stdin(b"c");
+    let other = session.expect_pty_spawn();
+    session.wait_until("second tab appears", |g| g.contains("Tab #2"));
+
+    select_session_item(&session, session.session_name(), 3);
+    session.send_stdin(b"p");
+    let added = session.expect_pty_spawn();
+    added.output(b"ADDED CONTENT");
+    assert!(session.snapshot().contains("ORIGINAL CONTENT"));
+    assert!(
+        session.snapshot().cursor.is_none(),
+        "creation keeps sidebar focus"
+    );
+    session.send_stdin(&keys::ENTER);
+    session.wait_until("new pane belongs to selected second tab", |g| {
+        g.contains("ADDED CONTENT") && !g.contains("ORIGINAL CONTENT")
+    });
+
+    enter_sidebar(&session);
+    select_session_item(&session, session.session_name(), 5);
+    session.send_stdin(b"d");
+    session.wait_until("selected pane close requires confirmation", |g| {
+        g.contains("Close pane")
+    });
+    session.send_stdin(&keys::ESC);
+    session.wait_until("cancel leaves pane live", |g| {
+        g.contains("ADDED CONTENT") && !g.contains("Close pane")
+    });
+    session.send_stdin(b"d");
+    session.wait_until("selected pane close can be tried again", |g| {
+        g.contains("Close pane")
+    });
+    session.send_stdin(&keys::ENTER);
+    tessera_integration_tests::wait_for("only the selected pane closes", || added.is_exited());
+    assert!(!source.is_exited());
+    assert!(!other.is_exited());
+
+    select_session_item(&session, session.session_name(), 3);
+    session.send_stdin(b"d");
+    session.wait_until("selected tab close requires confirmation", |g| {
+        g.contains("Close tab")
+    });
+    session.send_stdin(&keys::ENTER);
+    session.wait_until("selected second tab closes", |g| {
+        !g.contains("Tab #2") && g.contains("ORIGINAL CONTENT")
+    });
+    assert_eq!(exact_tab_inventory(&session).len(), 1);
+    session.quit();
+}
+
+#[test]
+fn sidebar_close_confirmation_does_not_close_a_replacement_tab() {
+    use tessera_utils::data::SessionManagementCommand;
+
+    let (mut session, _) = start(SIDEBAR_LAYOUT, "");
+    ready(&session);
+    enter_sidebar(&session);
+    select_session_item(&session, session.session_name(), 0);
+    session.send_stdin(b"c");
+    let original = session.expect_pty_spawn();
+    session.wait_until("second tab appears", |grid| grid.contains("Tab #2"));
+    let old_tab_id = exact_tab_inventory(&session)[1]["tab_id"].as_u64().unwrap();
+
+    select_session_item(&session, session.session_name(), 3);
+    session.send_stdin(b"d");
+    session.wait_until("close confirmation is open", |grid| {
+        grid.contains("Close tab")
+    });
+
+    session.query_cli(Action::CloseTabById { id: old_tab_id });
+    tessera_integration_tests::wait_for("the original tab closes", || original.is_exited());
+    session.query_cli(SessionManagementCommand::NewTab.into_action().unwrap());
+    let replacement = session.expect_pty_spawn();
+    session.send_stdin(&keys::ENTER);
+    session.wait_until("confirmation rejects the stale target", |grid| {
+        grid.contains("selected item is no longer available")
+    });
+    assert!(!replacement.is_exited());
+    assert_eq!(exact_tab_inventory(&session).len(), 2);
+    session.quit();
+}
+
+#[test]
+fn sidebar_close_confirmation_rejects_a_restored_peer_tab() {
+    use tessera_utils::{
+        data::SessionInfo,
+        ipc::{ClientToServerMsg, ServerToClientMsg},
+        session_link::SessionLink,
+    };
+
+    let mut peer = TestRunner::new(SIZE)
+        .with_session_name("peer")
+        .with_layout(LayoutInfo::Stringified(
+            SIDEBAR_LAYOUT.replace("shell-one", "peer-shell"),
+        ))
+        .skip_concurrency_slot()
+        .start();
+    peer.expect_pty_spawn();
+    peer.wait_until("peer sidebar is ready", |grid| grid.contains("peer-shell"));
+    peer.save_session();
+    peer.wait_for_serialized_session();
+    let original_id = peer.session_id();
+    let original_tab = exact_tab_inventory(&peer)[0]["tab_id"].clone();
+    let manifest = tessera_utils::consts::session_info_cache_file_name(&original_id);
+    let original_runtime = SessionInfo::from_string(
+        &std::fs::read_to_string(manifest).unwrap(),
+        peer.session_name(),
+    )
+    .unwrap()
+    .runtime_id
+    .unwrap();
+
+    let (mut session, _) = start(SIDEBAR_LAYOUT, "");
+    session.wait_until("peer is listed in the sidebar", |grid| {
+        sidebar_text(grid, 22).contains("peer-shell")
+    });
+    enter_sidebar(&session);
+    session.send_stdin(b"\x1b[32;2u");
+    session.wait_until("the sidebar refreshes the live peer inventory", |grid| {
+        grid.contains("Sidebar shortcuts")
+    });
+    select_session_item(&session, peer.session_name(), 1);
+    session.send_stdin(b"d");
+    session.wait_until("close confirmation is open", |grid| {
+        grid.contains("Close tab")
+    });
+
+    peer.quit();
+    peer.resurrect(SIZE);
+    let replacement = peer.expect_pty_spawn();
+    assert_eq!(peer.session_id(), original_id);
+    assert_eq!(exact_tab_inventory(&peer)[0]["tab_id"], original_tab);
+    let mut stale_request = SessionLink::open_path(&peer.socket_path()).unwrap();
+    stale_request
+        .send(ClientToServerMsg::ManageSessionInRuntime {
+            runtime_id: original_runtime,
+            action: Some(Action::CloseTabById {
+                id: original_tab.as_u64().unwrap(),
+            }),
+        })
+        .unwrap();
+    assert!(matches!(
+        stale_request.recv(std::time::Duration::from_secs(2)).unwrap(),
+        ServerToClientMsg::LogError { lines } if lines.iter().any(|line| line.contains("restarted"))
+    ));
+    session.send_stdin(&keys::ENTER);
+    session.wait_until("confirmation rejects the previous runtime", |grid| {
+        grid.contains("selected item is no longer available")
+            || grid.contains("selected session has restarted")
+    });
+    assert!(!replacement.is_exited());
+    assert_eq!(exact_tab_inventory(&peer).len(), 1);
+    session.quit();
+    peer.quit();
+}
+
+#[test]
+fn sidebar_shortcuts_create_and_stop_a_live_session() {
+    use tessera_utils::input::command::TerminalAction;
+
+    let (mut session, _) = start(
+        SIDEBAR_LAYOUT,
+        "default_layout \"sidebar\"\ndefault_shell \"sh\"\ndefault_cwd \".\"\ndisable_session_metadata false",
+    );
+    ready(&session);
+    let startup_directory = std::env::current_dir().unwrap();
+    let parent_id = session.session_id();
+    let source = session.attach_client(SIZE);
+    enter_sidebar(&session);
+    session.send_stdin(b"n");
+    tessera_integration_tests::wait_for("sidebar starts an ordinary session switch", || {
+        session.main_client().has_exited()
+    });
+    let switch = session.follow_switch();
+    assert_eq!(switch.cwd.as_deref(), Some(startup_directory.as_path()));
+    assert_ne!(session.session_id(), parent_id);
+    let child = session.expect_pty_spawn();
+    let Some(TerminalAction::RunCommand(shell)) = child.terminal_action() else {
+        panic!("expected a shell in the new session");
+    };
+    assert_eq!(shell.cwd.as_deref(), Some(startup_directory.as_path()));
+    child.output(b"NEW SESSION CONTENT");
+    session.wait_until("new session is usable", |g| {
+        g.contains("NEW SESSION CONTENT")
+    });
+    enter_sidebar(&session);
+    session.wait_until("both live sessions are listed", |g| {
+        session_rows(g, 22).len() == 2
+    });
+    select_session_item(&session, session.session_name(), 0);
+    session.send_stdin(b"d");
+    session.wait_until("session close requires confirmation", |g| {
+        g.contains("Close session")
+    });
+    session.send_stdin(&keys::ENTER);
+    tessera_integration_tests::wait_for("selected session stops", || {
+        session.main_client().has_exited()
+    });
+    assert!(
+        !source.has_exited(),
+        "closing the selected session preserves its parent"
+    );
+    source.detach();
+    session.wait_for_main_client_to_exit();
+}
+
+#[test]
 fn collapsed_sidebar_rename_can_cancel_without_changing_the_name() {
     let (mut zellij, terminal) = start(SIDEBAR_LAYOUT, "");
     ready(&zellij);
@@ -206,6 +476,7 @@ fn sidebar_manual_help_and_tmux_bindings_use_the_focused_context() {
             bind "h" { MoveFocus "Left"; SwitchToMode "Normal"; }
             bind "r" { SwitchToMode "Normal"; }
             bind "c" { MoveFocus "Right"; SwitchToMode "Normal"; }
+            bind "x" { MoveFocus "Right"; CloseFocus; SwitchToMode "Normal"; }
         }
     }"#;
     let (mut zellij, terminal) = start(SIDEBAR_LAYOUT, config);
@@ -230,9 +501,11 @@ fn sidebar_manual_help_and_tmux_bindings_use_the_focused_context() {
     zellij.wait_until("Tmux help replaces local sidebar help", |grid| {
         grid.contains("TMUX") && !grid.contains("Create tab in selected session")
     });
-    zellij.send_stdin(b"r");
+    zellij.send_stdin(b"xr");
     zellij.wait_until("Tmux r returns to Normal instead of renaming", |grid| {
-        sidebar_text(grid, 22).contains("NORMAL") && !grid.contains("New session name")
+        sidebar_text(grid, 22).contains("NORMAL")
+            && !grid.contains("New session name")
+            && grid.cursor.is_none()
     });
     zellij.main_client().send_action(Action::SwitchToMode {
         input_mode: InputMode::Tmux,
@@ -252,6 +525,107 @@ fn sidebar_manual_help_and_tmux_bindings_use_the_focused_context() {
         "Tmux c must not also create a sidebar tab"
     );
     zellij.quit();
+}
+
+#[test]
+fn tmux_sidebar_rename_captures_keys_bound_as_tmux_commands() {
+    let (mut session, _) = start(SIDEBAR_LAYOUT, "");
+    ready(&session);
+    enter_sidebar(&session);
+    select_session_item(&session, session.session_name(), 1);
+    session.send_stdin(&[keys::TMUX_PREFIX, b'r']);
+    session.wait_until("Tmux sidebar opens the selected tab rename prompt", |g| {
+        g.contains("New tab name")
+    });
+    for _ in "work".chars() {
+        session.send_stdin(b"\x7f");
+    }
+    session.send_stdin(b"cmd");
+    session.send_stdin(&keys::ENTER);
+    session.wait_until("command letters become the tab name", |g| {
+        sidebar_text(g, 22).contains("cmd") && !g.contains("New tab name")
+    });
+    let tabs = exact_tab_inventory(&session);
+    assert_eq!(tabs.len(), 1, "rename input must leave the tab list intact");
+    assert_eq!(tabs[0]["name"], "cmd");
+    session.quit();
+}
+
+#[test]
+fn shift_space_shows_sidebar_help_and_content_splits_resume_after_focus_leaves() {
+    let layout = SIDEBAR_LAYOUT.replace(
+        "role \"sidebar\"",
+        "role \"sidebar\"; contextual_help_delay_ms \"10000\"",
+    );
+    let (mut session, terminal) = start(&layout, "");
+    ready(&session);
+    enter_sidebar(&session);
+    select_session_item(&session, session.session_name(), 1);
+    let initial_slots = shared_bars_slots(&session);
+    session.main_client().send_action(Action::SwitchToMode {
+        input_mode: InputMode::Locked,
+    });
+    session.wait_until("sidebar enters Locked", |g| {
+        sidebar_text(g, 22).contains("LOCKED")
+    });
+    session.send_stdin(b"\x1b[32;2u");
+    session.send_stdin(&keys::SHIFT_TAB);
+    terminal.wait_for_size(
+        "sidebar has processed the following collapse key",
+        |cols, _| cols == 116,
+    );
+    assert_eq!(
+        shared_bars_slots(&session),
+        initial_slots,
+        "Shift Space leaves help closed in Locked"
+    );
+    session.send_stdin(&keys::SHIFT_TAB);
+    terminal.wait_for_size("sidebar expands again in Locked", |cols, _| cols == 98);
+    session.main_client().send_action(Action::SwitchToMode {
+        input_mode: InputMode::Normal,
+    });
+    session.wait_until("sidebar returns to Normal", |g| {
+        sidebar_text(g, 22).contains("NORMAL")
+    });
+    session.send_stdin(b"\x1b[32;2u");
+    session.wait_until("physical Shift Space opens Normal sidebar help", |g| {
+        g.contains("Create tab") && g.contains("Rename selected")
+    });
+    session.send_stdin(&[keys::TMUX_PREFIX]);
+    session.wait_until(
+        "the sidebar enters Tmux before its automatic help delay",
+        |g| sidebar_text(g, 22).contains("TMUX") && !g.contains("Sidebar shortcuts"),
+    );
+    session.send_stdin(b"\x1b[32;2u");
+    session.wait_until(
+        "physical Shift Space opens focused Tmux help immediately",
+        |g| {
+            g.contains("Sidebar shortcuts")
+                && g.contains("Create tab")
+                && !g.contains("Focus pane left")
+        },
+    );
+    let visible = shared_bars_slots(&session);
+    session.send_stdin(b"\x1b[32;2u");
+    assert_eq!(shared_bars_slots(&session), visible, "help stays open");
+    let original_size = terminal.size();
+    session.send_stdin(b"v");
+    session.wait_until("a disallowed split keeps the sidebar in Tmux", |g| {
+        sidebar_text(g, 22).contains("TMUX") && g.cursor.is_none()
+    });
+    assert_eq!(terminal.size(), original_size);
+    session.send_stdin(b"l");
+    session.wait_until("Right leaves the sidebar and returns to Normal", |g| {
+        sidebar_text(g, 22).contains("NORMAL") && g.cursor.is_some()
+    });
+    session.send_stdin(&[keys::TMUX_PREFIX, b'v']);
+    let split = session.expect_pty_spawn();
+    split.output(b"SPLIT CONTENT");
+    session.wait_until("ordinary split works with content focus", |g| {
+        g.contains("SPLIT CONTENT") && sidebar_text(g, 22).contains("NORMAL")
+    });
+    assert_ne!(terminal.size(), original_size);
+    session.quit();
 }
 
 #[test]
@@ -1343,7 +1717,11 @@ fn tmux_help_during_sidebar_focus(layout: &str, start_focused: bool) {
         input_mode: InputMode::Tmux,
     });
     session.wait_until("ordinary Tmux help is open", |grid| {
-        grid.contains("Focus pane left")
+        if start_focused {
+            grid.contains("Sidebar shortcuts")
+        } else {
+            grid.contains("Focus pane left")
+        }
     });
     let open_slots = shared_bars_slots(&session);
     assert_eq!(
@@ -1358,17 +1736,16 @@ fn tmux_help_during_sidebar_focus(layout: &str, start_focused: bool) {
         });
     }
     let focused = session.wait_until(
-        "the focused sidebar shortcuts appear above the ordinary Tmux keys",
+        "the focused sidebar shows its restricted Tmux keys",
         |grid| {
             sidebar_text(grid, 22).contains("TMUX")
                 && grid.cursor.is_none()
                 && grid.contains("Sidebar shortcuts")
                 && grid.contains("Select next sidebar item")
-                && grid.contains("Focus pane left")
+                && !grid.contains("Focus pane left")
         },
     );
     let sidebar_heading = focused.position_of("Sidebar shortcuts").unwrap().1;
-    let ordinary_shortcut = focused.position_of("Focus pane left").unwrap().1;
     for label in [
         "Select previous sidebar item",
         "Select next sidebar item",
@@ -1376,10 +1753,7 @@ fn tmux_help_during_sidebar_focus(layout: &str, start_focused: bool) {
         "Focus content pane",
     ] {
         let row = focused.position_of(label).unwrap().1;
-        assert!(
-            sidebar_heading < row && row < ordinary_shortcut,
-            "{focused:?}"
-        );
+        assert!(sidebar_heading < row, "{focused:?}");
     }
     assert!(
         focused

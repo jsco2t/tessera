@@ -436,66 +436,76 @@ impl<'a> StackedPanes<'a> {
             stacked_pane_ids_on_bottom_of_stacks,
         ))
     }
+    fn stack_contains_sidebar(&self, stack: &[(PaneId, PaneGeom)]) -> bool {
+        let panes = self.panes.borrow();
+        stack
+            .iter()
+            .any(|(id, _)| panes.get(id).is_some_and(|pane| pane.is_sidebar()))
+    }
+    pub fn has_room_for_new_pane(&self) -> Result<bool> {
+        self.has_room_for_new_pane_excluding(&[])
+    }
+
+    pub fn has_room_for_new_pane_excluding(&self, evictions: &[PaneId]) -> Result<bool> {
+        Ok(self.select_automatic_stack(evictions)?.is_some())
+    }
+
+    fn select_automatic_stack(&self, evictions: &[PaneId]) -> Result<Option<PaneId>> {
+        let stacks = self.get_all_stacks()?;
+        let panes = self.panes.borrow();
+        Ok(stacks
+            .iter()
+            .filter(|stack| !self.stack_contains_sidebar(stack))
+            .find_map(|stack| {
+                stack
+                    .iter()
+                    .find(|(id, geom)| {
+                        !evictions.contains(id)
+                            && panes.get(id).is_some_and(|pane| pane.selectable())
+                            && !geom.rows.is_fixed()
+                            && geom.rows.as_usize() > MIN_TERMINAL_HEIGHT
+                    })
+                    .map(|(id, _)| *id)
+            }))
+    }
+
     pub fn make_room_for_new_pane(&mut self) -> Result<PaneGeom> {
+        let Some(expanded_pane) = self.select_automatic_stack(&[])? else {
+            return Err(anyhow!("Not enough room for another pane!"));
+        };
+        self.make_room_at_bottom_of_stack(&expanded_pane)
+    }
+
+    fn make_room_at_bottom_of_stack(&mut self, pane_id: &PaneId) -> Result<PaneGeom> {
         let err_context = || "Failed to add pane to stack".to_string();
-        let all_stacks = self.get_all_stacks()?;
-        for stack in all_stacks {
-            if let Some((id_of_flexible_pane_in_stack, _flexible_pane_in_stack)) = stack
-                .iter()
-                .find(|(_p_id, p)| !p.rows.is_fixed() && p.rows.as_usize() > MIN_TERMINAL_HEIGHT)
-            {
-                self.make_lowest_pane_in_stack_flexible(id_of_flexible_pane_in_stack)?;
-                let all_stacked_pane_positions =
-                    self.positions_in_stack(id_of_flexible_pane_in_stack)?;
-                let position_of_flexible_pane =
-                    self.position_of_flexible_pane(&all_stacked_pane_positions)?;
-                let (flexible_pane_id, mut flexible_pane_geom) = *all_stacked_pane_positions
-                    .get(position_of_flexible_pane)
-                    .with_context(err_context)?;
-                let mut position_for_new_pane = flexible_pane_geom;
-                position_for_new_pane
-                    .rows
-                    .set_inner(position_for_new_pane.rows.as_usize() - 1);
-                position_for_new_pane.y += 1;
-                flexible_pane_geom.rows = Dimension::fixed(1);
-                self.panes
-                    .borrow_mut()
-                    .get_mut(&flexible_pane_id)
-                    .with_context(err_context)?
-                    .set_geom(flexible_pane_geom);
-                return Ok(position_for_new_pane);
-            }
-        }
-        Err(anyhow!("Not enough room for another pane!"))
+        self.make_lowest_pane_in_stack_flexible(pane_id)?;
+        let positions = self.positions_in_stack(pane_id)?;
+        let expanded_index = self.position_of_flexible_pane(&positions)?;
+        let (expanded_id, mut expanded_geom) =
+            *positions.get(expanded_index).with_context(err_context)?;
+        let mut new_geom = expanded_geom;
+        new_geom.rows.set_inner(new_geom.rows.as_usize() - 1);
+        new_geom.y += 1;
+        expanded_geom.rows = Dimension::fixed(1);
+        self.panes
+            .borrow_mut()
+            .get_mut(&expanded_id)
+            .with_context(err_context)?
+            .set_geom(expanded_geom);
+        Ok(new_geom)
     }
     pub fn make_room_for_new_pane_in_stack(&mut self, pane_id: &PaneId) -> Result<PaneGeom> {
         let err_context = || "Failed to add pane to stack".to_string();
 
         let stack = self.positions_in_stack(pane_id).with_context(err_context)?;
-        if let Some((id_of_flexible_pane_in_stack, _flexible_pane_in_stack)) = stack
+        if self.stack_contains_sidebar(&stack) {
+            return Err(anyhow!("The sidebar cannot host a new pane"));
+        }
+        if let Some((expanded_pane, _)) = stack
             .iter()
             .find(|(_p_id, p)| !p.rows.is_fixed() && p.rows.as_usize() > MIN_TERMINAL_HEIGHT)
         {
-            self.make_lowest_pane_in_stack_flexible(id_of_flexible_pane_in_stack)?;
-            let all_stacked_pane_positions =
-                self.positions_in_stack(id_of_flexible_pane_in_stack)?;
-            let position_of_flexible_pane =
-                self.position_of_flexible_pane(&all_stacked_pane_positions)?;
-            let (flexible_pane_id, mut flexible_pane_geom) = *all_stacked_pane_positions
-                .get(position_of_flexible_pane)
-                .with_context(err_context)?;
-            let mut position_for_new_pane = flexible_pane_geom;
-            position_for_new_pane
-                .rows
-                .set_inner(position_for_new_pane.rows.as_usize() - 1);
-            position_for_new_pane.y += 1;
-            flexible_pane_geom.rows = Dimension::fixed(1);
-            self.panes
-                .borrow_mut()
-                .get_mut(&flexible_pane_id)
-                .with_context(err_context)?
-                .set_geom(flexible_pane_geom);
-            return Ok(position_for_new_pane);
+            return self.make_room_at_bottom_of_stack(expanded_pane);
         }
         Err(anyhow!("Not enough room for another pane!"))
     }

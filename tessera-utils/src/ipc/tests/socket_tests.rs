@@ -5,8 +5,9 @@ use crate::ipc::{
 use crate::pane_size::Size;
 use interprocess::local_socket::{prelude::*, ListenerOptions};
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 static IPC_COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -153,6 +154,32 @@ fn server_to_client_message_over_socket() {
     );
 
     server.join().expect("server thread panicked");
+}
+
+#[test]
+fn server_reply_deadline_covers_the_entire_frame() {
+    let (_guard, name) = new_ipc();
+    let listener = bind_listener(&name);
+    let mut sender = connect_stream(&name);
+    let mut receiver = IpcReceiverWithContext::<ServerToClientMsg>::new(listener.accept().unwrap());
+    let mut frame = Vec::new();
+    super::super::write_protobuf_message(
+        &mut frame,
+        &super::super::ProtoServerToClientMsg::from(ServerToClientMsg::Connected),
+    )
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_millis(600);
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        sender.write_all(&frame[..4]).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        sender.write_all(&frame[4..]).unwrap();
+    });
+
+    let result = receiver.read_server_message_before(deadline);
+    writer.join().unwrap();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
 
 #[test]

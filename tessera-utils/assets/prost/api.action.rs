@@ -147,6 +147,8 @@ pub struct TiledPaneLayout {
     pub border_style: ::core::option::Option<super::style::BorderStyleOverride>,
     #[prost(string, optional, tag = "15")]
     pub stack_orientation: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, tag = "16")]
+    pub name_follows_layout: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FloatingPaneLayout {
@@ -176,6 +178,8 @@ pub struct FloatingPaneLayout {
     pub borderless: ::core::option::Option<bool>,
     #[prost(message, optional, tag = "13")]
     pub border_style: ::core::option::Option<super::style::BorderStyleOverride>,
+    #[prost(bool, tag = "14")]
+    pub name_follows_layout: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SwapTiledLayout {

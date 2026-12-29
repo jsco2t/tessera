@@ -51,12 +51,13 @@ pub fn init() -> &'static Path {
 
 fn create_test_root() -> PathBuf {
     let parent = PathBuf::from(TEMP_PARENT);
-    std::fs::create_dir_all(&parent).unwrap();
+    tessera_utils::consts::prepare_private_dir(&parent).unwrap();
     hold_own_process_lock(&parent);
     remove_roots_of_dead_test_processes(&parent);
     let test_root = parent.join(std::process::id().to_string());
+    tessera_utils::consts::prepare_private_dir(&test_root).unwrap();
     for subdir in TEST_ROOT_SUBDIRS {
-        std::fs::create_dir_all(test_root.join(subdir)).unwrap();
+        tessera_utils::consts::prepare_private_dir(&test_root.join(subdir)).unwrap();
     }
     test_root
 }

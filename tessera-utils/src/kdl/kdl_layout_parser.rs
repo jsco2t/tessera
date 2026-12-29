@@ -81,6 +81,7 @@ impl<'a> KdlLayoutParser<'a> {
             || word == "borderless"
             || word == "focus"
             || word == "name"
+            || word == "name_follows_layout"
             || word == "size"
             || word == "cwd"
             || word == "split_direction"
@@ -101,6 +102,7 @@ impl<'a> KdlLayoutParser<'a> {
         property_name == "borderless"
             || property_name == "focus"
             || property_name == "name"
+            || property_name == "name_follows_layout"
             || property_name == "size"
             || property_name == "plugin"
             || property_name == "command"
@@ -164,6 +166,7 @@ impl<'a> KdlLayoutParser<'a> {
         property_name == "borderless"
             || property_name == "focus"
             || property_name == "name"
+            || property_name == "name_follows_layout"
             || property_name == "plugin"
             || property_name == "command"
             || property_name == "edit"
@@ -662,6 +665,11 @@ impl<'a> KdlLayoutParser<'a> {
             ignore_output,
             focus,
             name,
+            name_follows_layout: kdl_get_bool_property_or_child_value_with_error!(
+                kdl_node,
+                "name_follows_layout"
+            )
+            .unwrap_or_default(),
             split_size,
             run,
             children_split_direction,
@@ -714,6 +722,11 @@ impl<'a> KdlLayoutParser<'a> {
             kdl_get_bool_property_or_child_value_with_error!(kdl_node, "ignore_output");
         Ok(FloatingPaneLayout {
             name,
+            name_follows_layout: kdl_get_bool_property_or_child_value_with_error!(
+                kdl_node,
+                "name_follows_layout"
+            )
+            .unwrap_or_default(),
             attention_muted,
             ignore_output,
             height,
@@ -807,6 +820,22 @@ impl<'a> KdlLayoutParser<'a> {
         }
         Ok(None)
     }
+    fn merge_pane_template_title(
+        kdl_node: &KdlNode,
+        template_name: &mut Option<String>,
+        template_name_follows_layout: &mut bool,
+    ) -> Result<(), ConfigError> {
+        let name = kdl_get_string_property_or_child_value_with_error!(kdl_node, "name");
+        let name_follows_layout =
+            kdl_get_bool_property_or_child_value_with_error!(kdl_node, "name_follows_layout");
+        if let Some(name) = name {
+            *template_name = Some(name.to_string());
+            *template_name_follows_layout = name_follows_layout.unwrap_or(false);
+        } else if let Some(name_follows_layout) = name_follows_layout {
+            *template_name_follows_layout = name_follows_layout;
+        }
+        Ok(())
+    }
     fn parse_pane_node_with_template(
         &self,
         kdl_node: &KdlNode,
@@ -820,8 +849,6 @@ impl<'a> KdlLayoutParser<'a> {
                 let borderless =
                     kdl_get_bool_property_or_child_value_with_error!(kdl_node, "borderless");
                 let focus = kdl_get_bool_property_or_child_value_with_error!(kdl_node, "focus");
-                let name = kdl_get_string_property_or_child_value_with_error!(kdl_node, "name")
-                    .map(|name| name.to_string());
                 let children_are_stacked =
                     kdl_get_bool_property_or_child_value_with_error!(kdl_node, "stacked");
                 let stack_orientation = self.parse_stack_orientation(kdl_node)?;
@@ -877,9 +904,11 @@ impl<'a> KdlLayoutParser<'a> {
                 if let Some(focus) = focus {
                     pane_template.focus = Some(focus);
                 }
-                if let Some(name) = name {
-                    pane_template.name = Some(name);
-                }
+                Self::merge_pane_template_title(
+                    kdl_node,
+                    &mut pane_template.name,
+                    &mut pane_template.name_follows_layout,
+                )?;
                 if let Some(exclude_from_sync) = exclude_from_sync {
                     pane_template.exclude_from_sync = Some(exclude_from_sync);
                 }
@@ -942,8 +971,6 @@ impl<'a> KdlLayoutParser<'a> {
             },
             PaneOrFloatingPane::FloatingPane(mut pane_template) => {
                 let focus = kdl_get_bool_property_or_child_value_with_error!(kdl_node, "focus");
-                let name = kdl_get_string_property_or_child_value_with_error!(kdl_node, "name")
-                    .map(|name| name.to_string());
                 let args = self.parse_args(kdl_node)?;
                 let close_on_exit =
                     kdl_get_bool_property_or_child_value_with_error!(kdl_node, "close_on_exit");
@@ -969,9 +996,11 @@ impl<'a> KdlLayoutParser<'a> {
                 if let Some(focus) = focus {
                     pane_template.focus = Some(focus);
                 }
-                if let Some(name) = name {
-                    pane_template.name = Some(name);
-                }
+                Self::merge_pane_template_title(
+                    kdl_node,
+                    &mut pane_template.name,
+                    &mut pane_template.name_follows_layout,
+                )?;
                 let height = self.parse_percent_or_fixed(kdl_node, "height", false)?;
                 let width = self.parse_percent_or_fixed(kdl_node, "width", false)?;
                 let x = self.parse_percent_or_fixed(kdl_node, "x", true)?;
@@ -1004,8 +1033,6 @@ impl<'a> KdlLayoutParser<'a> {
             },
             PaneOrFloatingPane::Either(mut pane_template) => {
                 let focus = kdl_get_bool_property_or_child_value_with_error!(kdl_node, "focus");
-                let name = kdl_get_string_property_or_child_value_with_error!(kdl_node, "name")
-                    .map(|name| name.to_string());
                 let args = self.parse_args(kdl_node)?;
                 let close_on_exit =
                     kdl_get_bool_property_or_child_value_with_error!(kdl_node, "close_on_exit");
@@ -1031,9 +1058,11 @@ impl<'a> KdlLayoutParser<'a> {
                 if let Some(focus) = focus {
                     pane_template.focus = Some(focus);
                 }
-                if let Some(name) = name {
-                    pane_template.name = Some(name);
-                }
+                Self::merge_pane_template_title(
+                    kdl_node,
+                    &mut pane_template.name,
+                    &mut pane_template.name_follows_layout,
+                )?;
                 let height = self.parse_percent_or_fixed(kdl_node, "height", false)?;
                 let width = self.parse_percent_or_fixed(kdl_node, "width", false)?;
                 let x = self.parse_percent_or_fixed(kdl_node, "x", true)?;
@@ -1213,6 +1242,9 @@ impl<'a> KdlLayoutParser<'a> {
         self.assert_legal_node_name(&template_name, kdl_node)?;
         self.assert_legal_template_name(&template_name, kdl_node)?;
         let focus = kdl_get_bool_property_or_child_value_with_error!(kdl_node, "focus");
+        let name_follows_layout =
+            kdl_get_bool_property_or_child_value_with_error!(kdl_node, "name_follows_layout")
+                .unwrap_or(false);
         let run = self.parse_command_plugin_or_edit_block(kdl_node)?;
 
         let is_floating = self.differentiate_pane_and_floating_pane_template(kdl_node)?;
@@ -1226,6 +1258,7 @@ impl<'a> KdlLayoutParser<'a> {
                     PaneOrFloatingPane::Either(TiledPaneLayout {
                         focus,
                         run,
+                        name_follows_layout,
                         border_style: self.parse_border_style(kdl_node)?,
                         ..Default::default()
                     }),
@@ -1246,6 +1279,7 @@ impl<'a> KdlLayoutParser<'a> {
                     PaneOrFloatingPane::FloatingPane(FloatingPaneLayout {
                         focus,
                         run,
+                        name_follows_layout,
                         height,
                         width,
                         x,
@@ -1292,6 +1326,7 @@ impl<'a> KdlLayoutParser<'a> {
                         borderless,
                         border_style,
                         focus,
+                        name_follows_layout,
                         split_size,
                         run,
                         children_split_direction,

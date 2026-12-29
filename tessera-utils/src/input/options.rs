@@ -226,6 +226,12 @@ pub struct Options {
     /// Set the default cwd
     #[clap(long, value_parser)]
     pub default_cwd: Option<PathBuf>,
+    /// Parent directory expression for newly created Git worktrees.
+    #[clap(skip)]
+    pub worktree_dir: Option<String>,
+    /// Default name template for the only content pane in a new tab.
+    #[clap(skip)]
+    pub default_pane_name: Option<String>,
     /// Set the default layout
     #[clap(long, value_parser)]
     pub default_layout: Option<PathBuf>,
@@ -687,6 +693,10 @@ impl Options {
         let default_mode = other.default_mode.or(self.default_mode);
         let default_shell = other.default_shell.or_else(|| self.default_shell.clone());
         let default_cwd = other.default_cwd.or_else(|| self.default_cwd.clone());
+        let worktree_dir = other.worktree_dir.or_else(|| self.worktree_dir.clone());
+        let default_pane_name = other
+            .default_pane_name
+            .or_else(|| self.default_pane_name.clone());
         let default_layout = other.default_layout.or_else(|| self.default_layout.clone());
         let layout_dir = other.layout_dir.or_else(|| self.layout_dir.clone());
         let theme_dir = other.theme_dir.or_else(|| self.theme_dir.clone());
@@ -813,6 +823,8 @@ impl Options {
             default_mode,
             default_shell,
             default_cwd,
+            worktree_dir,
+            default_pane_name,
             default_layout,
             layout_dir,
             theme_dir,

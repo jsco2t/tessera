@@ -32,8 +32,13 @@ fn refreshing_persisted_peer_inventory_keeps_background_plugins_out_of_the_sideb
 session_indicator true
 disable_session_metadata false
 load_plugins { "tessera:bars" { role "link"; }; }
+plugins {
+    peer-rail location="tessera:bars" { role "sidebar"; }
+}
 "#;
-    let peer_layout = LAYOUT.replace("shell-one", "peer-shell");
+    let peer_layout = LAYOUT
+        .replace("shell-one", "peer-shell")
+        .replace("tessera:bars", "peer-rail");
     validate(&peer_layout);
     validate(LAYOUT);
     let mut viewer = TestRunner::new(SIZE)
@@ -79,6 +84,19 @@ load_plugins { "tessera:bars" { role "link"; }; }
                 })
         },
     );
+    let peer_metadata = SessionInfo::from_string(
+        &std::fs::read_to_string(&metadata_path).unwrap(),
+        viewer.session_name(),
+    )
+    .unwrap();
+    let peer_sidebar = peer_metadata
+        .panes
+        .panes
+        .values()
+        .flatten()
+        .find(|pane| pane.is_plugin && !pane.is_suppressed)
+        .expect("persisted peer sidebar");
+    assert_eq!(peer_sidebar.plugin_url.as_deref(), Some("tessera:bars"));
     focus_sidebar(&viewer);
     viewer.send_stdin(b"\x1b[H");
     let tree_text = panel(&viewer.snapshot());
@@ -126,7 +144,7 @@ load_plugins { "tessera:bars" { role "link"; }; }
         "hidden background plugin leaked: {panel}"
     );
     assert!(
-        !panel.contains("tessera:bars"),
+        !panel.contains("tessera:bars") && !panel.contains("peer-rail"),
         "remote sidebar leaked: {panel}"
     );
     viewer.quit();

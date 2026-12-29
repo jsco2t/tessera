@@ -34,7 +34,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::str;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::diagnostics::{self, DiagnosticsReplyTo};
@@ -43,6 +43,7 @@ use crate::SharedKeybinds;
 use tessera_utils::diagnostics::{DiagnosticsReport, DiagnosticsRequest, DiagnosticsSection};
 
 mod attention;
+mod default_pane_name;
 mod event_subscribers;
 mod hidden_bars;
 mod live_view;
@@ -346,10 +347,23 @@ macro_rules! active_tab_and_connected_client_id_with_first_tab_fallback {
 type InitialTitle = String;
 type HoldForCommand = Option<RunCommand>;
 
+#[derive(Debug, Clone)]
+pub struct TabOverrideTarget {
+    pub tab_id: usize,
+    pub layout: TabLayoutInfo,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayoutOverrideSettings {
+    pub new_tab_ids: HashSet<usize>,
+    pub retain: crate::tab::RetainPanes,
+    pub default_pane_name: Option<String>,
+}
+
 /// Result of overriding a single tab's layout
 #[derive(Debug, Clone)]
 pub struct TabOverrideResult {
-    pub tab_index: usize,
+    pub tab_id: usize,
     pub tab_name: Option<String>,
     pub tiled_layout: TiledPaneLayout,
     pub floating_layouts: Vec<FloatingPaneLayout>,
@@ -503,6 +517,7 @@ pub enum ScreenInstruction {
     HoldPane(PaneId, Option<i32>, RunCommand),
     UpdatePaneName(Vec<u8>, ClientId, Option<NotificationEnd>),
     UndoRenamePane(ClientId, Option<NotificationEnd>),
+    UpdateDefaultPaneName(Option<ClientId>, Option<String>),
     NewTab(
         Option<PathBuf>,
         Option<TerminalAction>,
@@ -517,6 +532,7 @@ pub enum ScreenInstruction {
         Option<Vec<CommandOrPlugin>>, // initial_panes
         bool,                         // block_on_first_terminal
         bool,                         // should_change_focus_to_new_tab
+        bool,                         // restored_tab
         ClientId,
         Option<NotificationEnd>, // completion signal
     ),
@@ -700,8 +716,7 @@ pub enum ScreenInstruction {
     ),
     OverrideLayoutComplete(
         Vec<TabOverrideResult>, // results for each tab
-        bool,                   // retain_existing_terminal_panes
-        bool,                   // retain_existing_plugin_panes
+        LayoutOverrideSettings,
         ClientId,
         Option<NotificationEnd>,
     ),
@@ -920,6 +935,11 @@ pub enum ScreenInstruction {
     SetPaneCollapsed(PaneId, bool),
     SetPaneWidth(PaneId, usize),
     SidebarInput(ClientId, BareKey),
+    FilterSidebarKey {
+        client_id: ClientId,
+        key: Option<KeyWithModifier>,
+        response: crossbeam::channel::Sender<bool>,
+    },
     InterceptKeyPresses(PluginId, ClientId),
     ClearKeyPressesIntercepts(ClientId),
     TogglePaneIdInGroup(PaneId, ClientId, Option<NotificationEnd>),
@@ -1007,6 +1027,7 @@ pub enum ScreenInstruction {
         client_id: ClientId,
         session_name: String,
         session_id: String,
+        runtime_id: Option<String>,
         command: tessera_utils::data::SessionManagementCommand,
     },
     BeginPopupCreation(u32),
@@ -1344,6 +1365,7 @@ impl From<&ScreenInstruction> for ScreenContext {
             ScreenInstruction::HoldPane(..) => ScreenContext::HoldPane,
             ScreenInstruction::UpdatePaneName(..) => ScreenContext::UpdatePaneName,
             ScreenInstruction::UndoRenamePane(..) => ScreenContext::UndoRenamePane,
+            ScreenInstruction::UpdateDefaultPaneName(..) => ScreenContext::UpdateDefaultPaneName,
             ScreenInstruction::NewTab(..) => ScreenContext::NewTab,
             ScreenInstruction::ApplyLayout(..) => ScreenContext::ApplyLayout,
             ScreenInstruction::SwitchTabNext(..) => ScreenContext::SwitchTabNext,
@@ -1555,7 +1577,9 @@ impl From<&ScreenInstruction> for ScreenContext {
             },
             ScreenInstruction::SetPaneCollapsed(..) => ScreenContext::SetPaneCollapsed,
             ScreenInstruction::SetPaneWidth(..) => ScreenContext::SetPaneWidth,
-            ScreenInstruction::SidebarInput(..) => ScreenContext::SidebarInput,
+            ScreenInstruction::SidebarInput(..) | ScreenInstruction::FilterSidebarKey { .. } => {
+                ScreenContext::SidebarInput
+            },
             ScreenInstruction::InterceptKeyPresses(..) => ScreenContext::InterceptKeyPresses,
             ScreenInstruction::ClearKeyPressesIntercepts(..) => {
                 ScreenContext::ClearKeyPressesIntercepts
@@ -2013,6 +2037,8 @@ fn format_guest_modal_shortcut(keys: &[KeyWithModifier]) -> Vec<String> {
     keys.iter().map(|key| key.to_string()).collect()
 }
 
+pub(crate) type SharedSidebarFocus = Arc<RwLock<HashSet<ClientId>>>;
+
 /// A [`Screen`] holds multiple [`Tab`]s, each one holding multiple [`panes`](crate::client::panes).
 /// It only directly controls which tab is active, delegating the rest to the individual `Tab`.
 pub(crate) struct Screen {
@@ -2022,6 +2048,10 @@ pub(crate) struct Screen {
     max_panes: Option<usize>,
     /// A map between this [`Screen`]'s tabs and their ID/key.
     tabs: BTreeMap<usize, Tab>,
+    next_tab_id: usize,
+    default_pane_name: Option<String>,
+    client_default_pane_names: HashMap<ClientId, Option<String>>,
+    last_default_pane_number: u64,
     last_single_pane_tab_names: HashMap<usize, Option<String>>,
     pixel_dimensions: PixelDimensions,
     character_cell_size: Rc<RefCell<Option<SizeInPixels>>>,
@@ -2043,6 +2073,7 @@ pub(crate) struct Screen {
     recently_disconnected_clients: VecDeque<ClientId>,
     /// The indices of this [`Screen`]'s active [`Tab`]s.
     active_tab_ids: BTreeMap<ClientId, usize>,
+    sidebar_focus: SharedSidebarFocus,
     client_sizes: HashMap<ClientId, Size>,
     global_last_active_tab_id: usize,
     tab_history: BTreeMap<ClientId, Vec<usize>>,
@@ -2074,6 +2105,7 @@ pub(crate) struct Screen {
     session_name: String,
     /// Stable session id (socket/pipe filename), decoupled from `session_name`.
     session_id: String,
+    runtime_id: Option<String>,
     // Updated only from this Screen, never from advisory session scans.
     current_session_info_snapshot: Option<SessionInfo>,
     peer_sessions_cache: BTreeMap<String, SessionInfo>, // String is the session name, can
@@ -2416,9 +2448,14 @@ impl Screen {
             client_display_slots: Rc::new(RefCell::new(HashMap::new())),
             recently_disconnected_clients: VecDeque::new(),
             active_tab_ids: BTreeMap::new(),
+            sidebar_focus: Default::default(),
             client_sizes: HashMap::new(),
             global_last_active_tab_id: 0,
             tabs: BTreeMap::new(),
+            next_tab_id: 0,
+            default_pane_name: None,
+            client_default_pane_names: HashMap::new(),
+            last_default_pane_number: 0,
             last_single_pane_tab_names: HashMap::new(),
             terminal_emulator_colors: Rc::new(RefCell::new(Palette::default())),
             terminal_emulator_color_codes: Rc::new(RefCell::new(HashMap::new())),
@@ -2448,6 +2485,7 @@ impl Screen {
             debug,
             session_name,
             session_id,
+            runtime_id: None,
             current_session_info_snapshot: None,
             peer_sessions_cache,
             default_layout,
@@ -2572,11 +2610,7 @@ impl Screen {
     }
 
     fn get_new_tab_id(&self) -> usize {
-        if let Some(id) = self.tabs.keys().last() {
-            *id + 1
-        } else {
-            0
-        }
+        self.next_tab_id
     }
 
     /// Gets a tab by its stable ID (BTreeMap key).
@@ -5205,7 +5239,18 @@ impl Screen {
         }
     }
 
+    fn publish_sidebar_focus(&self) {
+        let mut sidebar_focus = self.sidebar_focus.write().unwrap();
+        sidebar_focus.clear();
+        sidebar_focus.extend(
+            self.active_tab_ids.iter().filter_map(|(&id, tab_id)| {
+                self.tabs.get(tab_id)?.focused_sidebar_id(id).map(|_| id)
+            }),
+        );
+    }
+
     pub fn render(&mut self, plugin_render_assets: Option<Vec<PluginRenderAsset>>) -> Result<()> {
+        self.publish_sidebar_focus();
         // here we schedule the RenderToClients background job which debounces renders every 10ms
         // rather than actually rendering
         //
@@ -6021,7 +6066,46 @@ impl Screen {
         tab.update_grapheme_clusters(self.grapheme_clusters);
         tab.set_live_views(self.live_views.clone());
         self.tabs.insert(tab_id, tab);
+        self.next_tab_id = self.next_tab_id.max(tab_id + 1);
         Ok(())
+    }
+    fn default_pane_name_for(&self, client_id: ClientId) -> Option<&str> {
+        self.client_default_pane_names
+            .get(&client_id)
+            .unwrap_or(&self.default_pane_name)
+            .as_deref()
+    }
+    fn capture_default_pane_name(&mut self, tab_id: usize, client_id: ClientId) {
+        let template = self.default_pane_name_for(client_id).map(str::to_owned);
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.pending_default_pane_name = template;
+        }
+    }
+    fn render_default_pane_name(
+        &self,
+        template: Option<&str>,
+    ) -> Option<default_pane_name::RenderedPaneName> {
+        let template = template?;
+        match default_pane_name::render(
+            template,
+            self.last_default_pane_number,
+            chrono::Utc::now().date_naive(),
+        ) {
+            Ok(name) => Some(name),
+            Err(error) => {
+                log::warn!("Invalid default_pane_name: {error}. Using the usual pane name.");
+                None
+            },
+        }
+    }
+    fn record_default_pane_number(
+        last_number: &mut u64,
+        name: Option<default_pane_name::RenderedPaneName>,
+        applied: bool,
+    ) {
+        if let Some(number) = name.filter(|_| applied).and_then(|name| name.number) {
+            *last_number = number;
+        }
     }
     pub fn apply_layout(
         &mut self,
@@ -6072,6 +6156,11 @@ impl Screen {
             }
             return Ok(());
         }
+        let template = self
+            .tabs
+            .get_mut(&tab_id)
+            .and_then(|tab| tab.pending_default_pane_name.take());
+        let pane_name = self.render_default_pane_name(template.as_deref());
         let client_id = if self.get_active_tab(client_id).is_ok() {
             client_id
         } else {
@@ -6147,11 +6236,12 @@ impl Screen {
         }
 
         // apply the layout to the new tab
+        let last_number = &mut self.last_default_pane_number;
         self.tabs
             .get_mut(&tab_id)
             .context("couldn't find tab with index {tab_id}")
             .and_then(|tab| {
-                tab.apply_layout(
+                let name_applied = tab.apply_layout(
                     crate::tab::LayoutApplication {
                         layout,
                         floating_panes_layout,
@@ -6161,7 +6251,9 @@ impl Screen {
                     },
                     client_id,
                     blocking_terminal,
+                    pane_name.as_ref().map(|name| name.name.as_str()),
                 )?;
+                Self::record_default_pane_number(last_number, pane_name, name_applied);
                 if let Some(drained_clients) = drained_clients {
                     tab.visible(true)?;
                     tab.add_multiple_clients(drained_clients)?;
@@ -6283,6 +6375,7 @@ impl Screen {
         self.session_rename_drafts.remove(&client_id);
         self.context_menu_configs.remove(&client_id);
         self.client_mousebinds.remove(&client_id);
+        self.client_default_pane_names.remove(&client_id);
         self.last_client_input.remove(&client_id);
         self.last_mouse_positions.remove(&client_id);
         let passthrough_panes: Vec<PaneId> = self
@@ -6842,6 +6935,7 @@ impl Screen {
         let session_info = SessionInfo {
             name: self.session_name.clone(),
             session_id: Some(self.session_id.clone()),
+            runtime_id: self.runtime_id.clone(),
             tabs: tab_infos,
             panes: pane_manifest,
             connected_clients: self.active_tab_ids.keys().len(),
@@ -7929,10 +8023,13 @@ impl Screen {
             return Ok(true);
         }
         match tab_index_and_plugin_pane_id {
-            Some((tab_index, plugin_pane_id)) => {
-                self.go_to_tab(tab_index + 1, client_id)?;
+            Some((tab_id, plugin_pane_id)) => {
+                let position = self
+                    .get_tab_position_by_id(tab_id)
+                    .with_context(err_context)?;
+                self.go_to_tab(position + 1, client_id)?;
                 self.tabs
-                    .get_mut(&tab_index)
+                    .get_mut(&tab_id)
                     .with_context(err_context)?
                     .focus_pane_with_id(plugin_pane_id, should_float, should_be_in_place, client_id)
                     .context("failed to focus plugin pane")?;
@@ -9072,6 +9169,15 @@ impl Screen {
             log::error!("Got an empty list of pane_ids to stack");
             return None;
         }
+        if pane_ids_to_stack.iter().any(|id| {
+            self.tabs.values().any(|tab| {
+                tab.get_pane_with_id(*id)
+                    .is_some_and(|pane| pane.is_sidebar())
+            })
+        }) {
+            log::error!("Cannot stack the sidebar");
+            return None;
+        }
         let stack_size = pane_ids_to_stack.len();
         let root_pane_id = pane_ids_to_stack.remove(0);
         let last_pane_id = pane_ids_to_stack.last();
@@ -9484,6 +9590,8 @@ impl Screen {
                         focused_clients,
                     )
                     .with_stack_orientation(stack_orientation)
+                    .with_name_follows_layout(p.title_follows_layout())
+                    .with_edited_title(p.title_was_edited())
                     .with_attention_flags(
                         self.attention.pane_is_muted(&pane_id.into()),
                         self.attention.pane_ignores_output(&pane_id.into()),
@@ -9532,6 +9640,8 @@ impl Screen {
                         },
                         focused_clients,
                     )
+                    .with_name_follows_layout(p.title_follows_layout())
+                    .with_edited_title(p.title_was_edited())
                     .with_attention_flags(
                         self.attention.pane_is_muted(&pane_id.into()),
                         self.attention.pane_ignores_output(&pane_id.into()),
@@ -9756,6 +9866,8 @@ impl Screen {
         }
     }
     fn update_active_pane_ids(&mut self) {
+        // Explicit focus changes can report session state without scheduling a render.
+        self.publish_sidebar_focus();
         let connected_clients: Vec<ClientId> =
             self.connected_clients.borrow().keys().copied().collect();
         for client_id in connected_clients {
@@ -10096,6 +10208,8 @@ pub(crate) fn screen_thread_main(
         debug,
         default_layout,
         default_keybinds,
+        runtime_id,
+        sidebar_focus,
     } = settings;
     // Resolve `theme_dark` / `theme_light` to concrete `Styling` from the
     // bundled themes BEFORE `config.options` is moved out below. These
@@ -10132,6 +10246,7 @@ pub(crate) fn screen_thread_main(
     let session_is_mirrored = config_options.mirror_session.unwrap_or(false);
     let layout_dir = config_options.layout_dir;
     let configured_default_shell = config_options.default_shell.clone();
+    let default_pane_name = config_options.default_pane_name.clone();
     #[cfg(test)]
     let default_shell = config_options
         .default_shell
@@ -10243,10 +10358,13 @@ pub(crate) fn screen_thread_main(
         session_id,
     );
     screen.default_keybinds = default_keybinds;
+    screen.runtime_id = runtime_id;
+    screen.sidebar_focus = sidebar_focus;
     screen.live_views.borrow_mut().captures = live_view_captures;
     screen.default_context_menu_config = config.context_menu.clone();
     screen.default_mousebinds = config.mousebinds.clone();
     screen.configured_default_shell = configured_default_shell;
+    screen.default_pane_name = default_pane_name;
     screen.update_context_menu_enabled(config_options.context_menu_enabled.unwrap_or(true));
     screen.host_theme_dark_styling = host_theme_dark_styling;
     screen.host_theme_light_styling = host_theme_light_styling;
@@ -10308,11 +10426,26 @@ pub(crate) fn screen_thread_main(
         HashMap::new();
     let mut plugin_loading_message_cache = HashMap::new();
     let mut keybind_intercepts = HashMap::new();
+    let mut layout_override_in_flight = false;
+    let mut pending_layout_overrides = VecDeque::new();
     loop {
-        let (event, mut err_ctx) = screen
-            .bus
-            .recv()
-            .context("failed to receive event on channel")?;
+        let queued_override = if layout_override_in_flight {
+            None
+        } else {
+            pending_layout_overrides.pop_front()
+        };
+        let (event, mut err_ctx) = match queued_override {
+            Some(queued) => queued,
+            None => screen
+                .bus
+                .recv()
+                .context("failed to receive event on channel")?,
+        };
+        // Resolve positions once the preceding override has installed its tabs.
+        if layout_override_in_flight && matches!(event, ScreenInstruction::OverrideLayout(..)) {
+            pending_layout_overrides.push_back((event, err_ctx));
+            continue;
+        }
         let screen_context: ScreenContext = (&event).into();
         err_ctx.add_call(ContextType::Screen(screen_context));
 
@@ -10505,8 +10638,8 @@ pub(crate) fn screen_thread_main(
                                     NewPanePlacement::Tiled {
                                         direction: Some(direction),
                                         borderless,
-                                        border_style: None,
-                                    } => {
+                                        border_style,
+                                    } if !start_suppressed => {
                                         if direction == Direction::Left
                                             || direction == Direction::Right
                                         {
@@ -10527,6 +10660,9 @@ pub(crate) fn screen_thread_main(
                                                 blocking_notification.take(),
                                                 borderless,
                                             )?;
+                                        }
+                                        if let Some(border_style) = border_style {
+                                            tab.set_pane_border_style(pid, border_style);
                                         }
                                     },
                                     _ => {
@@ -11846,9 +11982,27 @@ pub(crate) fn screen_thread_main(
                 screen.log_and_report_session_state()?;
             },
             ScreenInstruction::SidebarInput(client_id, key) => {
-                if let Ok(tab) = screen.get_active_tab_mut(client_id) {
-                    tab.forward_sidebar_key(client_id, key)?;
+                if let Ok(tab) = screen.get_active_tab(client_id) {
+                    tab.forward_sidebar_key(client_id, KeyWithModifier::new(key))?;
                 }
+            },
+            ScreenInstruction::FilterSidebarKey {
+                client_id,
+                key,
+                response,
+            } => {
+                let handled = if let Ok(tab) = screen.get_active_tab(client_id) {
+                    if tab.has_focused_popup_for_client(client_id) {
+                        true
+                    } else if let Some(key) = key {
+                        tab.forward_sidebar_key(client_id, key)?
+                    } else {
+                        tab.focused_sidebar_id(client_id).is_some()
+                    }
+                } else {
+                    false
+                };
+                let _ = response.send(handled);
             },
             ScreenInstruction::SetPaneWidth(pid, columns) => {
                 for tab in screen.get_tabs_mut().values_mut() {
@@ -12124,6 +12278,13 @@ pub(crate) fn screen_thread_main(
                 }
                 screen.render(None)?;
             },
+            ScreenInstruction::UpdateDefaultPaneName(client_id, template) => {
+                if let Some(client_id) = client_id {
+                    screen.client_default_pane_names.insert(client_id, template);
+                } else {
+                    screen.default_pane_name = template;
+                }
+            },
             ScreenInstruction::NewTab(
                 cwd,
                 default_shell,
@@ -12134,6 +12295,7 @@ pub(crate) fn screen_thread_main(
                 initial_panes,
                 block_on_first_terminal,
                 should_change_focus_to_new_tab,
+                restored_tab,
                 client_id,
                 completion_tx,
             ) => {
@@ -12162,6 +12324,9 @@ pub(crate) fn screen_thread_main(
                     tab_name.clone(),
                     client_id_for_new_tab,
                 )?;
+                if !restored_tab {
+                    screen.capture_default_pane_name(tab_index, client_id);
+                }
                 screen
                     .bus
                     .senders
@@ -12361,6 +12526,7 @@ pub(crate) fn screen_thread_main(
                                 Some(tab_name),
                                 Some(client_id),
                             )?;
+                            screen.capture_default_pane_name(tab_index, client_id);
                             screen
                                 .bus
                                 .senders
@@ -12923,23 +13089,19 @@ pub(crate) fn screen_thread_main(
                         &plugin_aliases,
                     );
                 }
-                // 1. Determine which tabs to close (exist but not in layout)
-                let existing_tab_indices: HashSet<usize> = screen.tabs.keys().copied().collect();
-                let layout_tab_indices: HashSet<usize> =
-                    tab_layouts.iter().map(|tl| tl.tab_index).collect();
-                let tabs_to_close: Vec<usize> = existing_tab_indices
-                    .difference(&layout_tab_indices)
-                    .copied()
+                let tab_ids_by_position: HashMap<_, _> = screen
+                    .tabs
+                    .values()
+                    .map(|tab| (tab.position, tab.id))
                     .collect();
-
-                // 2. Process each tab layout
+                let mut tabs_to_close: BTreeSet<_> = screen.tabs.keys().copied().collect();
+                let mut new_tab_ids = HashSet::new();
                 let mut processed_tab_layouts = Vec::new();
 
                 if apply_only_to_focused_tab {
                     match screen.get_active_tab_mut(client_id) {
                         Ok(active_tab) => {
                             let mut tab_layout_info = tab_layouts.remove(0);
-                            tab_layout_info.tab_index = active_tab.id;
                             // Set the tab name if provided
                             if let Some(name) = tab_layout_info.tab_name.take() {
                                 active_tab.name = name;
@@ -12965,7 +13127,10 @@ pub(crate) fn screen_thread_main(
                                 };
                             }
 
-                            processed_tab_layouts.push(tab_layout_info);
+                            processed_tab_layouts.push(TabOverrideTarget {
+                                tab_id: active_tab.id,
+                                layout: tab_layout_info,
+                            });
                         },
                         Err(e) => {
                             log::error!("Failed to override layout of active tab: {}", e);
@@ -12975,15 +13140,25 @@ pub(crate) fn screen_thread_main(
                     }
                 } else {
                     for mut tab_layout_info in tab_layouts {
-                        // Get the tab by index
-                        let tab = match screen.tabs.get_mut(&tab_layout_info.tab_index) {
+                        // Resolve the layout position once. The plugin and PTY
+                        // threads use stable IDs while preparing its panes.
+                        let tab = match tab_ids_by_position
+                            .get(&tab_layout_info.tab_index)
+                            .and_then(|id| screen.tabs.get_mut(id))
+                        {
                             Some(t) => t,
                             None => {
-                                // no corresponding tab exists, we'll create it
-                                processed_tab_layouts.push(tab_layout_info);
+                                let tab_id = screen.next_tab_id;
+                                screen.next_tab_id += 1;
+                                new_tab_ids.insert(tab_id);
+                                processed_tab_layouts.push(TabOverrideTarget {
+                                    tab_id,
+                                    layout: tab_layout_info,
+                                });
                                 continue;
                             },
                         };
+                        tabs_to_close.remove(&tab.id);
 
                         // Set the tab name if provided
                         if let Some(name) = tab_layout_info.tab_name.take() {
@@ -13010,11 +13185,15 @@ pub(crate) fn screen_thread_main(
                             };
                         }
 
-                        processed_tab_layouts.push(tab_layout_info);
+                        processed_tab_layouts.push(TabOverrideTarget {
+                            tab_id: tab.id,
+                            layout: tab_layout_info,
+                        });
                     }
                 }
 
                 // 3. Send to plugin thread with all tab layouts
+                let default_pane_name = screen.default_pane_name_for(client_id).map(str::to_owned);
                 screen
                     .bus
                     .senders
@@ -13022,11 +13201,18 @@ pub(crate) fn screen_thread_main(
                         cwd,
                         default_shell,
                         processed_tab_layouts,
-                        retain_existing_terminal_panes,
-                        retain_existing_plugin_panes,
+                        LayoutOverrideSettings {
+                            new_tab_ids,
+                            retain: crate::tab::RetainPanes {
+                                terminal: retain_existing_terminal_panes,
+                                plugin: retain_existing_plugin_panes,
+                            },
+                            default_pane_name,
+                        },
                         client_id,
                         completion_tx,
                     ))?;
+                layout_override_in_flight = true;
 
                 // 4. Close tabs that aren't in the layout
                 if !apply_only_to_focused_tab {
@@ -13037,83 +13223,55 @@ pub(crate) fn screen_thread_main(
             },
             ScreenInstruction::OverrideLayoutComplete(
                 tab_results,
-                retain_existing_terminal_panes,
-                retain_existing_plugin_panes,
+                settings,
                 client_id,
-                completion_tx,
+                mut completion_tx,
             ) => {
-                // Process each tab result
                 for tab_result in tab_results {
-                    if let Some(tab) = screen.tabs.get_mut(&tab_result.tab_index) {
-                        if let Err(e) = tab.override_layout(
-                            crate::tab::LayoutApplication {
-                                layout: tab_result.tiled_layout,
-                                floating_panes_layout: tab_result.floating_layouts,
-                                new_terminal_ids: tab_result.new_terminal_pids,
-                                new_floating_terminal_ids: tab_result.new_floating_pane_pids,
-                                new_plugin_ids: tab_result.plugin_ids,
-                            },
-                            tab_result.swap_tiled_layouts.clone(),
-                            tab_result.swap_floating_layouts.clone(),
-                            crate::tab::RetainPanes {
-                                terminal: retain_existing_terminal_panes,
-                                plugin: retain_existing_plugin_panes,
-                            },
-                            client_id,
-                            None,
-                        ) {
-                            log::error!(
-                                "Failed to override layout for tab {}: {:?}",
-                                tab_result.tab_index,
-                                e
-                            );
-                        }
-                    } else {
-                        // Tab doesn't exist - create it
+                    let tab_id = tab_result.tab_id;
+                    let is_new = settings.new_tab_ids.contains(&tab_id);
+                    let application = crate::tab::LayoutApplication {
+                        layout: tab_result.tiled_layout,
+                        floating_panes_layout: tab_result.floating_layouts,
+                        new_terminal_ids: tab_result.new_terminal_pids,
+                        new_floating_terminal_ids: tab_result.new_floating_pane_pids,
+                        new_plugin_ids: tab_result.plugin_ids,
+                    };
+                    if is_new {
                         let swap_layouts = (
                             tab_result.swap_tiled_layouts.clone().unwrap_or_default(),
                             tab_result.swap_floating_layouts.clone().unwrap_or_default(),
                         );
-                        if let Err(e) = screen.new_tab(
-                            tab_result.tab_index,
-                            swap_layouts,
-                            tab_result.tab_name.clone(),
-                            None,
-                        ) {
-                            log::error!(
-                                "Failed to create new tab {} during override completion: {:?}",
-                                tab_result.tab_index,
-                                e
-                            );
-                            continue;
-                        }
-
-                        // Now override the newly created tab's layout
-                        if let Some(tab) = screen.tabs.get_mut(&tab_result.tab_index) {
-                            if let Err(e) = tab.override_layout(
-                                crate::tab::LayoutApplication {
-                                    layout: tab_result.tiled_layout,
-                                    floating_panes_layout: tab_result.floating_layouts,
-                                    new_terminal_ids: tab_result.new_terminal_pids,
-                                    new_floating_terminal_ids: tab_result.new_floating_pane_pids,
-                                    new_plugin_ids: tab_result.plugin_ids,
-                                },
-                                tab_result.swap_tiled_layouts,
-                                tab_result.swap_floating_layouts,
-                                crate::tab::RetainPanes {
-                                    terminal: retain_existing_terminal_panes,
-                                    plugin: retain_existing_plugin_panes,
-                                },
-                                client_id,
-                                None,
-                            ) {
-                                log::error!(
-                                    "Failed to override layout for new tab {}: {:?}",
-                                    tab_result.tab_index,
-                                    e
-                                );
-                            }
-                        }
+                        screen
+                            .new_tab(tab_id, swap_layouts, tab_result.tab_name, None)
+                            .non_fatal();
+                    }
+                    let pane_name = if is_new {
+                        screen.render_default_pane_name(settings.default_pane_name.as_deref())
+                    } else {
+                        None
+                    };
+                    let Some(tab) = screen.tabs.get_mut(&tab_id) else {
+                        // The target closed during the override. The missing-tab
+                        // path disposes of all panes spawned for it.
+                        screen.apply_layout(application, tab_id, false, client_id, None)?;
+                        mark_action_as_failed(&mut completion_tx, "Tab no longer exists");
+                        continue;
+                    };
+                    match tab.override_layout(
+                        application,
+                        tab_result.swap_tiled_layouts,
+                        tab_result.swap_floating_layouts,
+                        settings.retain,
+                        client_id,
+                        pane_name.as_ref().map(|name| name.name.as_str()),
+                    ) {
+                        Ok(name_applied) => Screen::record_default_pane_number(
+                            &mut screen.last_default_pane_number,
+                            pane_name,
+                            name_applied,
+                        ),
+                        Err(e) => log::error!("Failed to override layout for tab {tab_id}: {e:?}"),
                     }
                 }
 
@@ -13129,6 +13287,7 @@ pub(crate) fn screen_thread_main(
                 // Single render and log after all tabs are updated (performance optimization)
                 screen.log_and_report_session_state()?;
                 let _ = screen.render(None);
+                layout_override_in_flight = false;
                 drop(completion_tx); // action ends here, notify the action initiator
             },
             ScreenInstruction::QueryTabNames(client_id, completion_tx) => {
@@ -14001,6 +14160,7 @@ pub(crate) fn screen_thread_main(
                 let session_info = SessionInfo {
                     name: screen.session_name.clone(),
                     session_id: Some(screen.session_id.clone()),
+                    runtime_id: screen.runtime_id.clone(),
                     tabs: tab_infos,
                     panes: pane_manifest,
                     connected_clients: screen.active_tab_ids.keys().len(),
@@ -14861,21 +15021,24 @@ pub(crate) fn screen_thread_main(
                 client_id,
                 session_name,
                 session_id,
+                runtime_id,
                 command,
             } => {
                 if tessera_utils::data::session_management_id_is_valid(&session_id) {
                     // Capture the immutable endpoint before queueing; display names can be reused.
-                    let completion = screen.remote_actions.send_to_path_with_result(
-                        tessera_utils::consts::session_id_socket_path(&session_id),
-                        vec![command.into_action()],
+                    let socket_path = tessera_utils::consts::session_id_socket_path(&session_id);
+                    let timeout = Duration::from_secs(5);
+                    let completion = screen.remote_actions.manage_path_with_result(
+                        socket_path,
+                        runtime_id,
+                        command.into_action(),
+                        timeout,
                     );
                     let senders = screen.bus.senders.clone();
                     std::thread::spawn(move || {
-                        let result = completion
-                            .recv_timeout(Duration::from_secs(5))
-                            .unwrap_or_else(|_| {
-                                Err("Session management completion was not received".to_owned())
-                            });
+                        let result = completion.recv_timeout(timeout).unwrap_or_else(|_| {
+                            Err("Session management completion was not received".into())
+                        });
                         let mut context = BTreeMap::from([
                             (
                                 "session_management_request".to_owned(),
@@ -16093,4 +16256,6 @@ pub struct ScreenThreadSettings {
     pub debug: bool,
     pub default_layout: Box<Layout>,
     pub default_keybinds: SharedKeybinds,
+    pub runtime_id: Option<String>,
+    pub(crate) sidebar_focus: SharedSidebarFocus,
 }

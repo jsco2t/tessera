@@ -38,6 +38,7 @@ pub struct PaneLayoutManifest {
     pub cwd: Option<PathBuf>,
     pub is_borderless: bool,
     pub title: Option<String>,
+    pub name_follows_layout: bool,
     pub is_focused: bool,
     pub pane_contents: Option<String>,
     pub default_fg: Option<String>,
@@ -236,6 +237,7 @@ fn serialize_tiled_pane(
             command: &command,
             edit: &edit,
             name: &layout.name,
+            name_follows_layout: layout.name_follows_layout,
             cwd,
             focus: layout.focus,
             initial_pane_contents: &layout.pane_initial_contents,
@@ -348,6 +350,7 @@ fn serialize_pane_title_and_attributes(
         command,
         edit,
         name,
+        name_follows_layout,
         cwd,
         focus,
         initial_pane_contents,
@@ -366,6 +369,11 @@ fn serialize_pane_title_and_attributes(
         kdl_node
             .entries_mut()
             .push(KdlEntry::new_prop("name", name.to_owned()));
+    }
+    if name_follows_layout {
+        kdl_node
+            .entries_mut()
+            .push(KdlEntry::new_prop("name_follows_layout", true));
     }
     if let Some(cwd) = cwd {
         let path = cwd.display().to_string();
@@ -753,6 +761,7 @@ fn serialize_floating_pane(
             command: &command,
             edit: &edit,
             name: &layout.name,
+            name_follows_layout: layout.name_follows_layout,
             cwd,
             focus: layout.focus,
             initial_pane_contents: &layout.pane_initial_contents,
@@ -885,6 +894,7 @@ fn tiled_pane_layout_from_manifest(
         borderless,
         is_expanded_in_stack,
         name,
+        name_follows_layout: manifest.is_some_and(|pane| pane.name_follows_layout),
         focus,
         pane_initial_contents,
         default_fg,
@@ -996,6 +1006,7 @@ fn get_floating_panes_layout_from_panegeoms(
             }
             FloatingPaneLayout {
                 name: m.title.clone(),
+                name_follows_layout: m.name_follows_layout,
                 height: Some(at_least_one(m.geom.rows.into())),
                 width: Some(at_least_one(m.geom.cols.into())),
                 x: Some(PercentOrFixed::Fixed(m.geom.x)),
@@ -1272,6 +1283,7 @@ pub struct PaneSerializationAttributes<'a> {
     pub command: &'a Option<String>,
     pub edit: &'a Option<String>,
     pub name: &'a Option<String>,
+    pub name_follows_layout: bool,
     pub cwd: Option<PathBuf>,
     pub focus: Option<bool>,
     pub initial_pane_contents: &'a Option<String>,

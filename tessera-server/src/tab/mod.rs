@@ -82,11 +82,12 @@ use tessera_utils::{
     input::{
         command::TerminalAction,
         layout::{
-            FloatingPaneLayout, Run, RunPluginOrAlias, SplitDirection, SwapFloatingLayout,
-            SwapTiledLayout, TiledPaneLayout,
+            FloatingPaneLayout, Run, RunPluginLocation, RunPluginOrAlias, SplitDirection,
+            SwapFloatingLayout, SwapTiledLayout, TiledPaneLayout,
         },
         options::PaneFrameStyle,
         parse_keys,
+        plugins::canonical_plugin_location,
     },
     nested_session::NestedSessionMessage,
     pane_size::{Dimension, Offset, PaneGeom, Size, SizeInPixels, Viewport},
@@ -164,6 +165,19 @@ pub const MIN_TERMINAL_HEIGHT: usize = 5;
 pub const MIN_TERMINAL_WIDTH: usize = 5;
 
 const MAX_PENDING_VTE_EVENTS: usize = 7000;
+
+#[derive(Clone, Copy)]
+enum TiledPlacement {
+    Automatic,
+    Split {
+        target: PaneId,
+        direction: SplitDirection,
+    },
+    Stack {
+        target: PaneId,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneNotCreatedReason {
     NoRoom,
@@ -174,6 +188,7 @@ pub enum PaneNotCreatedReason {
     PluginThreadUnavailable,
     EditingNotSupportedInPluginPanes,
     SplitNotSupportedForPluginPanes,
+    SidebarTarget,
     NoClientOrTargetPane,
     Unknown,
 }
@@ -195,6 +210,7 @@ impl PaneNotCreatedReason {
             PaneNotCreatedReason::SplitNotSupportedForPluginPanes => {
                 "Splitting is only supported for terminal panes"
             },
+            PaneNotCreatedReason::SidebarTarget => "The sidebar cannot host a new pane",
             PaneNotCreatedReason::NoClientOrTargetPane => {
                 "A connected client or a target pane is required"
             },
@@ -435,6 +451,7 @@ pub(crate) struct Tab {
     pub name: String,
     pub prev_name: String,
     default_name: String,
+    pub(crate) pending_default_pane_name: Option<String>,
     pub size: Size,
     tiled_panes: TiledPanes,
     floating_panes: FloatingPanes,
@@ -1029,7 +1046,19 @@ pub trait Pane {
     fn clear_pane_frame_color_override(&mut self, _client_id: Option<ClientId>);
     fn frame_color_override(&self) -> Option<PaletteColor>;
     fn invoked_with(&self) -> &Option<Run>;
+    fn is_builtin_bar(&self) -> bool {
+        matches!(self.invoked_with(), Some(Run::Plugin(plugin)) if plugin.is_builtin_bar())
+    }
+    fn is_sidebar(&self) -> bool {
+        matches!(self.invoked_with(), Some(Run::Plugin(plugin))
+            if plugin.is_builtin_bar()
+                && plugin.configuration_value("role") == Some(tessera_utils::data::SIDEBAR))
+    }
     fn set_title(&mut self, title: String);
+    /// Set an initial name that an explicit layout title can replace.
+    fn set_generated_name(&mut self, name: &str) {
+        self.update_name(name);
+    }
     fn update_loading_indication(&mut self, _loading_indication: LoadingIndication) {} // only relevant for plugins
     fn start_loading_indication(&mut self, _loading_indication: LoadingIndication) {} // only relevant for plugins
     fn start_loading_indication_for_client(
@@ -1044,6 +1073,12 @@ pub trait Pane {
         self.current_title()
     }
     fn custom_title(&self) -> Option<String>;
+    fn title_follows_layout(&self) -> bool {
+        false
+    }
+    fn title_was_edited(&self) -> bool {
+        false
+    }
     fn has_explicit_title(&self) -> bool {
         false
     }
@@ -1323,6 +1358,7 @@ impl Tab {
             name: name.clone(),
             prev_name: name,
             default_name,
+            pending_default_pane_name: None,
             size: initial_size,
             max_panes,
             viewport,
@@ -2374,7 +2410,8 @@ impl Tab {
         application: LayoutApplication,
         client_id: ClientId,
         blocking_terminal: Option<(u32, NotificationEnd)>,
-    ) -> Result<()> {
+        default_pane_name: Option<&str>,
+    ) -> Result<bool> {
         let LayoutApplication {
             layout,
             floating_panes_layout,
@@ -2387,7 +2424,7 @@ impl Tab {
         }
         self.swap_layouts
             .set_base_layout((layout.clone(), floating_panes_layout.clone()));
-        match LayoutApplier::new(
+        let name_applied = match LayoutApplier::new(
             crate::tab::layout_applier::LayoutApplierShared {
                 viewport: self.viewport.clone(),
                 senders: self.senders.clone(),
@@ -2436,6 +2473,8 @@ impl Tab {
             client_id,
         ) {
             Ok((should_show_floating_panes, stack_orientations)) => {
+                let name_applied =
+                    default_pane_name.is_some_and(|name| self.name_initial_pane(name));
                 self.stack_list_orientation_memory
                     .extend(stack_orientations);
                 if (should_show_floating_panes
@@ -2449,6 +2488,7 @@ impl Tab {
                 self.tiled_panes.reapply_pane_frames();
                 self.is_pending = false;
                 self.apply_buffered_instructions().non_fatal();
+                name_applied
             },
             Err(e) => {
                 // TODO: this should only happen due to an erroneous layout created by user
@@ -2459,8 +2499,9 @@ impl Tab {
                 self.tiled_panes.reapply_pane_frames();
                 self.is_pending = false;
                 self.apply_buffered_instructions().non_fatal();
+                false
             },
-        }
+        };
         if let Some(supported) = self.kitty_host_support {
             self.tiled_panes.update_pane_kitty_host_support(supported);
             self.floating_panes
@@ -2471,7 +2512,7 @@ impl Tab {
             self.floating_panes
                 .update_pane_sixel_host_support(supported);
         }
-        Ok(())
+        Ok(name_applied)
     }
     pub fn override_layout(
         &mut self,
@@ -2480,8 +2521,8 @@ impl Tab {
         mut new_swap_floating_layouts: Option<Vec<SwapFloatingLayout>>,
         retain: RetainPanes,
         client_id: ClientId,
-        blocking_terminal: Option<(u32, NotificationEnd)>,
-    ) -> Result<()> {
+        default_pane_name: Option<&str>,
+    ) -> Result<bool> {
         let LayoutApplication {
             layout,
             floating_panes_layout,
@@ -2501,7 +2542,7 @@ impl Tab {
             .set_swap_floating_layouts(new_swap_floating_layouts);
         self.swap_layouts
             .set_base_layout((layout.clone(), floating_panes_layout.clone()));
-        match LayoutApplier::new(
+        let name_applied = match LayoutApplier::new(
             crate::tab::layout_applier::LayoutApplierShared {
                 viewport: self.viewport.clone(),
                 senders: self.senders.clone(),
@@ -2536,7 +2577,7 @@ impl Tab {
                     .explicitly_disable_kitty_keyboard_protocol,
             },
             self.pane_frame_style,
-            blocking_terminal,
+            None,
         )
         .with_grapheme_clusters(self.grapheme_clusters)
         .override_layout(
@@ -2574,6 +2615,8 @@ impl Tab {
                 self.swap_layouts.set_is_floating_damaged();
                 let _ = self.relayout_tiled_panes(false);
                 let _ = self.relayout_floating_panes(false);
+                let name_applied =
+                    default_pane_name.is_some_and(|name| self.name_initial_pane(name));
 
                 self.tiled_panes.reapply_pane_frames();
                 self.is_pending = false;
@@ -2586,6 +2629,7 @@ impl Tab {
                 );
 
                 self.apply_buffered_instructions().non_fatal();
+                name_applied
             },
             Err(e) => {
                 // TODO: this should only happen due to an erroneous layout created by user
@@ -2596,9 +2640,10 @@ impl Tab {
                 self.tiled_panes.reapply_pane_frames();
                 self.is_pending = false;
                 self.apply_buffered_instructions().non_fatal();
+                false
             },
-        }
-        Ok(())
+        };
+        Ok(name_applied)
     }
     pub fn swap_layout_info(&self) -> (Option<String>, bool) {
         if self.floating_panes.panes_are_visible() {
@@ -3362,6 +3407,20 @@ impl Tab {
         new_pane_placement: NewPanePlacement,
         client_id: Option<ClientId>,
     ) -> Result<()> {
+        let border_style = new_pane_placement.get_border_style();
+        let (new_pane_placement, should_focus_pane) = if start_suppressed {
+            // A background pane has no visible placement or focus target yet.
+            (
+                NewPanePlacement::Tiled {
+                    direction: None,
+                    borderless: new_pane_placement.get_borderless(),
+                    border_style,
+                },
+                false,
+            )
+        } else {
+            (new_pane_placement, should_focus_pane)
+        };
         let PaneCreation {
             pid,
             initial_pane_title,
@@ -3369,7 +3428,6 @@ impl Tab {
             blocking_notification,
         } = creation;
         let invoked_with = self.normalize_invoked_with_for_default_shell(invoked_with);
-        let border_style = new_pane_placement.get_border_style();
         let result = match new_pane_placement {
             NewPanePlacement::NoPreference { borderless, .. } => self.new_no_preference_pane(
                 crate::tab::PaneCreation {
@@ -3536,9 +3594,6 @@ impl Tab {
             blocking_notification,
         } = creation;
         let err_context = || format!("failed to create new pane with id {pid:?}");
-        self.close_down_to_max_terminals()
-            .with_context(err_context)
-            .non_fatal();
         if matches!(pid, PaneId::Plugin(_)) && self.senders.to_plugin.is_none() {
             self.close_unplaced_pane_id(
                 pid,
@@ -3669,12 +3724,9 @@ impl Tab {
             blocking_notification,
         } = creation;
         let err_context = || format!("failed to create new pane with id {pid:?}");
-        if should_focus_pane {
+        if should_focus_pane && !start_suppressed {
             self.hide_floating_panes();
         }
-        self.close_down_to_max_terminals()
-            .with_context(err_context)
-            .non_fatal();
         if matches!(pid, PaneId::Plugin(_)) && self.senders.to_plugin.is_none() {
             self.close_unplaced_pane_id(
                 pid,
@@ -3795,12 +3847,9 @@ impl Tab {
             blocking_notification,
         } = creation;
         let err_context = || format!("failed to create new pane with id {pid:?}");
-        if should_focus_pane {
+        if should_focus_pane && !start_suppressed {
             self.show_floating_panes();
         }
-        self.close_down_to_max_terminals()
-            .with_context(err_context)
-            .non_fatal();
         if matches!(pid, PaneId::Plugin(_)) && self.senders.to_plugin.is_none() {
             self.close_unplaced_pane_id(
                 pid,
@@ -3986,13 +4035,23 @@ impl Tab {
             invoked_with,
             blocking_notification,
         } = creation;
+        let target = pane_id_to_stack_under
+            .or_else(|| client_id.and_then(|client| self.tiled_panes.get_active_pane_id(client)));
+        if !start_suppressed
+            && target.is_some_and(|target| self.tiled_panes.placement_targets_sidebar(target))
+        {
+            self.close_unplaced_pane_id(
+                pid,
+                blocking_notification,
+                client_id,
+                PaneNotCreatedReason::SidebarTarget,
+            );
+            return Ok(());
+        }
         let err_context = || format!("failed to create new pane with id {pid:?}");
-        if should_focus_pane {
+        if should_focus_pane && !start_suppressed {
             self.hide_floating_panes();
         }
-        self.close_down_to_max_terminals()
-            .with_context(err_context)
-            .non_fatal();
         if matches!(pid, PaneId::Plugin(_)) && self.senders.to_plugin.is_none() {
             self.close_unplaced_pane_id(
                 pid,
@@ -4095,6 +4154,14 @@ impl Tab {
             self.insert_suppressed_pane(pid, (is_scrollback_editor, new_pane));
             Ok(())
         } else {
+            if target.is_some_and(|target| {
+                (self.tiled_panes.panes_contain(&target)
+                    || self.pane_is_hidden_stack_list_member(&target))
+                    && !self.reserve_tiled_slot(TiledPlacement::Stack { target })
+            }) {
+                self.close_unplaced_pane(new_pane, client_id, PaneNotCreatedReason::NoRoom);
+                return Ok(());
+            }
             if let Some(pane_id_to_stack_under) = pane_id_to_stack_under {
                 self.add_stacked_pane_to_pane_id(
                     new_pane,
@@ -4120,6 +4187,18 @@ impl Tab {
         pid: PaneId,
         client_id: ClientId,
     ) -> Result<()> {
+        if self
+            .get_active_pane(client_id)
+            .is_some_and(|pane| pane.is_sidebar())
+        {
+            self.close_unplaced_pane_id(
+                pid,
+                None,
+                Some(client_id),
+                PaneNotCreatedReason::SidebarTarget,
+            );
+            return Ok(());
+        }
         // this method creates a new pane from pid and replaces it with the active pane
         // the active pane is then suppressed (hidden and not rendered) until the current
         // created pane is closed, in which case it will be replaced back by it
@@ -4185,6 +4264,13 @@ impl Tab {
         pid: PaneId,
         pane_id_to_replace: PaneId,
     ) -> Result<()> {
+        if self
+            .get_pane_with_id(pane_id_to_replace)
+            .is_some_and(|pane| pane.is_sidebar())
+        {
+            self.close_unplaced_pane_id(pid, None, None, PaneNotCreatedReason::SidebarTarget);
+            return Ok(());
+        }
         // this method creates a new pane from pid and replaces it with the pane with the given pane_id_to_replace
         // the pane with the given pane_id_to_replace is then suppressed (hidden and not rendered) until the current
         // created pane is closed, in which case it will be replaced back by it
@@ -4253,6 +4339,18 @@ impl Tab {
         completion_tx: Option<NotificationEnd>,
         borderless: Option<bool>,
     ) -> Result<()> {
+        if self
+            .get_pane_with_id(old_pane_id)
+            .is_some_and(|pane| pane.is_sidebar())
+        {
+            self.close_unplaced_pane_id(
+                new_pane_id,
+                completion_tx,
+                None,
+                PaneNotCreatedReason::SidebarTarget,
+            );
+            return Ok(());
+        }
         // this method creates a new pane from pid and replaces it with the active pane
         // the active pane is then suppressed (hidden and not rendered) until the current
         // created pane is closed, in which case it will be replaced back by it
@@ -4489,8 +4587,15 @@ impl Tab {
         completion_tx: Option<NotificationEnd>,
         borderless: Option<bool>,
     ) -> Result<()> {
-        let err_context =
-            || format!("failed to split pane {pid:?} horizontally for client {client_id}");
+        if self.tiled_panes.client_placement_targets_sidebar(client_id) {
+            self.close_unplaced_pane_id(
+                pid,
+                completion_tx,
+                Some(client_id),
+                PaneNotCreatedReason::SidebarTarget,
+            );
+            return Ok(());
+        }
         if self.floating_panes.panes_are_visible() {
             self.close_unplaced_pane_id(
                 pid,
@@ -4500,9 +4605,16 @@ impl Tab {
             );
             return Ok(());
         }
-        self.close_down_to_max_terminals()
-            .with_context(err_context)
-            .non_fatal();
+        let target = self.tiled_panes.get_active_pane_id(client_id);
+        if !self.reserve_tiled_split_slot(target, SplitDirection::Horizontal) {
+            self.close_unplaced_pane_id(
+                pid,
+                completion_tx,
+                Some(client_id),
+                PaneNotCreatedReason::NoRoom,
+            );
+            return Ok(());
+        }
         if self.tiled_panes.fullscreen_is_active() {
             self.unset_fullscreen();
         }
@@ -4582,8 +4694,15 @@ impl Tab {
         completion_tx: Option<NotificationEnd>,
         borderless: Option<bool>,
     ) -> Result<()> {
-        let err_context =
-            || format!("failed to split pane {pid:?} vertically for client {client_id}");
+        if self.tiled_panes.client_placement_targets_sidebar(client_id) {
+            self.close_unplaced_pane_id(
+                pid,
+                completion_tx,
+                Some(client_id),
+                PaneNotCreatedReason::SidebarTarget,
+            );
+            return Ok(());
+        }
         if self.floating_panes.panes_are_visible() {
             self.close_unplaced_pane_id(
                 pid,
@@ -4593,9 +4712,16 @@ impl Tab {
             );
             return Ok(());
         }
-        self.close_down_to_max_terminals()
-            .with_context(err_context)
-            .non_fatal();
+        let target = self.tiled_panes.get_active_pane_id(client_id);
+        if !self.reserve_tiled_split_slot(target, SplitDirection::Vertical) {
+            self.close_unplaced_pane_id(
+                pid,
+                completion_tx,
+                Some(client_id),
+                PaneNotCreatedReason::NoRoom,
+            );
+            return Ok(());
+        }
         if self.tiled_panes.fullscreen_is_active() {
             self.unset_fullscreen();
         }
@@ -4723,8 +4849,15 @@ impl Tab {
             invoked_with,
             blocking_notification: completion_tx,
         } = creation;
-        let err_context =
-            || format!("failed to split pane {target_pane_id:?} without changing focus");
+        if self.tiled_panes.placement_targets_sidebar(target_pane_id) {
+            self.close_unplaced_pane_id(
+                pid,
+                completion_tx,
+                None,
+                PaneNotCreatedReason::SidebarTarget,
+            );
+            return Ok(());
+        }
         if self.floating_panes.panes_are_visible() {
             self.close_unplaced_pane_id(
                 pid,
@@ -4743,84 +4876,73 @@ impl Tab {
             );
             return Ok(());
         }
-        self.close_down_to_max_terminals()
-            .with_context(err_context)
-            .non_fatal();
-        if self.tiled_panes.fullscreen_is_active() {
-            self.tiled_panes.unset_fullscreen();
-        }
-        self.dissolve_stack_lists_for_classic_mutation();
-        let can_split = match split_direction {
-            SplitDirection::Horizontal => self
-                .tiled_panes
-                .can_split_pane_id_horizontally(target_pane_id),
-            SplitDirection::Vertical => self
-                .tiled_panes
-                .can_split_pane_id_vertically(target_pane_id),
-        };
-        if !can_split {
-            self.close_unplaced_pane_id(pid, completion_tx, None, PaneNotCreatedReason::NoRoom);
-            return Ok(());
-        }
-        if let PaneId::Terminal(term_pid) = pid {
-            let next_terminal_position = self.get_next_terminal_position();
-            let mut new_terminal = TerminalPane::new(
-                term_pid,
-                PaneGeom::default(),
-                self.style,
-                next_terminal_position,
-                String::new(),
-                self.link_handler.clone(),
-                self.character_cell_size.clone(),
-                self.sixel_image_store.clone(),
-                self.kitty_image_store.clone(),
-                self.terminal_emulator_colors.clone(),
-                self.terminal_emulator_color_codes.clone(),
-                initial_pane_title,
-                invoked_with,
-                self.debug,
-                self.arrow_fonts,
-                self.styled_underlines,
-                self.osc8_hyperlinks,
-                self.explicitly_disable_kitty_keyboard_protocol,
-                completion_tx,
-            )
-            .with_grapheme_clusters(self.grapheme_clusters);
-            if let Some(supported) = self.kitty_host_support {
-                new_terminal.update_kitty_host_support(supported);
-            }
-            if let Some(supported) = self.sixel_host_support {
-                new_terminal.update_sixel_host_support(supported);
-            }
-            if let Some(borderless) = borderless {
-                new_terminal.set_borderless(borderless);
-            }
-            let unplaced_pane = match split_direction {
-                SplitDirection::Horizontal => self.tiled_panes.split_pane_id_horizontally(
-                    pid,
-                    Box::new(new_terminal),
-                    target_pane_id,
-                ),
-                SplitDirection::Vertical => self.tiled_panes.split_pane_id_vertically(
-                    pid,
-                    Box::new(new_terminal),
-                    target_pane_id,
-                ),
-            };
-            if let Some(unplaced_pane) = unplaced_pane {
-                self.close_unplaced_pane(unplaced_pane, None, PaneNotCreatedReason::NoRoom);
-                return Ok(());
-            }
-            self.set_should_clear_display_before_rendering();
-            self.swap_layouts.set_is_tiled_damaged();
-        } else {
+        let PaneId::Terminal(term_pid) = pid else {
             self.close_unplaced_pane_id(
                 pid,
                 completion_tx,
                 None,
                 PaneNotCreatedReason::SplitNotSupportedForPluginPanes,
             );
+            return Ok(());
+        };
+        if !self.reserve_tiled_split_slot(Some(target_pane_id), split_direction) {
+            self.close_unplaced_pane_id(pid, completion_tx, None, PaneNotCreatedReason::NoRoom);
+            return Ok(());
         }
+        if self.tiled_panes.fullscreen_is_active() {
+            self.tiled_panes.unset_fullscreen();
+        }
+        self.dissolve_stack_lists_for_classic_mutation();
+        let next_terminal_position = self.get_next_terminal_position();
+        let mut new_terminal = TerminalPane::new(
+            term_pid,
+            PaneGeom::default(),
+            self.style,
+            next_terminal_position,
+            String::new(),
+            self.link_handler.clone(),
+            self.character_cell_size.clone(),
+            self.sixel_image_store.clone(),
+            self.kitty_image_store.clone(),
+            self.terminal_emulator_colors.clone(),
+            self.terminal_emulator_color_codes.clone(),
+            initial_pane_title,
+            invoked_with,
+            self.debug,
+            self.arrow_fonts,
+            self.styled_underlines,
+            self.osc8_hyperlinks,
+            self.explicitly_disable_kitty_keyboard_protocol,
+            completion_tx,
+        )
+        .with_grapheme_clusters(self.grapheme_clusters);
+        if let Some(supported) = self.kitty_host_support {
+            new_terminal.update_kitty_host_support(supported);
+        }
+        if let Some(supported) = self.sixel_host_support {
+            new_terminal.update_sixel_host_support(supported);
+        }
+        if let Some(borderless) = borderless {
+            new_terminal.set_borderless(borderless);
+        }
+        let unplaced_pane = match split_direction {
+            SplitDirection::Horizontal => self.tiled_panes.split_pane_id_horizontally(
+                pid,
+                Box::new(new_terminal),
+                target_pane_id,
+            ),
+            SplitDirection::Vertical => self.tiled_panes.split_pane_id_vertically(
+                pid,
+                Box::new(new_terminal),
+                target_pane_id,
+            ),
+        };
+        if let Some(unplaced_pane) = unplaced_pane {
+            self.close_unplaced_pane(unplaced_pane, None, PaneNotCreatedReason::NoRoom);
+            return Ok(());
+        }
+        self.set_should_clear_display_before_rendering();
+        self.swap_layouts.set_is_tiled_damaged();
         Ok(())
     }
 
@@ -6460,26 +6582,62 @@ impl Tab {
     fn get_selectable_floating_panes(&self) -> impl Iterator<Item = (&PaneId, &Box<dyn Pane>)> {
         self.get_floating_panes().filter(|(_, p)| p.selectable())
     }
+    fn name_initial_pane(&mut self, name: &str) -> bool {
+        let pane_id = {
+            let mut content = self
+                .get_tiled_panes()
+                .chain(self.get_floating_panes())
+                .filter(|(_, pane)| {
+                    if pane.is_builtin_bar() {
+                        return false;
+                    }
+                    let Some(Run::Plugin(plugin)) = pane.invoked_with() else {
+                        return true;
+                    };
+                    let builtin = match plugin.get_run_plugin() {
+                        Some(run) => match canonical_plugin_location(&run.location) {
+                            RunPluginLocation::Tessera(tag) => tag.to_string(),
+                            _ => return true,
+                        },
+                        None => match plugin {
+                            RunPluginOrAlias::Alias(alias) => alias.name.clone(),
+                            _ => return true,
+                        },
+                    };
+                    match builtin.as_str() {
+                        "about" => {
+                            plugin.configuration_value("is_startup_tip") != Some("true")
+                                && plugin.configuration_value("is_release_notes") != Some("true")
+                        },
+                        "configuration" => {
+                            plugin.configuration_value("is_setup_wizard") != Some("true")
+                        },
+                        _ => true,
+                    }
+                });
+            let Some((&pane_id, pane)) = content.next() else {
+                return false;
+            };
+            if content.next().is_some() || pane.custom_title().is_some() {
+                return false;
+            }
+            pane_id
+        };
+        self.get_pane_with_id_mut(pane_id).is_some_and(|pane| {
+            pane.set_generated_name(name);
+            true
+        })
+    }
     pub fn preview_panes(&self) -> Vec<(PaneId, String)> {
-        // A selectable navigation surface is still UI chrome. Live previews do
-        // not carry plugin role metadata, so filter it before exporting panes.
-        fn is_content(pane: &dyn Pane) -> bool {
-            !pane.invoked_with().as_ref().is_some_and(|run| {
-                run.bar_names().iter().any(|name| {
-                    bar_role_label(name).is_some()
-                        || matches!(name.as_str(), "mode-hints" | "contextual-help" | "link")
-                })
-            })
-        }
         let mut tiled: Vec<(PaneId, String, usize, usize)> = self
             .get_selectable_tiled_panes()
-            .filter(|(_, pane)| is_content(pane.as_ref()))
+            .filter(|(_, pane)| !pane.is_builtin_bar())
             .map(|(id, pane)| (*id, pane.current_title(), pane.y(), pane.x()))
             .collect();
         tiled.sort_by_key(|(_, _, y, x)| (*y, *x));
         let mut floating: Vec<(PaneId, String, usize, usize)> = self
             .get_selectable_floating_panes()
-            .filter(|(_, pane)| is_content(pane.as_ref()))
+            .filter(|(_, pane)| !pane.is_builtin_bar())
             .map(|(id, pane)| (*id, pane.current_title(), pane.y(), pane.x()))
             .collect();
         floating.sort_by_key(|(_, _, y, x)| (*y, *x));
@@ -6546,18 +6704,7 @@ impl Tab {
                 self.suppressed_stack_list_members()
                     .filter(|(_, p)| p.selectable()),
             )
-            .any(|(_, pane)| {
-                !pane.invoked_with().as_ref().is_some_and(|run| {
-                    run.get_run_plugin().is_some_and(|plugin| {
-                        tessera_utils::input::plugins::canonical_plugin_location(&plugin.location)
-                            .display()
-                            == "tessera:bars"
-                    }) && run.bar_names().iter().any(|name| {
-                        bar_role_label(name).is_some()
-                            || matches!(name.as_str(), "mode-hints" | "contextual-help" | "link")
-                    })
-                })
-            })
+            .any(|(_, pane)| !pane.is_builtin_bar())
     }
     pub fn resize_pty_all_panes(&mut self) -> Result<()> {
         let err_context = || format!("failed to resize PTYs of all panes in tab {}", self.id);
@@ -6789,7 +6936,7 @@ impl Tab {
         }
     }
     pub fn move_focus_down(&mut self, client_id: ClientId) -> Result<bool> {
-        if self.forward_sidebar_key(client_id, BareKey::Down)? {
+        if self.forward_sidebar_key(client_id, KeyWithModifier::new(BareKey::Down))? {
             return Ok(true);
         }
         let err_context = || format!("failed to move focus down for client {}", client_id);
@@ -6822,7 +6969,7 @@ impl Tab {
         }
     }
     pub fn move_focus_up(&mut self, client_id: ClientId) -> Result<bool> {
-        if self.forward_sidebar_key(client_id, BareKey::Up)? {
+        if self.forward_sidebar_key(client_id, KeyWithModifier::new(BareKey::Up))? {
             return Ok(true);
         }
         let err_context = || format!("failed to move focus up for client {}", client_id);
@@ -7070,21 +7217,127 @@ impl Tab {
             self.tiled_panes.move_pane_left(pane_id);
         }
     }
-    fn close_down_to_max_terminals(&mut self) -> Result<()> {
-        if let Some(max_panes) = self.max_panes {
-            self.dissolve_stack_lists_for_classic_mutation();
-            let terminals = self.get_tiled_pane_ids();
-            for &pid in terminals.iter().skip(max_panes.saturating_sub(1)) {
-                self.senders
-                    .send_to_pty(PtyInstruction::ClosePane(pid, None))
-                    .context("failed to close down to max terminals")?;
-                self.close_pane(pid, false, None);
+    fn reserve_tiled_split_slot(
+        &mut self,
+        target: Option<PaneId>,
+        direction: SplitDirection,
+    ) -> bool {
+        let Some(target) = target else {
+            return false;
+        };
+        self.reserve_tiled_slot(TiledPlacement::Split { target, direction })
+    }
+
+    /// Admit a visible tiled pane and keep its split or stack target, if any.
+    fn reserve_tiled_slot(&mut self, placement: TiledPlacement) -> bool {
+        // Use the same geometry for admission, eviction and insertion.
+        let fullscreen = self.tiled_fullscreen();
+        let had_stack_lists = self.has_stack_lists();
+        self.tiled_panes.unset_fullscreen();
+        self.dissolve_stack_lists_for_classic_mutation();
+        let reserved = !self.has_stack_lists() && self.try_reserve_tiled_slot(placement);
+        if !reserved && (fullscreen.is_some() || had_stack_lists) {
+            self.restore_after_failed_tiled_add(fullscreen);
+        }
+        reserved
+    }
+
+    fn try_reserve_tiled_slot(&mut self, placement: TiledPlacement) -> bool {
+        let (target, fits_now) = match placement {
+            TiledPlacement::Automatic => (None, true),
+            TiledPlacement::Split { target, direction } => (
+                Some(target),
+                match direction {
+                    SplitDirection::Horizontal => {
+                        self.tiled_panes.can_split_pane_id_horizontally(target)
+                    },
+                    SplitDirection::Vertical => {
+                        self.tiled_panes.can_split_pane_id_vertically(target)
+                    },
+                },
+            ),
+            TiledPlacement::Stack { target } => {
+                (Some(target), self.tiled_panes.can_stack_on_pane(target))
+            },
+        };
+        let Some(max_panes) = self.max_panes.map(|limit| limit.max(1)) else {
+            return fits_now;
+        };
+        let mut content_count = 0usize;
+        let mut has_sidebar = false;
+        let mut candidates = vec![];
+        for (&id, pane) in self.get_tiled_panes() {
+            if pane.is_sidebar() {
+                has_sidebar = true;
+            } else {
+                content_count += 1;
+                // Closing a replacement would restore another pane to the same slot.
+                if Some(id) != target && self.pane_parked_by(&id).is_none() {
+                    candidates.push(id);
+                }
             }
         }
-        Ok(())
-    }
-    pub fn get_tiled_pane_ids(&self) -> Vec<PaneId> {
-        self.get_tiled_panes().map(|(&pid, _)| pid).collect()
+        // Preserve the only content beside a sidebar, which cannot serve as the placement target.
+        if max_panes == 1 && has_sidebar && content_count > 0 {
+            return false;
+        }
+        let slots_needed = (content_count + 1).saturating_sub(max_panes);
+        if candidates.len() < slots_needed {
+            return false;
+        }
+
+        candidates.sort_unstable();
+        let evictions = &candidates[candidates.len() - slots_needed..];
+        if !fits_now {
+            let (Some(target), [removed]) = (target, evictions) else {
+                return false;
+            };
+            let (axis, minimum) = match placement {
+                TiledPlacement::Split {
+                    direction: SplitDirection::Horizontal,
+                    ..
+                } => (SplitDirection::Horizontal, 2 * MIN_TERMINAL_HEIGHT),
+                TiledPlacement::Split {
+                    direction: SplitDirection::Vertical,
+                    ..
+                } => (SplitDirection::Vertical, 2 * MIN_TERMINAL_WIDTH),
+                TiledPlacement::Stack { .. } => {
+                    (SplitDirection::Horizontal, MIN_TERMINAL_HEIGHT + 1)
+                },
+                TiledPlacement::Automatic => return false,
+            };
+            if self
+                .tiled_panes
+                .pane_size_after_adjacent_removal(*removed, target, axis)
+                .is_none_or(|size| size < minimum)
+            {
+                return false;
+            }
+        }
+        if matches!(placement, TiledPlacement::Automatic)
+            && !evictions.is_empty()
+            && !self
+                .tiled_panes
+                .has_room_after_automatic_eviction(evictions)
+        {
+            return false;
+        }
+        for &pid in evictions {
+            if let Err(error) = self
+                .senders
+                .send_to_pty(PtyInstruction::ClosePane(pid, None))
+            {
+                log::error!("Failed to free a tiled pane slot: {error}");
+                return false;
+            }
+            // Keep the geometry which admitted the incoming split or stack.
+            // The placement itself can reapply the swap layout after insertion.
+            self.close_pane_with_relayout(pid, false, None, false);
+        }
+        self.get_tiled_panes()
+            .filter(|(_, pane)| !pane.is_sidebar())
+            .count()
+            < max_panes
     }
     pub fn kitty_visible_pane_ids(&self) -> HashSet<PaneId> {
         let mut pane_ids: HashSet<PaneId> =
@@ -7340,27 +7593,24 @@ impl Tab {
         self.set_should_clear_display_before_rendering();
     }
 
-    pub fn forward_sidebar_key(&self, client_id: ClientId, key: BareKey) -> Result<bool> {
-        let Some(PaneId::Plugin(id)) = self.get_active_pane_id(client_id) else {
+    pub fn focused_sidebar_id(&self, client_id: ClientId) -> Option<u32> {
+        let PaneId::Plugin(id) = self.get_active_pane_id(client_id)? else {
+            return None;
+        };
+        self.get_pane_with_id(PaneId::Plugin(id))?
+            .is_sidebar()
+            .then_some(id)
+    }
+
+    pub fn forward_sidebar_key(&self, client_id: ClientId, key: KeyWithModifier) -> Result<bool> {
+        let Some(id) = self.focused_sidebar_id(client_id) else {
             return Ok(false);
         };
-        let is_sidebar = self
-            .get_pane_with_id(PaneId::Plugin(id))
-            .and_then(|pane| pane.invoked_with().as_ref())
-            .map(|run| {
-                run.bar_names()
-                    .iter()
-                    .any(|name| name == tessera_utils::data::SIDEBAR)
-            })
-            .unwrap_or(false);
-        if !is_sidebar {
-            return Ok(false);
-        }
         self.senders
             .send_to_plugin(PluginInstruction::Update(vec![(
                 Some(id),
                 Some(client_id),
-                Event::Key(KeyWithModifier::new(key)),
+                Event::Key(key),
             )]))?;
         Ok(true)
     }
@@ -7380,6 +7630,16 @@ impl Tab {
         id: PaneId,
         ignore_suppressed_panes: bool,
         exit_status: Option<i32>,
+    ) {
+        self.close_pane_with_relayout(id, ignore_suppressed_panes, exit_status, true);
+    }
+
+    fn close_pane_with_relayout(
+        &mut self,
+        id: PaneId,
+        ignore_suppressed_panes: bool,
+        exit_status: Option<i32>,
+        allow_auto_layout: bool,
     ) {
         if self.selecting_with_mouse_in_pane == Some(id) {
             self.selecting_with_mouse_in_pane = None;
@@ -7443,7 +7703,8 @@ impl Tab {
             }
             self.set_force_render();
             self.floating_panes.set_force_render();
-            if self.auto_layout
+            if allow_auto_layout
+                && self.auto_layout
                 && !self.swap_layouts.is_floating_damaged()
                 && self.floating_panes.visible_panes_count() > 0
             {
@@ -7460,7 +7721,7 @@ impl Tab {
             let closed_pane = self.tiled_panes.remove_pane(id);
             self.set_force_render();
             self.tiled_panes.set_force_render();
-            if self.auto_layout && !self.swap_layouts.is_tiled_damaged() {
+            if allow_auto_layout && self.auto_layout && !self.swap_layouts.is_tiled_damaged() {
                 self.swap_layouts.set_is_tiled_damaged();
                 // only relayout if the user is already "in" a layout, otherwise this might be
                 // confusing
@@ -9157,7 +9418,15 @@ impl Tab {
         without_relayout: bool,
         client_id: Option<ClientId>,
     ) -> Result<()> {
+        let previous_fullscreen = self.tiled_fullscreen();
+        if !self.reserve_tiled_slot(TiledPlacement::Automatic) {
+            self.close_unplaced_pane(pane, client_id, PaneNotCreatedReason::NoRoom);
+            return Ok(());
+        }
         if let Some(pane) = self.try_add_tiled_pane(pane, pane_id, without_relayout, client_id)? {
+            if previous_fullscreen.is_some() && !self.tiled_panes.fullscreen_is_active() {
+                self.restore_after_failed_tiled_add(previous_fullscreen);
+            }
             self.close_unplaced_pane(pane, client_id, PaneNotCreatedReason::NoRoom);
         }
         Ok(())
@@ -9169,10 +9438,7 @@ impl Tab {
         without_relayout: bool,
         client_id: Option<ClientId>,
     ) -> Result<Option<Box<dyn Pane>>> {
-        let previous_fullscreen = self
-            .tiled_panes
-            .fullscreen_pane_id()
-            .map(|pane_id| (pane_id, self.tiled_panes.fullscreen_covers_ui()));
+        let previous_fullscreen = self.tiled_fullscreen();
         if self.tiled_panes.fullscreen_is_active() {
             self.tiled_panes.unset_fullscreen();
         }
@@ -9219,6 +9485,12 @@ impl Tab {
         }
         Ok(None)
     }
+    fn tiled_fullscreen(&self) -> Option<(PaneId, bool)> {
+        self.tiled_panes
+            .fullscreen_pane_id()
+            .map(|pane_id| (pane_id, self.tiled_panes.fullscreen_covers_ui()))
+    }
+
     fn restore_after_failed_tiled_add(&mut self, previous_fullscreen: Option<(PaneId, bool)>) {
         self.sync_stacked_pane_list_mode();
         if let Some((pane_id, covers_ui)) = previous_fullscreen {
@@ -9759,6 +10031,9 @@ impl Tab {
         }
     }
     pub fn has_room_for_stack(&mut self, root_pane_id: PaneId, stack_size: usize) -> bool {
+        if self.tiled_panes.placement_targets_sidebar(root_pane_id) {
+            return false;
+        }
         self.dissolve_stack_lists_for_classic_mutation();
         if self.floating_panes.panes_contain(&root_pane_id)
             || self.suppressed_panes.contains_key(&root_pane_id)
@@ -10311,7 +10586,12 @@ pub fn pane_info_for_pane(
             pane_info.id = *plugin_id;
             pane_info.is_plugin = true;
             pane_info.plugin_url = pane.invoked_with().as_ref().and_then(|c| match c {
-                Run::Plugin(run_plugin_or_alias) => Some(run_plugin_or_alias.location_string()),
+                Run::Plugin(plugin) => Some(
+                    plugin
+                        .resolved_location()
+                        .map(|location| canonical_plugin_location(location).display())
+                        .unwrap_or_else(|| plugin.location_string()),
+                ),
                 _ => None,
             });
         },
@@ -10350,6 +10630,7 @@ pub struct LayoutApplication {
     pub new_plugin_ids: HashMap<RunPluginOrAlias, Vec<u32>>,
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct RetainPanes {
     pub terminal: bool,
     pub plugin: bool,

@@ -9,10 +9,12 @@ NewTab(
         TiledPaneLayout {
             children_split_direction: Horizontal,
             name: None,
+            name_follows_layout: false,
             children: [
                 TiledPaneLayout {
                     children_split_direction: Horizontal,
                     name: None,
+                    name_follows_layout: false,
                     children: [],
                     split_size: None,
                     run: Some(
@@ -39,6 +41,7 @@ NewTab(
                 TiledPaneLayout {
                     children_split_direction: Horizontal,
                     name: None,
+                    name_follows_layout: false,
                     children: [],
                     split_size: None,
                     run: Some(
@@ -65,6 +68,7 @@ NewTab(
                 TiledPaneLayout {
                     children_split_direction: Horizontal,
                     name: None,
+                    name_follows_layout: false,
                     children: [],
                     split_size: None,
                     run: Some(

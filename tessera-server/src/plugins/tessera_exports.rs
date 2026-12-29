@@ -6,13 +6,16 @@ use crate::plugins::native_bridge::show_plugin_crash;
 use crate::plugins::plugin_map::PluginEnv;
 use crate::plugins::{PluginId, PromptCaller};
 use crate::pty::{ClientTabIndexOrPaneId, PtyInstruction};
-use crate::route::{route_action, wait_for_action_completion, NotificationEnd};
+use crate::route::{
+    request_tabs_from_screen, route_action, wait_for_action_completion, NotificationEnd,
+};
 use crate::session_suggestions::SessionSuggestionsJob;
+use crate::thread_bus::ThreadSenders;
 use crate::ClientId;
 use crate::ServerInstruction;
 use std::{
     collections::{BTreeMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process,
     str::FromStr,
     thread,
@@ -831,6 +834,26 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                             request_id,
                             session_name,
                             session_id,
+                            runtime_id: None,
+                            command,
+                            plugin_id: env.plugin_id,
+                            client_id: acting_client(env),
+                        })
+                        .non_fatal();
+                },
+                PluginCommand::ManageSessionInRuntime {
+                    request_id,
+                    session_name,
+                    session_id,
+                    runtime_id,
+                    command,
+                } => {
+                    env.senders
+                        .send_to_screen(ScreenInstruction::ManageSession {
+                            request_id,
+                            session_name,
+                            session_id,
+                            runtime_id: Some(runtime_id),
                             command,
                             plugin_id: env.plugin_id,
                             client_id: acting_client(env),
@@ -1115,7 +1138,10 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                     request_permission(env, permissions)?
                 },
                 PluginCommand::SwitchSession(connect_to_session) => {
-                    switch_session(env, connect_to_session)?
+                    switch_session(env, connect_to_session, &env.plugin_cwd)?
+                },
+                PluginCommand::StartSessionInHostDirectory => {
+                    switch_session(env, ConnectToSession::default(), &env.session_cwd)?
                 },
                 PluginCommand::DeleteDeadSession(session_name) => {
                     delete_dead_session(session_name)?;
@@ -1185,7 +1211,13 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                 },
                 PluginCommand::CreateWorktreeSession { branch } => {
                     env.respond(HostResponse::Worktree(
-                        create_owned_worktree(env, &branch).map_err(answering_error),
+                        create_owned_worktree(env, branch).map_err(answering_error),
+                    ))
+                    .non_fatal();
+                },
+                PluginCommand::CreateWorktreeSessionInBackground { branch } => {
+                    env.respond(HostResponse::WorktreeCreation(
+                        submit_worktree_creation(env, branch).map_err(answering_error),
                     ))
                     .non_fatal();
                 },
@@ -1522,6 +1554,14 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
             (PermissionStatus::Denied, permission) => {
                 denied = true;
                 denied_permission = permission;
+                if matches!(
+                    command,
+                    PluginCommand::CreateWorktreeSessionInBackground { .. }
+                ) {
+                    env.respond(HostResponse::WorktreeCreation(Err(
+                        "This component does not have permission to create a worktree.".into(),
+                    )))?;
+                }
                 log::error!(
                     "Plugin '{}' permission '{}' denied - Command '{:?}' denied",
                     env.name(),
@@ -4007,6 +4047,18 @@ fn new_tab_unfocused(env: &PluginEnv, name: Option<String>, cwd: Option<String>)
 }
 
 fn new_tiled_pane_in_tab(env: &PluginEnv, tab_position: usize) {
+    let tab_id = {
+        let _guard = BlockingCallGuard::new(env);
+        request_tabs_from_screen(&env.senders, acting_client(env))
+            .ok()
+            .flatten()
+            .and_then(|tabs| tabs.into_iter().find(|tab| tab.position == tab_position))
+            .map(|tab| tab.tab_id)
+    };
+    let Some(tab_id) = tab_id else {
+        env.respond(HostResponse::Pane(None)).non_fatal();
+        return;
+    };
     let error_msg = || format!("failed to open new tiled pane in tab {}", tab_position);
     let default_shell = env.default_shell.clone().unwrap_or_else(|| {
         TerminalAction::RunCommand(RunCommand {
@@ -4027,7 +4079,7 @@ fn new_tiled_pane_in_tab(env: &PluginEnv, tab_position: usize) {
         no_focus: false,
         borderless: None,
         border_style: None,
-        tab_id: Some(tab_position),
+        tab_id: Some(tab_id),
     };
     let result = apply_action!(action, error_msg, env);
 
@@ -4105,7 +4157,7 @@ fn detach(env: &PluginEnv) {
     apply_action!(action, error_msg, env);
 }
 
-fn switch_session(env: &PluginEnv, connect: ConnectToSession) -> Result<()> {
+fn switch_session(env: &PluginEnv, connect: ConnectToSession, default_cwd: &Path) -> Result<()> {
     let ConnectToSession {
         name: session_name,
         tab_position,
@@ -4136,9 +4188,10 @@ fn switch_session(env: &PluginEnv, connect: ConnectToSession) -> Result<()> {
     } else {
         let client_id = acting_client(env);
         let tab_position = tab_position.map(|p| p + 1); // ¯\_()_/¯
-        let cwd = cwd
-            .map(|c| translate_plugin_path(env, c))
-            .or_else(|| Some(env.plugin_cwd.clone()));
+        let cwd = Some(
+            cwd.map(|c| translate_plugin_path(env, c))
+                .unwrap_or_else(|| default_cwd.to_path_buf()),
+        );
         let connect_to_session = ConnectToSession {
             managed_worktree_id,
             name: session_name,
@@ -4179,7 +4232,7 @@ fn list_owned_worktrees(
 ) -> std::result::Result<Vec<tessera_utils::worktrees::WorktreeSession>, String> {
     let store = tessera_utils::worktrees::WorktreeStore::open_default()?;
     let mut records = match source_id {
-        Some(id) => store.list_related(id)?,
+        Some(id) => store.list_related_with_checkout_access(id)?,
         None => store.list()?,
     };
     let names = tessera_utils::session_index::SessionIndex::open_default()
@@ -4203,11 +4256,28 @@ fn list_owned_worktrees(
     Ok(records)
 }
 
+fn worktree_source_cwd(env: &PluginEnv) -> &Path {
+    // The shared bars component can change its own folder for the background
+    // link role. Session Manager still inherits its launch directory.
+    worktree_plugin_cwd(env).unwrap_or(&env.session_cwd)
+}
+
+fn worktree_plugin_cwd(env: &PluginEnv) -> Option<&Path> {
+    (env.plugin.location.display() != "tessera:bars").then_some(&env.plugin_cwd)
+}
+
 fn current_worktree_source(
     env: &PluginEnv,
 ) -> std::result::Result<tessera_utils::data::SessionInfo, String> {
+    read_worktree_source(&env.senders, worktree_source_cwd(env))
+}
+
+fn read_worktree_source(
+    senders: &ThreadSenders,
+    source_cwd: &Path,
+) -> std::result::Result<tessera_utils::data::SessionInfo, String> {
     let (sender, receiver) = crossbeam::channel::bounded(1);
-    env.senders
+    senders
         .send_to_screen(ScreenInstruction::GetCurrentSessionInfo {
             response_channel: sender,
         })
@@ -4222,7 +4292,7 @@ fn current_worktree_source(
     // Screen identity after cache loss; never overwrite a conflicting session.
     if let Some(id) = source.session_id.as_deref() {
         if let Ok(index) = tessera_utils::session_index::SessionIndex::open_default() {
-            let _ = index.restore_managed_worktree(&source.name, id, &env.plugin_cwd);
+            let _ = index.restore_managed_worktree(&source.name, id, source_cwd);
         }
     }
     Ok(source)
@@ -4261,30 +4331,40 @@ fn prepare_owned_worktree(
 
 fn create_owned_worktree(
     env: &PluginEnv,
-    branch: &str,
+    branch: String,
 ) -> std::result::Result<tessera_utils::worktrees::WorktreeSession, String> {
-    let source = current_worktree_source(env)?;
-    let id = source.session_id.as_deref().ok_or(
-        "The source session has no stable identity. Restart it in a Git repository and try again.",
-    )?;
-    let index =
-        tessera_utils::session_index::SessionIndex::open_default().map_err(|e| e.to_string())?;
-    let cwd = index
-        .get_by_registered_id(id)
-        .map_err(|e| e.to_string())?
-        .and_then(|row| row.context.folder)
-        .unwrap_or_else(|| env.plugin_cwd.clone());
-    tessera_utils::worktrees::WorktreeStore::open_default()?.create_with(
-        &cwd,
-        id,
-        &source.name,
-        branch,
-        |record| {
-            index
-                .register_managed_worktree(&record.name, &record.session_id, &record.path)
-                .map_err(|e| e.to_string())
-        },
-    )
+    use tessera_utils::components::WorktreeCreationUpdate;
+
+    // Compatibility for callers of the synchronous native API.
+    let mut ticket = submit_worktree_creation(env, branch)?;
+    let target = loop {
+        match ticket.wait_update() {
+            Some(WorktreeCreationUpdate::Accepted) => {},
+            Some(WorktreeCreationUpdate::Rejected(error)) => return Err(error),
+            Some(WorktreeCreationUpdate::Finished(result)) => break result?,
+            None => return Err("The worktree request ended without a checkout result.".into()),
+        }
+    };
+    tessera_utils::worktrees::WorktreeStore::open_default()?
+        .get(&target.session_id)?
+        .ok_or_else(|| "The created worktree is no longer available.".into())
+}
+
+fn submit_worktree_creation(
+    env: &PluginEnv,
+    branch: String,
+) -> std::result::Result<tessera_utils::components::WorktreeCreationTicket, String> {
+    let (updates, ticket) = tessera_utils::components::WorktreeCreationTicket::channel();
+    env.senders
+        .send_to_server(ServerInstruction::CreateWorktreeInBackground {
+            client_id: acting_client(env),
+            startup_cwd: env.session_cwd.clone(),
+            plugin_cwd: worktree_plugin_cwd(env).map(Path::to_path_buf),
+            branch,
+            updates,
+        })
+        .map_err(|error| format!("Could not submit the worktree checkout: {error}"))?;
+    Ok(ticket)
 }
 
 fn remove_owned_worktree(id: &str) -> std::result::Result<(), String> {
@@ -6718,6 +6798,7 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         | PluginCommand::ToggleSessionPaneWatch { .. }
         | PluginCommand::FocusSessionPane { .. }
         | PluginCommand::ManageSession { .. }
+        | PluginCommand::ManageSessionInRuntime { .. }
         | PluginCommand::RegisterSettingsEntry(..)
         | PluginCommand::UnregisterSettingsEntry => PermissionType::ChangeApplicationState,
         PluginCommand::CopyToClipboard(..) => PermissionType::WriteToClipboard,
@@ -6789,6 +6870,7 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         | PluginCommand::RenameTerminalPane(..)
         | PluginCommand::RenamePluginPane(..)
         | PluginCommand::SwitchSession(..)
+        | PluginCommand::StartSessionInHostDirectory
         | PluginCommand::DeleteDeadSession(..)
         | PluginCommand::DeleteAllDeadSessions
         | PluginCommand::RenameSession(..)
@@ -6825,6 +6907,7 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         | PluginCommand::KillSessions(..)
         | PluginCommand::PrepareWorktreeSession { .. }
         | PluginCommand::CreateWorktreeSession { .. }
+        | PluginCommand::CreateWorktreeSessionInBackground { .. }
         | PluginCommand::RemoveWorktreeSession { .. }
         | PluginCommand::KillSessionsAndReply(..)
         | PluginCommand::DeleteDeadSessionAndReply(..)
@@ -6918,6 +7001,54 @@ mod native_response_tests {
     use super::*;
     use crate::channels::SenderWithContext;
     use tessera_tile::native::HostScope;
+    use tessera_utils::data::TabInfo;
+
+    #[test]
+    fn new_tiled_pane_shim_resolves_a_display_position_after_tab_ids_diverge() {
+        let mut env = crate::plugins::plugin_tests::plugin_env_with_permissions(&[
+            PermissionType::OpenTerminalsOrPlugins,
+        ]);
+        let (screen_sender, screen_receiver) = tessera_utils::channels::unbounded();
+        env.senders.to_screen = Some(SenderWithContext::new(screen_sender));
+        let (pty_sender, pty_receiver) = tessera_utils::channels::unbounded();
+        env.senders.to_pty = Some(SenderWithContext::new(pty_sender));
+        let (plugin_sender, _plugin_receiver) = tessera_utils::channels::unbounded();
+        env.senders.to_plugin = Some(SenderWithContext::new(plugin_sender));
+        let screen = std::thread::spawn(move || {
+            if let Ok((
+                ScreenInstruction::ListTabs {
+                    response_channel, ..
+                },
+                _,
+            )) = screen_receiver.recv_timeout(Duration::from_millis(500))
+            {
+                response_channel
+                    .send(vec![TabInfo {
+                        position: 1,
+                        tab_id: 2,
+                        ..Default::default()
+                    }])
+                    .unwrap();
+            }
+        });
+        let pty = std::thread::spawn(move || {
+            let (instruction, _) = pty_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+            let PtyInstruction::SpawnTerminal(_, _, _, _, target, Some(mut completion), ..) =
+                instruction
+            else {
+                panic!("expected the terminal spawn request");
+            };
+            completion.set_affected_pane_id(PaneId::Terminal(7));
+            target
+        });
+        let _scope = HostScope::new(Box::new(env));
+        assert_eq!(
+            tessera_tile::shim::new_tiled_pane_in_tab(1),
+            Some(PaneId::Terminal(7).into())
+        );
+        screen.join().unwrap();
+        assert_eq!(pty.join().unwrap(), ClientTabIndexOrPaneId::TabIndex(2));
+    }
 
     #[test]
     fn save_session_shim_accepts_the_servers_success_response() {
@@ -7186,6 +7317,63 @@ mod answer_tests {
     use super::*;
 
     #[test]
+    fn denied_background_worktree_submission_returns_a_typed_rejection() {
+        let mut env = crate::plugins::plugin_tests::plugin_env_with_permissions(&[]);
+        run_plugin_command(
+            &mut env,
+            PluginCommand::CreateWorktreeSessionInBackground {
+                branch: "feature".into(),
+            },
+        );
+        assert!(matches!(
+            &*env.response.borrow(),
+            HostResponse::WorktreeCreation(Err(error)) if error.contains("permission")
+        ));
+    }
+
+    #[test]
+    fn only_explicit_host_directory_launch_overrides_the_component_cwd() {
+        use tessera_utils::{channels::SenderWithContext, input::plugins::PluginTag};
+
+        let mut env = crate::plugins::plugin_tests::plugin_env_with_permissions(&[]);
+        env.plugin.location = RunPluginLocation::Tessera(PluginTag::new("bars"));
+        env.plugin_cwd = PathBuf::from("/component-cwd");
+        env.session_cwd = PathBuf::from("/session-startup");
+        let cases = [
+            (
+                PluginCommand::SwitchSession(ConnectToSession::default()),
+                env.plugin_cwd.clone(),
+            ),
+            (
+                PluginCommand::SwitchSession(ConnectToSession {
+                    name: Some("named".into()),
+                    ..Default::default()
+                }),
+                env.plugin_cwd.clone(),
+            ),
+            (
+                PluginCommand::StartSessionInHostDirectory,
+                env.session_cwd.clone(),
+            ),
+        ];
+        for (command, directory) in cases {
+            let (sender, receiver) = crossbeam::channel::bounded(1);
+            env.senders.to_server = Some(SenderWithContext::new(sender));
+            let listen = thread::spawn(move || {
+                match receiver.recv_timeout(Duration::from_secs(1)).unwrap().0 {
+                    ServerInstruction::SwitchSession(target, _, notification) => {
+                        drop(notification);
+                        target.cwd
+                    },
+                    other => panic!("expected a session switch, got {other:?}"),
+                }
+            });
+            run_plugin_command(&mut env, command);
+            assert_eq!(listen.join().unwrap(), Some(directory));
+        }
+    }
+
+    #[test]
     fn failed_worktree_commands_are_traced_and_logged_once() {
         use crate::plugins::error_log::PluginErrorLogs;
         use tessera_utils::diagnostics::{ApiCommandOutcome, PluginErrorKind};
@@ -7198,19 +7386,30 @@ mod answer_tests {
                 PluginCommand::CreateWorktreeSession {
                     branch: "private-branch".into(),
                 },
+                PluginCommand::CreateWorktreeSessionInBackground {
+                    branch: "private-branch".into(),
+                },
                 PluginCommand::ListRelatedWorktreeSessions,
             ] {
                 let mut env = crate::plugins::plugin_tests::plugin_env_with_permissions(&[
                     PermissionType::ReadApplicationState,
                     PermissionType::ChangeApplicationState,
                 ]);
-                // No screen channel: fail before accessing the worktree store.
-                let expected_error = current_worktree_source(&env).unwrap_err();
+                // The host has neither a server nor a screen sender.
+                let expected_error = match command {
+                    PluginCommand::CreateWorktreeSession { .. }
+                    | PluginCommand::CreateWorktreeSessionInBackground { .. } => {
+                        "Could not submit the worktree checkout: failed to get server sender".into()
+                    },
+                    _ => current_worktree_source(&env).unwrap_err(),
+                };
                 env.api_trace.set_redacting(redact);
                 env.api_trace.set_active(true);
                 run_plugin_command(&mut env, command);
                 match &*env.response.borrow() {
-                    HostResponse::Worktree(Err(error)) | HostResponse::Worktrees(Err(error)) => {
+                    HostResponse::Worktree(Err(error))
+                    | HostResponse::Worktrees(Err(error))
+                    | HostResponse::WorktreeCreation(Err(error)) => {
                         assert_eq!(error, &expected_error);
                     },
                     response => panic!("expected the original worktree error, got {response:?}"),

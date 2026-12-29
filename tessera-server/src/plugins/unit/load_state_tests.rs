@@ -61,6 +61,7 @@ fn bridge_sending_to(plugin_dir: &Path, senders: ThreadSenders) -> NativeBridge 
         crate::plugins::NativeBridgeSettings {
             path_to_default_shell: "/bin/sh".into(),
             tessera_cwd: plugin_dir.to_path_buf(),
+            session_cwd: plugin_dir.to_path_buf(),
             session_env_vars: Default::default(),
             default_shell: None,
             layout_dir: None,

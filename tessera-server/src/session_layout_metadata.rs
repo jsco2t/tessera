@@ -132,7 +132,12 @@ impl SessionLayoutMetadata {
             || self.tabs.iter().any(|tab| {
                 tab.tiled_panes
                     .iter()
-                    .any(|pane| pane.stack_orientation.is_some())
+                    .chain(tab.floating_panes.iter())
+                    .any(|pane| {
+                        pane.stack_orientation.is_some()
+                            || pane.name_follows_layout
+                            || pane.title_was_edited
+                    })
             })
         {
             return true;
@@ -566,6 +571,7 @@ impl From<PaneLayoutMetadata> for PaneLayoutManifest {
             cwd: val.cwd,
             is_borderless: val.is_borderless,
             title: val.title,
+            name_follows_layout: val.name_follows_layout,
             is_focused: val.is_focused,
             pane_contents: val.pane_contents,
             default_fg: val.default_fg,
@@ -596,6 +602,8 @@ pub struct PaneLayoutMetadata {
     cwd: Option<PathBuf>,
     is_borderless: bool,
     title: Option<String>,
+    name_follows_layout: bool,
+    title_was_edited: bool,
     is_focused: bool,
     pane_contents: Option<String>,
     focused_clients: Vec<ClientId>,
@@ -627,6 +635,8 @@ impl PaneLayoutMetadata {
             cwd: None,
             is_borderless,
             title,
+            name_follows_layout: false,
+            title_was_edited: false,
             is_focused,
             pane_contents,
             focused_clients,
@@ -642,6 +652,14 @@ impl PaneLayoutMetadata {
         stack_orientation: Option<StackListOrientation>,
     ) -> Self {
         self.stack_orientation = stack_orientation;
+        self
+    }
+    pub fn with_name_follows_layout(mut self, name_follows_layout: bool) -> Self {
+        self.name_follows_layout = name_follows_layout;
+        self
+    }
+    pub fn with_edited_title(mut self, title_was_edited: bool) -> Self {
+        self.title_was_edited = title_was_edited;
         self
     }
     pub fn with_attention_flags(mut self, attention_muted: bool, ignore_output: bool) -> Self {
@@ -849,6 +867,26 @@ mod tests {
             metadata.tabs[0].name = Some("Renamed project".to_owned());
             assert!(metadata.is_dirty(), "the tab rename needs a periodic save");
         }
+    }
+
+    #[test]
+    fn periodic_save_detects_an_edited_pane_title_without_any_layout_changes() {
+        let layout =
+            Layout::from_kdl(r#"layout { pane name="Startup"; }"#, None, None, None).unwrap();
+        let mut metadata = SessionLayoutMetadata::new(Box::new(layout));
+        metadata.default_shell = Some(PathBuf::from("bash"));
+        let mut pane = make_command_pane(1, "bash", vec![]);
+        pane.title = Some("Startup".to_owned());
+        metadata.add_tab("Tab #1".to_owned(), true, false, vec![pane], vec![]);
+        assert!(!metadata.is_dirty(), "the startup title is unchanged");
+
+        let pane = &mut metadata.tabs[0].tiled_panes[0];
+        pane.title = None;
+        pane.title_was_edited = true;
+        assert!(
+            metadata.is_dirty(),
+            "clearing the title needs a periodic save"
+        );
     }
 
     #[test]

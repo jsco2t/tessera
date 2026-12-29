@@ -2,8 +2,9 @@ use super::interaction::{Gesture, Outcome, Target};
 use super::layout::{self, DisplayRow};
 use super::model::{self, HelpEntry};
 use super::state::{automatic_mode, Visit};
-use crate::Role;
+use crate::{sidebar::SidebarActions, Role};
 use std::collections::{BTreeMap, BTreeSet};
+use tessera_tile::prelude::sidebar_keys::{self, LocalShortcut, SidebarNavigation};
 use tessera_tile::prelude::*;
 
 pub const ROLE: &str = "contextual-help";
@@ -33,7 +34,7 @@ struct Client {
     visit: Visit,
     keybinds: Option<KeybindsVec>,
     entries: Vec<HelpEntry>,
-    sidebar_actions: Option<(bool, bool)>,
+    sidebar_actions: Option<SidebarActions>,
     rows: Vec<DisplayRow>,
     size: (usize, usize),
     viewport: (usize, usize),
@@ -80,12 +81,12 @@ impl ContextualHelp {
             if focused && state.visit.mode == InputMode::Tmux && state.visit.slot.is_some() {
                 state.visit.saw_sidebar_focus = true;
             }
-            state.sidebar_actions = focused.then_some((false, false));
+            state.sidebar_actions = focused.then_some(SidebarActions::default());
             Self::rebuild(state);
         }
         self.sync(client, now);
     }
-    pub fn set_sidebar_actions(&mut self, client: ClientId, availability: (bool, bool)) -> bool {
+    pub fn set_sidebar_actions(&mut self, client: ClientId, availability: SidebarActions) -> bool {
         let focused = self.sidebar_clients.contains(&client);
         if let Some(state) = self.clients.get_mut(&client) {
             let actions = focused.then_some(availability);
@@ -97,7 +98,6 @@ impl ContextualHelp {
         }
         false
     }
-    #[cfg(test)]
     pub fn sidebar_focused(&self, client: ClientId) -> bool {
         self.sidebar_clients.contains(&client)
     }
@@ -230,66 +230,87 @@ impl ContextualHelp {
     }
 
     fn rebuild(client: &mut Client) {
-        let tmux_sidebar = client.visit.mode == InputMode::Tmux && client.sidebar_actions.is_some();
-        client.entries = client
+        let mode = client.visit.mode;
+        let bindings = client
             .keybinds
             .as_ref()
-            .and_then(|modes| modes.iter().find(|(mode, _)| *mode == client.visit.mode))
-            .map(|(_, bindings)| model::discover(bindings, tmux_sidebar))
+            .and_then(|modes| modes.iter().find(|(bound_mode, _)| *bound_mode == mode))
+            .map(|(_, bindings)| bindings.as_slice())
             .unwrap_or_default();
-        if client.visit.mode == InputMode::Normal {
-            if let Some((rename, create)) = client.sidebar_actions {
-                client.entries.clear();
-                for (key, label) in [
-                    (BareKey::Tab, "Select next session (wraps)"),
-                    (BareKey::Enter, "Activate selected session, tab or pane"),
-                ] {
-                    let key = KeyWithModifier::new(key);
-                    if client
-                        .keybinds
-                        .as_ref()
-                        .and_then(|modes| modes.iter().find(|(mode, _)| *mode == InputMode::Normal))
-                        .is_some_and(|(_, bindings)| {
-                            bindings.iter().any(|(bound_key, _)| bound_key == &key)
-                        })
-                    {
-                        continue;
-                    }
-                    client.entries.push(HelpEntry {
-                        keys: vec![key],
-                        actions: vec![],
-                        label: label.into(),
-                        category: model::Category::Session,
-                    });
-                }
-                for (available, key, label, category) in [
-                    (
-                        rename,
-                        'r',
-                        "Rename selected session, tab or pane",
-                        model::Category::Session,
-                    ),
-                    (
-                        create,
-                        'c',
-                        "Create tab in selected session",
-                        model::Category::Creation,
-                    ),
-                ] {
-                    if available {
-                        client.entries.push(HelpEntry {
-                            keys: vec![KeyWithModifier::new(BareKey::Char(key))],
-                            actions: vec![],
-                            label: label.into(),
-                            category,
-                        });
-                    }
-                }
-            }
-        }
+        client.entries = match client.sidebar_actions.as_ref() {
+            Some(availability) if matches!(mode, InputMode::Normal | InputMode::Tmux) => {
+                Self::sidebar_entries(mode, bindings, availability)
+            },
+            _ => model::discover(bindings, false),
+        };
         client.scroll = 0;
         client.gesture.cancel();
         client.dirty = true;
+    }
+
+    fn sidebar_entries(
+        mode: InputMode,
+        bindings: &[(KeyWithModifier, Vec<actions::Action>)],
+        availability: &SidebarActions,
+    ) -> Vec<HelpEntry> {
+        let mut entries = if mode == InputMode::Tmux {
+            model::discover(bindings, true)
+        } else {
+            SidebarNavigation::ALL
+                .into_iter()
+                .flat_map(SidebarNavigation::key_hints)
+                .filter(|(key, _)| availability.collapse.as_ref() != Some(key))
+                .chain(
+                    availability
+                        .collapse
+                        .iter()
+                        .map(|key| (key.clone(), "Toggle sidebar width")),
+                )
+                .filter(|(key, _)| {
+                    sidebar_keys::overrides_normal_binding(key)
+                        || !bindings.iter().any(|(bound, _)| bound == key)
+                })
+                .fold(Vec::<HelpEntry>::new(), |mut entries, (key, label)| {
+                    if let Some(entry) = entries.iter_mut().find(|entry| entry.label == label) {
+                        entry.keys.push(key);
+                    } else {
+                        entries.push(Self::sidebar_entry(key, label));
+                    }
+                    entries
+                })
+        };
+        for shortcut in LocalShortcut::ALL {
+            let available = match shortcut {
+                LocalShortcut::Rename | LocalShortcut::Close => availability.rename_or_close,
+                LocalShortcut::NewTab => availability.new_tab,
+                LocalShortcut::NewPane => availability.new_pane,
+                _ => true,
+            };
+            let key = shortcut.key();
+            if mode == InputMode::Normal && availability.collapse.as_ref() == Some(&key) {
+                continue;
+            }
+            let overrides_local = bindings.iter().any(|(bound, actions)| {
+                *bound == key
+                    && match mode {
+                        InputMode::Normal => !sidebar_keys::overrides_normal_binding(bound),
+                        _ => sidebar_keys::tmux_binding_label(bound, actions).is_some(),
+                    }
+            });
+            if available && !overrides_local {
+                entries.push(Self::sidebar_entry(key, shortcut.label()));
+            }
+        }
+        entries
+    }
+
+    fn sidebar_entry(key: KeyWithModifier, label: &str) -> HelpEntry {
+        HelpEntry {
+            keys: vec![key],
+            actions: vec![],
+            label: label.to_owned(),
+            category: model::Category::Sidebar,
+        }
     }
 
     fn delay(&self, client: ClientId, retain_open: bool) -> Option<u64> {
@@ -510,6 +531,16 @@ impl ContextualHelp {
         }
         client.gesture.cancel();
         self.sync(client_id, now);
+    }
+
+    pub fn show(&mut self, client_id: ClientId, now: u64) {
+        if self.enabled(client_id) {
+            let client = self.clients.get_mut(&client_id).unwrap();
+            client.visit.manual = true;
+            client.visit.suppressed = false;
+            client.visit.due = None;
+            self.sync(client_id, now);
+        }
     }
 
     pub fn pipe(&mut self, message: &PipeMessage, context: EventContext, now: u64) -> bool {
@@ -1535,10 +1566,10 @@ mod tests {
             help.clients[&1].entries[0].category,
             model::Category::Sidebar
         );
-        assert_eq!(
-            help.clients[&1].entries[1].category,
-            model::Category::Navigation
-        );
+        assert!(help.clients[&1]
+            .entries
+            .iter()
+            .all(|entry| entry.category == model::Category::Sidebar));
         assert_eq!(
             help.clients[&2].entries[0].category,
             model::Category::Navigation
@@ -1601,10 +1632,10 @@ mod tests {
         help.set_sidebar_focused(1, true, 3);
         let entries = &help.clients[&1].entries;
         for (chord, label, clickable) in [
-            ("Ctrl y", "Select next sidebar item", true),
-            ("Alt Right", "Focus content pane", true),
+            ("Ctrl y", "Select next sidebar item", false),
+            ("Alt Right", "Focus content pane", false),
             ("Alt Enter", "Activate selected sidebar item", false),
-            ("Esc", "Enter Normal mode", true),
+            ("Esc", "Return to Normal mode", false),
         ] {
             let key = chord.parse().unwrap();
             let matches: Vec<_> = entries
@@ -1670,14 +1701,89 @@ mod tests {
     }
 
     #[test]
+    fn showing_sidebar_help_preserves_pending_and_visible_visits() {
+        let mut help = setup(100);
+        help.set_sidebar_focused(1, true, 1);
+        help.update(&mode(InputMode::Tmux), context(1), 2);
+        assert!(help.clients[&1].visit.due.is_some());
+        help.show(1, 3);
+        let configuration = open(&mut help);
+        help.show(1, 4);
+        assert!(help.clients[&1].visit.pending);
+        assert!(help.take_effects().is_empty());
+        attach(&mut help, configuration, 20);
+        help.show(1, 5);
+        assert_eq!(help.clients[&1].visit.slot, Some(20));
+        assert!(help.take_effects().is_empty());
+        help.toggle(1, 6);
+        assert!(help.clients[&1].visit.suppressed);
+        help.take_effects();
+        help.show(1, 7);
+        open(&mut help);
+    }
+
+    #[test]
+    fn normal_sidebar_help_shows_the_configured_width_key_instead_of_the_default() {
+        for key in [
+            LocalShortcut::NewSession.key(),
+            LocalShortcut::ShowHelp.key(),
+        ] {
+            let entries = ContextualHelp::sidebar_entries(
+                InputMode::Normal,
+                &[],
+                &SidebarActions {
+                    collapse: Some(key.clone()),
+                    ..Default::default()
+                },
+            );
+            let matching: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.keys.contains(&key))
+                .collect();
+            assert_eq!(matching.len(), 1);
+            assert_eq!(matching[0].label, "Toggle sidebar width");
+        }
+    }
+
+    #[test]
+    fn sidebar_width_key_on_shift_space_takes_precedence_over_a_normal_binding() {
+        let key = LocalShortcut::ShowHelp.key();
+        let entries = ContextualHelp::sidebar_entries(
+            InputMode::Normal,
+            &[(key.clone(), vec![Action::NoOp])],
+            &SidebarActions {
+                collapse: Some(key.clone()),
+                ..Default::default()
+            },
+        );
+        let matching: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.keys.contains(&key))
+            .collect();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(matching[0].label, "Toggle sidebar width");
+    }
+
+    #[test]
     fn sidebar_focus_preserves_configured_modes_and_independent_clients() {
         let mut help = setup(0);
         help.set_sidebar_focused(1, true, 1);
-        help.set_sidebar_actions(1, (true, true));
+        help.set_sidebar_actions(
+            1,
+            SidebarActions {
+                rename_or_close: true,
+                new_tab: true,
+                new_pane: true,
+                ..Default::default()
+            },
+        );
         help.toggle(1, 2);
         let configuration = open(&mut help);
         attach(&mut help, configuration, 20);
-        assert_eq!(help.clients[&1].entries.len(), 4);
+        assert!(help.clients[&1]
+            .entries
+            .iter()
+            .any(|entry| entry.label == "Create pane in selected tab"));
         assert!(help.clients[&1]
             .entries
             .iter()
@@ -1694,11 +1800,10 @@ mod tests {
             3,
         );
         help.update(&mode(InputMode::Tmux), context(1), 4);
-        assert_eq!(help.clients[&1].entries.len(), 1);
-        assert_eq!(
-            help.clients[&1].entries[0].keys[0].bare_key,
-            BareKey::Char('x')
-        );
+        assert!(!help.clients[&1].entries.iter().any(|entry| entry
+            .keys
+            .iter()
+            .any(|key| key.bare_key == BareKey::Char('x'))));
         help.update(
             &Event::TabUpdate(vec![TabInfo {
                 position: 0,
@@ -1712,9 +1817,15 @@ mod tests {
         assert!(help.enabled(2));
         assert!(!help.sidebar_focused(2));
         help.update(&mode(InputMode::Normal), context(1), 7);
-        assert_eq!(help.clients[&1].entries.len(), 4);
-        help.set_sidebar_actions(1, (false, false));
-        assert_eq!(help.clients[&1].entries.len(), 2);
+        assert!(help.clients[&1]
+            .entries
+            .iter()
+            .any(|entry| entry.label == "Create pane in selected tab"));
+        help.set_sidebar_actions(1, SidebarActions::default());
+        assert!(!help.clients[&1]
+            .entries
+            .iter()
+            .any(|entry| entry.label == "Create pane in selected tab"));
         help.set_sidebar_focused(1, false, 8);
         assert!(help.clients[&1].sidebar_actions.is_none());
     }
@@ -1722,7 +1833,7 @@ mod tests {
     fn tab_session_help_explains_selection_and_enter_activation() {
         let mut help = setup(0);
         help.set_sidebar_focused(1, true, 1);
-        help.set_sidebar_actions(1, (false, false));
+        help.set_sidebar_actions(1, SidebarActions::default());
         help.toggle(1, 2);
         let entries = &help.clients[&1].entries;
         assert!(entries

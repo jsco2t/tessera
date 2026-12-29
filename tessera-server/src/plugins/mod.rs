@@ -26,12 +26,11 @@ use std::{
 use crate::diagnostics::DiagnosticsReplyTo;
 use crate::panes::PaneId;
 use crate::route::NotificationEnd;
-use crate::screen::ScreenInstruction;
+use crate::screen::{LayoutOverrideSettings, ScreenInstruction, TabOverrideTarget};
 use crate::session_layout_metadata::SessionLayoutMetadata;
 use crate::{pty::PtyInstruction, thread_bus::Bus, ClientId, ServerInstruction, SharedKeybinds};
 use tessera_utils::data::PaneRenderReport;
 use tessera_utils::diagnostics::DiagnosticsReport;
-use tessera_utils::input::layout::TabLayoutInfo;
 
 pub use native_bridge::PluginRenderAsset;
 use native_bridge::{NativeBridge, PipePopupRoute};
@@ -124,9 +123,8 @@ pub enum PluginInstruction {
     OverrideLayout(
         Option<PathBuf>,        // cwd
         Option<TerminalAction>, // default_shell
-        Vec<TabLayoutInfo>,     // layouts for each tab
-        bool,                   // retain_existing_terminal_panes
-        bool,                   // retain_existing_plugin_panes
+        Vec<TabOverrideTarget>,
+        LayoutOverrideSettings,
         ClientId,
         Option<NotificationEnd>,
     ),
@@ -440,6 +438,7 @@ pub(crate) fn plugin_thread_main(
     let crate::plugins::NativeBridgeSettings {
         path_to_default_shell,
         tessera_cwd,
+        session_cwd,
         session_env_vars,
         default_shell,
         layout_dir,
@@ -466,6 +465,7 @@ pub(crate) fn plugin_thread_main(
         crate::plugins::NativeBridgeSettings {
             path_to_default_shell,
             tessera_cwd: tessera_cwd.clone(),
+            session_cwd,
             session_env_vars,
             default_shell,
             layout_dir,
@@ -919,8 +919,7 @@ pub(crate) fn plugin_thread_main(
                 cwd,
                 default_shell,
                 tab_layouts,
-                retain_existing_terminal_panes,
-                retain_existing_plugin_panes,
+                settings,
                 client_id,
                 completion_tx,
             ) => {
@@ -936,7 +935,8 @@ pub(crate) fn plugin_thread_main(
                 // 2. Process each tab layout
                 let mut tab_layouts_with_plugin_ids = Vec::new();
 
-                for mut tab_layout_info in tab_layouts {
+                for mut target in tab_layouts {
+                    let tab_layout_info = &mut target.layout;
                     // Populate plugin aliases in layouts
                     tab_layout_info
                         .tiled_layout
@@ -976,7 +976,7 @@ pub(crate) fn plugin_thread_main(
                             match native_bridge.load_plugin(
                                 &run_plugin,
                                 crate::plugins::native_bridge::PluginLoadOptions {
-                                    tab_index: Some(tab_layout_info.tab_index),
+                                    tab_index: Some(target.tab_id),
                                     size,
                                     cwd,
                                     skip_cache,
@@ -1002,7 +1002,7 @@ pub(crate) fn plugin_thread_main(
                     }
 
                     // Pair this tab's layout with its plugin IDs
-                    tab_layouts_with_plugin_ids.push((tab_layout_info, plugin_ids));
+                    tab_layouts_with_plugin_ids.push((target, plugin_ids));
                 }
 
                 // 3. Send to pty thread with all tab layouts and their plugin IDs
@@ -1010,8 +1010,7 @@ pub(crate) fn plugin_thread_main(
                     cwd,
                     default_shell,
                     tab_layouts_with_plugin_ids,
-                    retain_existing_terminal_panes,
-                    retain_existing_plugin_panes,
+                    settings,
                     client_id,
                     completion_tx,
                 )));

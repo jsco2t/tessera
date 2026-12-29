@@ -26,10 +26,10 @@ selects the first session. With one session it stays on that session; with none 
 stays on Status. Tab changes only your selection: press Enter to activate it.
 Each attached client keeps its own selection.
 
-These local keys apply when the key reaches the focused sidebar. Configured global
-or mode bindings take precedence; Tmux mode keeps its configured keys. Tab in a
-terminal pane retains its application behavior. Rename prompts, text-entry modes
-and modal dialogs keep their existing input handling.
+These local navigation keys apply when the key reaches the focused sidebar.
+Configured Normal and Locked bindings take precedence. Tab in a terminal pane
+retains its application behavior. Rename prompts, text-entry modes and modal
+dialogs keep their existing input handling.
 
 Enter on a session, tab, or pane moves focus to that destination. Enter on the
 Status action opens the full session manager on its Status tab, including when
@@ -39,35 +39,57 @@ sidebar. Navigating alone does not open a tooltip.
 The `initial_view "inbox"` configuration value opens Status directly, even
 when attention tracking is disabled.
 
-In Normal mode while the sidebar has keyboard focus, `r` opens a rename prompt for
-the selected live session, tab, or pane. Enter confirms and Esc cancels. The prompt
-identifies the target and starts with its current name; it also works from the
-collapsed rail, where session and tab rows are available. `c` creates a new tab in
-the selected session, or in the owning session of a selected tab or pane, without
-moving focus out of the sidebar. Other live sessions can be managed this way too.
-Status and unavailable entries cannot be renamed or receive new tabs. Older session
-metadata without a stable session identity must refresh before these actions are
-available.
+## Manage sessions, tabs, and panes
+
+These stock shortcuts apply with sidebar focus in Normal or TMUX mode.
+
+| Key | Action |
+| --- | --- |
+| **n** | Start a new session in the hosting session's startup directory with an automatically generated name. |
+| **Ctrl+g** | Enter a branch suffix and start a Git worktree session under the session hosting the sidebar. |
+| **c** | Create a tab in the session that owns the selected row. |
+| **p** | Create a tiled content pane in the selected tab or the tab that owns the selected pane. |
+| **r** | Rename the selected live session, tab, or pane. |
+| **d** | Ask to close the selected live session, tab, or pane. |
+| **Shift+Space** | Show the available shortcuts in the current mode. |
+
+Worktree creation requires Git and a hosting session started in a non-bare
+repository with at least one commit. See the [Git worktree guide](git-worktrees.md).
+By default, **Shift+Space** opens help even if your Normal keymap binds it.
+Custom Normal bindings take precedence over the other management shortcuts.
+A custom `toggle_key` takes precedence over sidebar-local shortcuts in Normal
+mode, including **Shift+Space** when you assign it to the width toggle.
+
+Creating a tab or pane keeps keyboard focus in the sidebar. You can target a tab
+in another live session from the same sidebar. Rename opens with the target's
+current name. Press Enter to confirm a rename or close, or Esc to cancel.
+Status and unavailable entries cannot receive selection-based commands. A session
+must publish its stable identity. Creating a pane, renaming, and closing also
+require a current session manifest. If a session restarts while a prompt is open,
+select the item again.
 
 If Tessera cannot confirm a change, reopen help to refresh the session information
 before trying again. The original change may already have completed.
 
-Press **Ctrl+Shift+Space** while focused in the sidebar to see its available
-Tab, Enter, `r` and `c` shortcuts. Help does not take keyboard focus. Entering Tmux mode
-uses that mode's configured shortcuts and help instead; the sidebar-local shortcuts
-resume when you return to Normal mode. Outside the sidebar, these letters keep their
-normal application or configured keybinding behavior.
+In TMUX mode, **j** or **Down** selects the next item, **k** or **Up** selects
+the previous item, **l** or **Right** returns to content, and **Enter** activates
+the selection. These stock bindings return to Normal mode after running.
+Press **Esc** to return to Normal mode without running a sidebar action.
+Custom bindings for these approved actions take precedence over an overlapping
+sidebar key. The ordinary TMUX shortcuts for pane splits and other terminal
+commands resume when focus returns to a content pane.
 
-In TMUX mode, **Sidebar shortcuts** use the active keymap. With the stock
-bindings, press **Ctrl+Space**, then **j** or **Down** to select the next item,
-**k** or **Up** to select the previous item, **l** or **Right** to return to
-content, or **Enter** to activate the selection.
+Help keeps keyboard focus in the sidebar. If your terminal sends **Shift+Space**
+as **Space**, use the stock **Ctrl+Shift+Space** toggle or
+[configure a different help key](contextual-keybinding-help.md#configuration).
 
 When you start a global tab, pane, or session rename from content, a small editing
 cue identifies the target and shows the proposed name. An empty name shows
 `Enter name...`. The cue stays visible even with a collapsed sidebar or hidden
 pane frames and does not take keyboard focus. Enter confirms; your configured
 Esc or Ctrl-C cancellation restores the original name.
+
+## Status and row indicators
 
 The framed panel has a full-width mode header using the same mode colors as the
 horizontal bars. Its `‹` control collapses the sidebar. The Status action has a `›`
@@ -268,5 +290,7 @@ The sidebar groups running worktree sessions beneath their parent session. The
 expanded sidebar marks them with a `[wt]` indicator. The relationship survives
 parent renaming. If the parent is unavailable, the expanded sidebar shows its
 recorded name next to the worktree session. In the Session Manager’s **Sessions**
-tab, press **Ctrl+g** to create, open or remove worktrees.
+tab, press **Ctrl+g** to create, open or remove worktrees. Closing a live worktree
+session from the sidebar stops the session and preserves its managed worktree and
+branch.
 [Learn more about worktree sessions](git-worktrees.md).

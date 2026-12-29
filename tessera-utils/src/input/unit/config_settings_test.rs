@@ -24,6 +24,8 @@ fn every_option_set() -> Options {
         default_mode: Some(InputMode::Locked),
         default_shell: Some(PathBuf::from("/bin/fish")),
         default_cwd: Some(PathBuf::from("/tmp/work")),
+        worktree_dir: Some("$HOME/worktrees".to_owned()),
+        default_pane_name: Some("shell{n:02}".to_owned()),
         default_layout: Some(PathBuf::from("compact")),
         layout_dir: Some(PathBuf::from("/tmp/layouts")),
         theme_dir: Some(PathBuf::from("/tmp/themes")),

@@ -244,6 +244,9 @@ impl Screen {
             return None;
         }
         let tab = self.get_active_tab(client_id).ok()?;
+        if current_mode == InputMode::Tmux && tab.focused_sidebar_id(client_id).is_some() {
+            return None;
+        }
         if !tab
             .popup_plugin_ids_for_client(client_id)
             .contains(&popup_id)

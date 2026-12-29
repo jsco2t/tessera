@@ -3,6 +3,7 @@ source: tessera-utils/src/kdl/mod.rs
 expression: serialized
 ---
 name "my session name"
+runtime_id "runtime-id"
 tabs {
     tab {
         position 0

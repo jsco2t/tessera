@@ -252,4 +252,6 @@ never degrade to ordinary name-based session creation. Contract1 clients could
 ignore that new intent, so their socket namespace remains separate. Existing
 contract1 sessions and data are preserved and remain usable with the matching
 older binary. New clients use contract2, including custom socket-directory roots.
-Worktree working copies and custody live in non-versioned durable user data.
+Worktree custody lives in non-versioned durable user data. Working copies use
+that directory by default. See [Checkout directory](git-worktrees.md#checkout-directory)
+to configure a different location.

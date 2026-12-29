@@ -720,6 +720,7 @@ message SessionManifest {
   uint64 creation_time = 12;
   bool attention_muted = 13;
   optional string session_id = 15;
+  optional string runtime_id = 16;
 }
 
 message ClientTabHistory {

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const PEER_REPLY_TIMEOUT: Duration = Duration::from_millis(700);
 pub const PEER_ACTION_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -169,6 +169,10 @@ pub fn send_actions_to_session_path(
         loop {
             match link.recv(PEER_ACTION_TIMEOUT)? {
                 ServerToClientMsg::UnblockInputThread => break,
+                ServerToClientMsg::LogError { lines } if !lines.is_empty() => {
+                    let _ = link.send(ClientToServerMsg::ClientExited);
+                    return Err(lines.join("\n"));
+                },
                 ServerToClientMsg::Exit { .. } | ServerToClientMsg::LogError { .. } => {
                     let _ = link.send(ClientToServerMsg::ClientExited);
                     return Err("The session refused the request".to_owned());
@@ -257,10 +261,18 @@ struct RemoteActionQueue {
     generation: u64,
 }
 
-#[derive(Debug, Default)]
-struct RemoteActionBatch {
-    actions: Vec<Action>,
-    completions: Vec<Sender<Result<(), String>>>,
+#[derive(Debug)]
+enum RemoteActionBatch {
+    Actions {
+        actions: Vec<Action>,
+        completion: Option<Sender<Result<(), String>>>,
+    },
+    Manage {
+        runtime_id: Option<String>,
+        action: Option<Box<Action>>,
+        deadline: Instant,
+        completion: Sender<Result<(), String>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -279,12 +291,20 @@ impl RemoteActions {
     pub fn send(&mut self, session_name: &str, actions: Vec<Action>) {
         self.send_target(
             RemoteActionTarget::Name(session_name.to_owned()),
-            actions,
-            None,
+            RemoteActionBatch::Actions {
+                actions,
+                completion: None,
+            },
         );
     }
     pub fn send_to_path(&mut self, socket_path: PathBuf, actions: Vec<Action>) {
-        self.send_target(RemoteActionTarget::SocketPath(socket_path), actions, None);
+        self.send_target(
+            RemoteActionTarget::SocketPath(socket_path),
+            RemoteActionBatch::Actions {
+                actions,
+                completion: None,
+            },
+        );
     }
     pub fn send_to_path_with_result(
         &mut self,
@@ -294,21 +314,33 @@ impl RemoteActions {
         let (sender, receiver) = channel();
         self.send_target(
             RemoteActionTarget::SocketPath(socket_path),
-            actions,
-            Some(sender),
+            RemoteActionBatch::Actions {
+                actions,
+                completion: Some(sender),
+            },
         );
         receiver
     }
-    fn send_target(
+    pub fn manage_path_with_result(
         &mut self,
-        target: RemoteActionTarget,
-        actions: Vec<Action>,
-        completion: Option<Sender<Result<(), String>>>,
-    ) {
-        let actions = RemoteActionBatch {
-            actions,
-            completions: completion.into_iter().collect(),
-        };
+        socket_path: PathBuf,
+        runtime_id: Option<String>,
+        action: Option<Action>,
+        timeout: Duration,
+    ) -> Receiver<Result<(), String>> {
+        let (sender, receiver) = channel();
+        self.send_target(
+            RemoteActionTarget::SocketPath(socket_path),
+            RemoteActionBatch::Manage {
+                runtime_id,
+                action: action.map(Box::new),
+                deadline: Instant::now() + timeout,
+                completion: sender,
+            },
+        );
+        receiver
+    }
+    fn send_target(&mut self, target: RemoteActionTarget, actions: RemoteActionBatch) {
         let Ok(mut queues) = self.queues.lock() else {
             return;
         };
@@ -376,7 +408,7 @@ fn remote_action_worker(
             .take()
             .map(Ok)
             .unwrap_or_else(|| receiver.recv_timeout(idle_exit));
-        let mut batch = match next {
+        let batch = match next {
             Ok(batch) => batch,
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
@@ -386,25 +418,57 @@ fn remote_action_worker(
                 }
             },
         };
-        // Untagged traffic can still share a connection. A request with a caller
-        // awaiting its result must retain its own acknowledgement boundary.
-        while batch.completions.is_empty() {
-            let Ok(more) = receiver.try_recv() else {
-                break;
-            };
-            if !more.completions.is_empty() {
-                pending = Some(more);
-                break;
-            }
-            batch.actions.extend(more.actions);
-        }
-        let result = match &target {
-            RemoteActionTarget::Name(name) => send_actions_to_session(name, batch.actions),
-            RemoteActionTarget::SocketPath(path) => {
-                send_actions_to_session_path(path, batch.actions)
+        let (result, completion) = match batch {
+            RemoteActionBatch::Actions {
+                mut actions,
+                completion,
+            } => {
+                // Untagged actions can share a connection. Acknowledged requests
+                // and session shutdown each keep their own dispatch boundary.
+                while completion.is_none() {
+                    match receiver.try_recv() {
+                        Ok(RemoteActionBatch::Actions {
+                            actions: more,
+                            completion: None,
+                        }) => {
+                            actions.extend(more);
+                        },
+                        Ok(next) => {
+                            pending = Some(next);
+                            break;
+                        },
+                        Err(_) => break,
+                    }
+                }
+                let result = match &target {
+                    RemoteActionTarget::Name(name) => send_actions_to_session(name, actions),
+                    RemoteActionTarget::SocketPath(path) => {
+                        send_actions_to_session_path(path, actions)
+                    },
+                };
+                (result, completion)
+            },
+            RemoteActionBatch::Manage {
+                runtime_id,
+                action,
+                deadline,
+                completion,
+            } => {
+                let result = match &target {
+                    RemoteActionTarget::SocketPath(path) => dispatch_session_management(
+                        path,
+                        runtime_id,
+                        action.map(|action| *action),
+                        deadline,
+                    ),
+                    RemoteActionTarget::Name(_) => {
+                        Err("Managing a session requires its stable socket path".into())
+                    },
+                };
+                (result, Some(completion))
             },
         };
-        for completion in batch.completions {
+        if let Some(completion) = completion {
             let _ = completion.send(result.clone());
         }
         if let Err(e) = result {
@@ -417,6 +481,83 @@ fn remote_action_worker(
                 let _ = leave_queue(&queues, &target, generation, &receiver);
                 return;
             }
+        }
+    }
+}
+
+fn session_management_time_left(deadline: Instant) -> Result<Duration, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err("Timed out waiting for the session management request".to_owned())
+    } else {
+        Ok(remaining)
+    }
+}
+
+fn connect_for_session_management<T>(
+    deadline: Instant,
+    connect: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    session_management_time_left(deadline)?;
+    let link = connect()?;
+    // A Windows pipe pair can wait for the per-endpoint lock. Check again
+    // before sending anything so an expired request cannot reach a peer.
+    session_management_time_left(deadline)?;
+    Ok(link)
+}
+
+fn dispatch_session_management(
+    path: &Path,
+    runtime_id: Option<String>,
+    action: Option<Action>,
+    deadline: Instant,
+) -> Result<(), String> {
+    use std::io::ErrorKind;
+    let mut link = connect_for_session_management(deadline, || SessionLink::open_path(path))?;
+    let stopping = action.is_none();
+    let request = match (runtime_id, action) {
+        (Some(runtime_id), action) => {
+            ClientToServerMsg::ManageSessionInRuntime { runtime_id, action }
+        },
+        (None, Some(action)) => ClientToServerMsg::Action {
+            action,
+            terminal_id: None,
+            client_id: None,
+            is_cli_client: true,
+        },
+        (None, None) => ClientToServerMsg::KillSession,
+    };
+    session_management_time_left(deadline)?;
+    link.send(request)?;
+    loop {
+        match link.receiver.read_server_message_before(deadline) {
+            Ok(ServerToClientMsg::LogError { lines }) if !lines.is_empty() => {
+                return Err(lines.join("\n"));
+            },
+            Ok(ServerToClientMsg::UnblockInputThread) if !stopping => {
+                let _ = link.send(ClientToServerMsg::ClientExited);
+                return Ok(());
+            },
+            Ok(ServerToClientMsg::Exit { .. }) if stopping => return Ok(()),
+            Ok(ServerToClientMsg::Exit { .. } | ServerToClientMsg::LogError { .. }) => {
+                return Err("The session refused the request".into());
+            },
+            Ok(_) => {},
+            Err(error)
+                if stopping
+                    && matches!(
+                        error.kind(),
+                        ErrorKind::UnexpectedEof
+                            | ErrorKind::BrokenPipe
+                            | ErrorKind::ConnectionReset
+                    ) =>
+            {
+                return Ok(());
+            },
+            Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err("Timed out waiting for the session management request".into());
+            },
+            Err(error) => return Err(error.to_string()),
         }
     }
 }
@@ -521,12 +662,12 @@ mod tests {
         let (sender, receiver) = channel();
         let (completion_sender, completion_receiver) = channel();
         sender
-            .send(RemoteActionBatch {
+            .send(RemoteActionBatch::Actions {
                 actions: vec![Action::RenameTabById {
                     id: 42,
                     name: "renamed".into(),
                 }],
-                completions: vec![completion_sender],
+                completion: Some(completion_sender),
             })
             .unwrap();
         let queues = Arc::new(Mutex::new(HashMap::new()));
@@ -608,6 +749,84 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn session_management_close_waits_for_the_previous_action_reply() {
+        use interprocess::local_socket::{prelude::*, ListenerNonblockingMode};
+        use std::sync::mpsc::TryRecvError;
+
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("owner-id");
+        let listener = crate::consts::ipc_bind(&socket).unwrap();
+        listener
+            .set_nonblocking(ListenerNonblockingMode::Both)
+            .unwrap();
+        let accept = || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                match listener.accept() {
+                    Ok(stream) => {
+                        stream.set_nonblocking(false).unwrap();
+                        return stream;
+                    },
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(std::time::Instant::now() < deadline, "no request arrived");
+                        thread::sleep(Duration::from_millis(5));
+                    },
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            }
+        };
+        let mut remote = RemoteActions::default();
+        let rename = remote.send_to_path_with_result(socket.clone(), vec![Action::NoOp]);
+        let mut replies = IpcSenderWithContext::<ServerToClientMsg>::new(accept());
+        let mut requests: IpcReceiverWithContext<ClientToServerMsg> = replies.get_receiver();
+        requests
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert!(matches!(
+            requests.try_recv_client_msg().unwrap().0,
+            ClientToServerMsg::Action {
+                action: Action::NoOp,
+                ..
+            }
+        ));
+        let shutdown = remote.manage_path_with_result(socket, None, None, Duration::from_secs(2));
+        assert!(matches!(shutdown.try_recv(), Err(TryRecvError::Empty)));
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        replies
+            .send_server_msg(ServerToClientMsg::UnblockInputThread)
+            .unwrap();
+        assert_eq!(rename.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(()));
+
+        let mut request = IpcReceiverWithContext::<ClientToServerMsg>::new(accept());
+        request
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert!(matches!(
+            request.try_recv_client_msg().unwrap().0,
+            ClientToServerMsg::KillSession
+        ));
+        drop(request);
+        assert_eq!(
+            shutdown.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn session_management_drops_a_connection_opened_after_its_deadline() {
+        let wait = Duration::from_millis(30);
+        let deadline = Instant::now() + wait;
+        let result = connect_for_session_management(deadline, || {
+            thread::sleep(wait);
+            Ok(())
+        });
+        assert!(matches!(result, Err(error) if error.contains("Timed out")));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn session_management_queued_requests_keep_their_own_success_and_failure_results() {
         use interprocess::local_socket::{prelude::*, ListenerNonblockingMode};
         let directory = tempfile::tempdir().unwrap();
@@ -671,12 +890,12 @@ mod tests {
         let (second_sender, second_result) = channel();
         for (id, completion) in [(1, first_sender), (2, second_sender)] {
             sender
-                .send(RemoteActionBatch {
+                .send(RemoteActionBatch::Actions {
                     actions: vec![Action::RenameTabById {
                         id,
                         name: "new".into(),
                     }],
-                    completions: vec![completion],
+                    completion: Some(completion),
                 })
                 .unwrap();
         }
@@ -694,9 +913,9 @@ mod tests {
             Ok(()),
             "a later failed request must not change an earlier acknowledged result"
         );
-        assert!(second_result
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap()
-            .is_err());
+        assert_eq!(
+            second_result.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Err("second target disappeared".to_owned()),
+        );
     }
 }

@@ -35,6 +35,7 @@ message ClientToServerMsg {
     ClientPaneMirrorMsg pane_mirror = 35;
     AdoptSessionHistoryMsg adopt_session_history = 36;
     SubscribeToEventsMsg subscribe_to_events = 38;
+    ManageSessionInRuntimeMsg manage_session_in_runtime = 40;
   }
   reserved 14, 15;
 }
@@ -99,6 +100,14 @@ message ClientExitedMsg {
 
 message KillSessionMsg {
   // Empty message
+}
+
+message ManageSessionInRuntimeMsg {
+  string runtime_id = 1;
+  oneof command {
+    Action action = 2;
+    KillSessionMsg stop = 3;
+  }
 }
 
 message ConnStatusMsg {

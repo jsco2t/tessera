@@ -86,6 +86,12 @@ impl PluginConfig {
 pub const BARS_PLUGIN_NAME: &str = "bars";
 pub const SHARED_INSTANCE_KEY: &str = "instance";
 
+pub fn is_builtin_bar_url(url: &str) -> bool {
+    url.strip_prefix("tessera:").is_some_and(|tag| {
+        tag == BARS_PLUGIN_NAME || legacy_bars_role(tag).is_some() || retired_bars_role(tag)
+    })
+}
+
 impl RunPlugin {
     pub fn is_retired_bar(&self) -> bool {
         let role = self.configuration.inner().get("role").map(String::as_str);

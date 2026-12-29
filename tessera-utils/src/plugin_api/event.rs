@@ -1953,6 +1953,7 @@ impl TryFrom<SessionInfo> for ProtobufSessionManifest {
         Ok(ProtobufSessionManifest {
             name: session_info.name,
             session_id: session_info.session_id,
+            runtime_id: session_info.runtime_id,
             panes: protobuf_pane_manifests,
             tabs: session_info
                 .tabs
@@ -2076,6 +2077,7 @@ impl TryFrom<ProtobufSessionManifest> for SessionInfo {
         Ok(SessionInfo {
             name: protobuf_session_manifest.name,
             session_id: protobuf_session_manifest.session_id,
+            runtime_id: protobuf_session_manifest.runtime_id,
             tabs: protobuf_session_manifest
                 .tabs
                 .iter()
@@ -3773,6 +3775,7 @@ fn serialize_session_update_event_with_non_default_values() {
     let session_info_1 = SessionInfo {
         name: "session 1".to_owned(),
         session_id: None,
+        runtime_id: Some("runtime-1".to_owned()),
         tabs: tab_infos,
         panes: PaneManifest { panes },
         connected_clients: 2,
@@ -3805,6 +3808,7 @@ fn serialize_session_update_event_with_non_default_values() {
     let session_info_2 = SessionInfo {
         name: "session 2".to_owned(),
         session_id: None,
+        runtime_id: None,
         tabs: vec![],
         panes: PaneManifest {
             panes: HashMap::new(),

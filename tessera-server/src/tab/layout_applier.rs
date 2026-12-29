@@ -627,6 +627,9 @@ impl<'a> LayoutApplier<'a> {
                 styled_underlines: self.styled_underlines,
             },
         );
+        if layout.name_follows_layout {
+            new_plugin.set_generated_name(layout.name.as_deref().unwrap_or_default());
+        }
         if let Some(pane_initial_contents) = &layout.pane_initial_contents {
             new_plugin.handle_pty_bytes(pane_initial_contents.as_bytes().into());
             new_plugin.handle_pty_bytes("\n\r".as_bytes().into());
@@ -691,6 +694,9 @@ impl<'a> LayoutApplier<'a> {
                 styled_underlines: self.styled_underlines,
             },
         );
+        if floating_pane_layout.name_follows_layout {
+            new_pane.set_generated_name(floating_pane_layout.name.as_deref().unwrap_or_default());
+        }
         if let Some(pane_initial_contents) = &floating_pane_layout.pane_initial_contents {
             new_pane.handle_pty_bytes(pane_initial_contents.as_bytes().into());
             new_pane.handle_pty_bytes("\n\r".as_bytes().into());
@@ -751,6 +757,9 @@ impl<'a> LayoutApplier<'a> {
             None,
         )
         .with_grapheme_clusters(self.grapheme_clusters);
+        if floating_pane_layout.name_follows_layout {
+            new_pane.set_generated_name(floating_pane_layout.name.as_deref().unwrap_or_default());
+        }
         if let Some(pane_initial_contents) = &floating_pane_layout.pane_initial_contents {
             new_pane.handle_pty_bytes(pane_initial_contents.as_bytes().into());
             new_pane.handle_pty_bytes("\n\r".as_bytes().into());
@@ -839,6 +848,9 @@ impl<'a> LayoutApplier<'a> {
             notification_end,
         )
         .with_grapheme_clusters(self.grapheme_clusters);
+        if layout.name_follows_layout {
+            new_pane.set_generated_name(layout.name.as_deref().unwrap_or_default());
+        }
         if let Some(pane_initial_contents) = &layout.pane_initial_contents {
             new_pane.handle_pty_bytes(pane_initial_contents.as_bytes().into());
             new_pane.handle_pty_bytes("\n\r".as_bytes().into());

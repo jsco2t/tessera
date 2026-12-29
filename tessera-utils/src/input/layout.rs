@@ -191,10 +191,20 @@ impl RunPluginOrAlias {
         }
     }
     pub fn get_run_plugin(&self) -> Option<RunPlugin> {
+        self.resolved_plugin().cloned()
+    }
+    fn resolved_plugin(&self) -> Option<&RunPlugin> {
         match self {
-            RunPluginOrAlias::RunPlugin(run_plugin) => Some(run_plugin.clone()),
-            RunPluginOrAlias::Alias(plugin_alias) => plugin_alias.run_plugin.clone(),
+            RunPluginOrAlias::RunPlugin(run_plugin) => Some(run_plugin),
+            RunPluginOrAlias::Alias(plugin_alias) => plugin_alias.run_plugin.as_ref(),
         }
+    }
+    pub fn resolved_location(&self) -> Option<&RunPluginLocation> {
+        self.resolved_plugin().map(|plugin| &plugin.location)
+    }
+    pub fn is_builtin_bar(&self) -> bool {
+        self.resolved_location()
+            .is_some_and(|location| super::plugins::is_builtin_bar_url(&location.display()))
     }
     pub fn get_configuration(&self) -> Option<PluginUserConfiguration> {
         self.get_run_plugin().map(|r| r.configuration.clone())
@@ -874,6 +884,8 @@ impl FromStr for PercentOrFixed {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct FloatingPaneLayout {
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub name_follows_layout: bool,
     pub height: Option<PercentOrFixed>,
     pub width: Option<PercentOrFixed>,
     pub x: Option<PercentOrFixed>,
@@ -899,6 +911,7 @@ impl FloatingPaneLayout {
     pub fn new() -> Self {
         FloatingPaneLayout {
             name: None,
+            name_follows_layout: false,
             height: None,
             width: None,
             x: None,
@@ -936,6 +949,7 @@ impl From<&TiledPaneLayout> for FloatingPaneLayout {
     fn from(pane_layout: &TiledPaneLayout) -> Self {
         FloatingPaneLayout {
             name: pane_layout.name.clone(),
+            name_follows_layout: pane_layout.name_follows_layout,
             run: pane_layout.run.clone(),
             focus: pane_layout.focus,
             border_style: pane_layout.border_style,
@@ -950,6 +964,8 @@ impl From<&TiledPaneLayout> for FloatingPaneLayout {
 pub struct TiledPaneLayout {
     pub children_split_direction: SplitDirection,
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub name_follows_layout: bool,
     pub children: Vec<TiledPaneLayout>,
     pub split_size: Option<SplitSize>,
     pub run: Option<Run>,

@@ -451,6 +451,7 @@ pub(super) fn create_plugin_thread(
                 Box::default(),
                 crate::plugins::NativeBridgeSettings {
                     path_to_default_shell: default_shell,
+                    session_cwd: tessera_cwd.clone(),
                     tessera_cwd,
                     session_env_vars,
                     default_shell: default_shell_action,
@@ -537,6 +538,7 @@ fn create_plugin_thread_with_server_receiver(
                 Box::default(),
                 crate::plugins::NativeBridgeSettings {
                     path_to_default_shell: default_shell,
+                    session_cwd: tessera_cwd.clone(),
                     tessera_cwd,
                     session_env_vars,
                     default_shell: default_shell_action,
@@ -631,6 +633,7 @@ fn create_plugin_thread_with_pty_receiver(
                 Box::default(),
                 crate::plugins::NativeBridgeSettings {
                     path_to_default_shell: default_shell,
+                    session_cwd: tessera_cwd.clone(),
                     tessera_cwd,
                     session_env_vars,
                     default_shell: default_shell_action,
@@ -718,6 +721,7 @@ fn create_plugin_thread_with_background_jobs_receiver(
                 Box::default(),
                 crate::plugins::NativeBridgeSettings {
                     path_to_default_shell: default_shell,
+                    session_cwd: tessera_cwd.clone(),
                     tessera_cwd,
                     session_env_vars,
                     default_shell: default_shell_action,
@@ -15845,6 +15849,7 @@ fn plugin_env_without_read_pane_contents() -> super::plugin_map::PluginEnv {
         default_shell: None,
         layout_dir: None,
         plugin_cwd: dir.clone(),
+        session_cwd: dir.clone(),
         session_env_vars: BTreeMap::new(),
         input_pipes_to_unblock: Arc::new(Mutex::new(std::collections::HashSet::new())),
         input_pipes_to_block: Arc::new(Mutex::new(std::collections::HashSet::new())),

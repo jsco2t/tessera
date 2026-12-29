@@ -20,6 +20,7 @@ pub struct WorktreePanel {
     help_key: Option<BareKey>,
     help_scroll: Option<usize>,
     pub error: Option<String>,
+    pub pending_checkout: Option<tessera_tile::native::WorktreeCreationTicket>,
 }
 pub enum Action {
     Create(String),
@@ -92,6 +93,12 @@ impl WorktreePanel {
     }
 
     pub fn key(&mut self, key: &KeyWithModifier) -> Option<Action> {
+        if self.pending_checkout.is_some() {
+            if key.is_key_without_modifier(BareKey::Esc) {
+                self.close();
+            }
+            return None;
+        }
         self.selected = self.selected.min(self.records.len().saturating_sub(1));
         let plain = key.has_no_modifiers();
         if let Some(scroll) = self.help_scroll {
@@ -132,13 +139,13 @@ impl WorktreePanel {
             }
         } else {
             match key.bare_key {
-                BareKey::Esc => self.open=false,
+                BareKey::Esc => self.close(),
                 BareKey::Char('n') => { self.branch=Some(String::new()); self.error=None; },
                 BareKey::Up => self.selected=self.selected.saturating_sub(1),
                 BareKey::Down => self.selected=(self.selected+1).min(self.records.len().saturating_sub(1)),
                 BareKey::Enter => match self.records.get(self.selected) {
                     Some(record) if record.state=="ready" => return Some(Action::Open(record.session_id.clone())),
-                    Some(_) => self.error=Some("Creation was interrupted. Inspect the recorded path, then use Delete to clean up before creating another worktree.".into()),
+                    Some(_) => self.error=Some("The checkout may still be running. If it was interrupted, inspect the recorded path before using Delete to clean up.".into()),
                     None => self.error=Some(Self::empty_message().into()),
                 },
                 BareKey::Delete => match self.records.get(self.selected) {
@@ -150,7 +157,8 @@ impl WorktreePanel {
         }
         None
     }
-    pub fn created(&mut self) {
+    pub fn close(&mut self) {
+        self.pending_checkout = None;
         self.branch = None;
         self.open = false;
     }
@@ -178,17 +186,25 @@ impl WorktreePanel {
         if let Some(record) = self.records.get(selected) {
             shortcuts.push(hint("<Up>/<Down>", "select a worktree"));
             if record.state == "ready" {
-                shortcuts.push(hint("<Enter>", "open selected worktree"));
+                let action = if record.checkout_problem.is_some() {
+                    "retry opening worktree"
+                } else {
+                    "open selected worktree"
+                };
+                shortcuts.push(hint("<Enter>", action));
             }
             shortcuts.push(hint("<Delete>", "request removal"));
         }
-        let back = if self.direct_entry {
+        shortcuts.push(self.back_hint());
+        shortcuts
+    }
+    fn back_hint(&self) -> Hint {
+        let label = if self.direct_entry {
             "close worktrees"
         } else {
             "back to Session Manager"
         };
-        shortcuts.push(hint("<Esc>", back));
-        shortcuts
+        hint("<Esc>", label)
     }
     pub fn render(&mut self, rows: usize, cols: usize) {
         for y in 0..rows {
@@ -206,10 +222,25 @@ impl WorktreePanel {
             return;
         }
         let width = cols.saturating_sub(4).max(1);
-        let mut lines = vec![match self.help_key {
-            Some(key) => format!("Git worktrees   <{key}> all keys"),
-            None => "Git worktrees".to_owned(),
+        let mut lines = vec![match (self.pending_checkout.is_some(), self.help_key) {
+            (false, Some(key)) => format!("Git worktrees   <{key}> all keys"),
+            _ => "Git worktrees".to_owned(),
         }];
+        if let Some(ticket) = &self.pending_checkout {
+            let status = if ticket.is_accepted() {
+                "Creating worktree…"
+            } else {
+                "Waiting for the session to accept the checkout…"
+            };
+            lines.push(status.to_owned());
+            lines.extend(help::hint_lines(&[self.back_hint()], width, 2));
+            lines.push("Accepted checkouts continue in the background.".into());
+            let lines = lines.iter().flat_map(|line| super::wrap_words(line, width));
+            for (row, line) in lines.take(rows).enumerate() {
+                print_text_with_coordinates(Text::from(line), 2, row, Some(width), None);
+            }
+            return;
+        }
         if let Some(record) = self
             .remove
             .as_ref()
@@ -226,6 +257,12 @@ impl WorktreePanel {
         }
         if let Some(error) = &self.error {
             lines.push(format!("Error: {error}"));
+        } else if let Some(problem) = self
+            .records
+            .get(self.selected)
+            .and_then(|record| record.checkout_problem.as_deref())
+        {
+            lines.push(format!("Unavailable: {problem}"));
         }
         if self.remove.is_none() && self.branch.is_none() {
             lines.extend(help::hint_lines(&self.shortcuts(), width, 2));
@@ -248,7 +285,11 @@ impl WorktreePanel {
                 "{} {} [{}]",
                 if i == self.selected { ">" } else { " " },
                 r.name,
-                r.state
+                if r.checkout_problem.is_some() {
+                    "unavailable"
+                } else {
+                    r.state.as_str()
+                }
             ));
             lines.push(format!(
                 "  branch: {} | parent: {}",
@@ -339,6 +380,30 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_checkout_shows_the_problem_and_can_retry_opening() {
+        let mut panel = WorktreePanel::default();
+        panel.show(vec![WorktreeSession {
+            session_id: "child123".into(),
+            name: "feature".into(),
+            state: "ready".into(),
+            checkout_problem: Some("Restore the checkout's permissions.".into()),
+            ..Default::default()
+        }]);
+
+        let host = crate::test_host::bind();
+        panel.render(24, 75);
+        let (_, output) = host.finish();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains(&Text::from("> feature [unavailable]").serialize()));
+        assert!(output
+            .contains(&Text::from("Unavailable: Restore the checkout's permissions.").serialize()));
+        assert!(matches!(
+            panel.key(&key(BareKey::Enter)),
+            Some(Action::Open(id)) if id == "child123"
+        ));
+    }
+
+    #[test]
     fn removal_controls_remain_visible_in_a_short_navigator() {
         let mut panel = WorktreePanel::default();
         panel.show(vec![WorktreeSession {
@@ -356,6 +421,17 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains(&Text::from("y: remove n: cancel").serialize()));
     }
+    #[test]
+    fn opening_a_materializing_worktree_allows_for_an_active_checkout() {
+        let mut panel = WorktreePanel::default();
+        panel.show(vec![WorktreeSession {
+            state: "materializing".into(),
+            ..Default::default()
+        }]);
+        assert!(panel.key(&key(BareKey::Enter)).is_none());
+        assert!(panel.error.unwrap().contains("may still be running"));
+    }
+
     #[test]
     fn open_and_cleanup_require_ready_custody_and_deliberate_plain_confirmation() {
         let mut panel = WorktreePanel::default();

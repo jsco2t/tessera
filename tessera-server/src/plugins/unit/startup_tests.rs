@@ -25,6 +25,7 @@ fn cached_background_permission_results_reach_existing_instances_before_client_c
         crate::plugins::NativeBridgeSettings {
             path_to_default_shell: "/bin/sh".into(),
             tessera_cwd: plugin_dir.path().to_path_buf(),
+            session_cwd: plugin_dir.path().to_path_buf(),
             session_env_vars: Default::default(),
             default_shell: None,
             layout_dir: None,

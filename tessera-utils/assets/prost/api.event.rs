@@ -874,6 +874,8 @@ pub struct SessionManifest {
     pub attention_muted: bool,
     #[prost(string, optional, tag = "15")]
     pub session_id: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "16")]
+    pub runtime_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ClientTabHistory {

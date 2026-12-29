@@ -2941,6 +2941,9 @@ pub struct SessionInfo {
     /// Immutable identity of the live session, absent in older manifests.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Changes when the session restarts and its tab and pane IDs can be reused.
+    #[serde(default)]
+    pub runtime_id: Option<String>,
     pub tabs: Vec<TabInfo>,
     pub panes: PaneManifest,
     pub connected_clients: usize,
@@ -4899,11 +4902,23 @@ pub enum SessionManagementCommand {
     RenameTab { tab_id: u64, name: String },
     RenamePane { pane_id: PaneId, name: String },
     NewTab,
+    NewPane { tab_id: usize },
+    CloseTab { tab_id: u64 },
+    ClosePane { pane_id: PaneId },
+    CloseSession,
 }
 
 impl SessionManagementCommand {
-    pub fn into_action(self) -> Action {
-        match self {
+    pub fn removes_target(&self) -> bool {
+        matches!(
+            self,
+            Self::CloseSession | Self::CloseTab { .. } | Self::ClosePane { .. }
+        )
+    }
+
+    /// Session shutdown uses the destination's KillSession IPC rather than a client action.
+    pub fn into_action(self) -> Option<Action> {
+        Some(match self {
             Self::RenameSession { name } => Action::RenameSession { name },
             Self::RenameTab { tab_id, name } => Action::RenameTabById { id: tab_id, name },
             Self::RenamePane { pane_id, name } => Action::RenamePaneByPaneId {
@@ -4921,7 +4936,25 @@ impl SessionManagementCommand {
                 initial_panes: None,
                 first_pane_unblock_condition: None,
             },
-        }
+            Self::NewPane { tab_id } => Action::NewTiledPane {
+                direction: None,
+                command: None,
+                pane_name: None,
+                near_current_pane: false,
+                no_focus: true,
+                borderless: None,
+                border_style: None,
+                tab_id: Some(tab_id),
+            },
+            Self::CloseTab { tab_id } => Action::CloseTabById { id: tab_id },
+            Self::ClosePane {
+                pane_id: PaneId::Terminal(pane_id),
+            } => Action::CloseTerminalPane { pane_id },
+            Self::ClosePane {
+                pane_id: PaneId::Plugin(pane_id),
+            } => Action::ClosePluginPane { pane_id },
+            Self::CloseSession => return None,
+        })
     }
 }
 
@@ -4945,26 +4978,55 @@ mod session_management_tests {
     use super::*;
 
     #[test]
-    fn session_management_uses_explicit_targets_and_keeps_tab_creation_unfocused() {
+    fn session_management_uses_explicit_targets_and_keeps_creation_unfocused() {
         assert!(matches!(
             SessionManagementCommand::RenameSession { name: "renamed".into() }.into_action(),
-            Action::RenameSession { name } if name == "renamed"
+            Some(Action::RenameSession { name }) if name == "renamed"
         ));
         assert!(matches!(
             SessionManagementCommand::RenameTab { tab_id: 42, name: "new tab".into() }.into_action(),
-            Action::RenameTabById { id: 42, name } if name == "new tab"
+            Some(Action::RenameTabById { id: 42, name }) if name == "new tab"
         ));
         assert!(matches!(
             SessionManagementCommand::RenamePane { pane_id: PaneId::Terminal(7), name: "new pane".into() }.into_action(),
-            Action::RenamePaneByPaneId { pane_id: Some(PaneId::Terminal(7)), name } if name == b"new pane"
+            Some(Action::RenamePaneByPaneId { pane_id: Some(PaneId::Terminal(7)), name }) if name == b"new pane"
         ));
         assert!(matches!(
             SessionManagementCommand::NewTab.into_action(),
-            Action::NewTab {
+            Some(Action::NewTab {
                 should_change_focus_to_new_tab: false,
                 ..
-            }
+            })
         ));
+        assert!(matches!(
+            SessionManagementCommand::NewPane { tab_id: 42 }.into_action(),
+            Some(Action::NewTiledPane {
+                no_focus: true,
+                tab_id: Some(42),
+                ..
+            })
+        ));
+        assert_eq!(
+            SessionManagementCommand::CloseTab { tab_id: 42 }.into_action(),
+            Some(Action::CloseTabById { id: 42 }),
+        );
+        assert_eq!(
+            SessionManagementCommand::ClosePane {
+                pane_id: PaneId::Terminal(7)
+            }
+            .into_action(),
+            Some(Action::CloseTerminalPane { pane_id: 7 }),
+        );
+        assert_eq!(
+            SessionManagementCommand::ClosePane {
+                pane_id: PaneId::Plugin(7)
+            }
+            .into_action(),
+            Some(Action::ClosePluginPane { pane_id: 7 }),
+        );
+        assert!(SessionManagementCommand::CloseSession
+            .into_action()
+            .is_none());
     }
 
     #[test]
@@ -5092,6 +5154,7 @@ pub enum PluginCommand {
     ReportPanic(String),              // stringified panic
     RequestPluginPermissions(Vec<PermissionType>),
     SwitchSession(ConnectToSession),
+    StartSessionInHostDirectory,
     DeleteDeadSession(String),       // String -> session name
     DeleteAllDeadSessions,           // String -> session name
     OpenTerminalInPlace(FileToOpen), // only used for the path as cwd
@@ -5294,6 +5357,9 @@ pub enum PluginCommand {
     CreateWorktreeSession {
         branch: String,
     },
+    CreateWorktreeSessionInBackground {
+        branch: String,
+    },
     RemoveWorktreeSession {
         session_id: String,
     },
@@ -5423,6 +5489,13 @@ pub enum PluginCommand {
         session_id: String,
         command: SessionManagementCommand,
     },
+    ManageSessionInRuntime {
+        request_id: String,
+        session_name: String,
+        session_id: String,
+        runtime_id: String,
+        command: SessionManagementCommand,
+    },
     RequestDiagnostics(crate::diagnostics::DiagnosticsRequest),
 }
 
@@ -5486,6 +5559,8 @@ setting_keys! {
     DefaultMode => (TopLevel, "default_mode", false, Text),
     DefaultShell => (TopLevel, "default_shell", false, Text),
     DefaultCwd => (TopLevel, "default_cwd", false, Text),
+    WorktreeDir => (TopLevel, "worktree_dir", false, Text),
+    DefaultPaneName => (TopLevel, "default_pane_name", false, Text),
     DefaultLayout => (TopLevel, "default_layout", true, Text),
     LayoutDir => (TopLevel, "layout_dir", false, Text),
     ThemeDir => (TopLevel, "theme_dir", false, Text),

@@ -3709,6 +3709,7 @@ impl TryFrom<ProtobufTiledPaneLayout> for TiledPaneLayout {
         Ok(TiledPaneLayout {
             children_split_direction,
             name: protobuf.name,
+            name_follows_layout: protobuf.name_follows_layout,
             children,
             split_size,
             run,
@@ -3750,6 +3751,7 @@ impl TryFrom<TiledPaneLayout> for ProtobufTiledPaneLayout {
         Ok(ProtobufTiledPaneLayout {
             children_split_direction: children_split_direction as i32,
             name: internal.name,
+            name_follows_layout: internal.name_follows_layout,
             children,
             split_size,
             run,
@@ -3777,6 +3779,7 @@ impl TryFrom<ProtobufFloatingPaneLayout> for FloatingPaneLayout {
         let run = protobuf.run.map(|r| r.try_into()).transpose()?;
         Ok(FloatingPaneLayout {
             name: protobuf.name,
+            name_follows_layout: protobuf.name_follows_layout,
             height,
             width,
             x,
@@ -3807,6 +3810,7 @@ impl TryFrom<FloatingPaneLayout> for ProtobufFloatingPaneLayout {
         let run = internal.run.map(|r| r.try_into()).transpose()?;
         Ok(ProtobufFloatingPaneLayout {
             name: internal.name,
+            name_follows_layout: internal.name_follows_layout,
             height,
             width,
             x,

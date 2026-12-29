@@ -481,6 +481,7 @@ impl MockScreen {
         let debug = false;
         let default_keybinds = std::sync::Arc::new(config.keybinds.to_keybinds_vec());
         let live_view_captures = self.session_metadata.live_view_captures.clone();
+        let sidebar_focus = self.session_metadata.sidebar_focus.clone();
         let screen_thread = std::thread::Builder::new()
             .name("screen_thread".to_string())
             .spawn(move || {
@@ -493,6 +494,8 @@ impl MockScreen {
                         debug,
                         default_layout: Box::default(),
                         default_keybinds,
+                        runtime_id: None,
+                        sidebar_focus,
                     },
                     client_attributes,
                     "test-session-id".to_string(),
@@ -534,6 +537,7 @@ impl MockScreen {
             None,                         // initial_panes
             false,
             should_change_focus_to_new_tab,
+            false, // restored_tab
             self.main_client_id,
             None,
         ));
@@ -572,6 +576,7 @@ impl MockScreen {
         .should_silently_fail();
         let default_keybinds = std::sync::Arc::new(config.keybinds.to_keybinds_vec());
         let live_view_captures = self.session_metadata.live_view_captures.clone();
+        let sidebar_focus = self.session_metadata.sidebar_focus.clone();
         std::thread::Builder::new()
             .name("screen_thread".to_string())
             .spawn(move || {
@@ -584,6 +589,8 @@ impl MockScreen {
                         debug: false,
                         default_layout: Box::default(),
                         default_keybinds,
+                        runtime_id: None,
+                        sidebar_focus,
                     },
                     client_attributes,
                     "test-session-id".to_string(),
@@ -618,6 +625,7 @@ impl MockScreen {
         let debug = false;
         let default_keybinds = std::sync::Arc::new(config.keybinds.to_keybinds_vec());
         let live_view_captures = self.session_metadata.live_view_captures.clone();
+        let sidebar_focus = self.session_metadata.sidebar_focus.clone();
         let screen_thread = std::thread::Builder::new()
             .name("screen_thread".to_string())
             .spawn(move || {
@@ -630,6 +638,8 @@ impl MockScreen {
                         debug,
                         default_layout: Box::default(),
                         default_keybinds,
+                        runtime_id: None,
+                        sidebar_focus,
                     },
                     client_attributes,
                     "test-session-id".to_string(),
@@ -678,6 +688,7 @@ impl MockScreen {
             None,                         // initial_panes
             false,
             should_change_focus_to_new_tab,
+            false, // restored_tab
             self.main_client_id,
             None,
         ));
@@ -717,6 +728,7 @@ impl MockScreen {
             None,                         // initial_panes
             false,
             should_change_focus_to_new_tab,
+            false, // restored_tab
             self.main_client_id,
             None,
         ));
@@ -767,6 +779,7 @@ impl MockScreen {
             None,                         // initial_panes
             false,
             should_change_focus_to_new_tab,
+            false, // restored_tab
             self.main_client_id,
             None,
         ));
@@ -798,6 +811,7 @@ impl MockScreen {
     pub fn clone_session_metadata(&self) -> SessionMetaData {
         // hack that only clones the clonable parts of SessionMetaData
         SessionMetaData {
+            runtime_id: "test-runtime".to_owned(),
             senders: self.session_metadata.senders.clone(),
             default_shell: self.session_metadata.default_shell.clone(),
             before_screen_join: None,
@@ -806,6 +820,7 @@ impl MockScreen {
             plugin_thread: None,
             pty_writer_thread: None,
             background_jobs_thread: None,
+            checkout_worker: None,
             session_configuration: self.session_metadata.session_configuration.clone(),
             current_input_modes: self.session_metadata.current_input_modes.clone(),
 
@@ -816,6 +831,7 @@ impl MockScreen {
             key_passthrough_clients: self.session_metadata.key_passthrough_clients.clone(),
             popup_clients: self.session_metadata.popup_clients.clone(),
             modal_popup_clients: self.session_metadata.modal_popup_clients.clone(),
+            sidebar_focus: self.session_metadata.sidebar_focus.clone(),
             live_view_captures: self.session_metadata.live_view_captures.clone(),
             terminal_command_submitted: self.session_metadata.terminal_command_submitted.clone(),
         }
@@ -852,6 +868,7 @@ impl MockScreen {
         };
 
         let session_metadata = SessionMetaData {
+            runtime_id: "test-runtime".to_owned(),
             senders: ThreadSenders {
                 to_screen_priority: None,
                 to_screen: Some(to_screen.clone()),
@@ -869,6 +886,7 @@ impl MockScreen {
             plugin_thread: None,
             pty_writer_thread: None,
             background_jobs_thread: None,
+            checkout_worker: None,
             session_configuration: Default::default(),
             current_input_modes: HashMap::new(),
 
@@ -879,6 +897,7 @@ impl MockScreen {
             key_passthrough_clients: Default::default(),
             popup_clients: Default::default(),
             modal_popup_clients: Default::default(),
+            sidebar_focus: Default::default(),
             live_view_captures: Default::default(),
             terminal_command_submitted: Default::default(),
         };
@@ -8991,6 +9010,88 @@ fn cli_rename_focused_pane_single_char_via_rename_active_pane() {
 }
 
 #[test]
+fn targeted_directional_panes_respect_suppression_and_border_style() {
+    use tessera_utils::{data::BorderStyleOverride, session_serialization::GlobalLayoutManifest};
+
+    let mut mock_screen = MockScreen::new(Size {
+        cols: 121,
+        rows: 20,
+    });
+    let plugin_receiver = mock_screen.plugin_receiver.take().unwrap();
+    let layout = TiledPaneLayout {
+        children_split_direction: SplitDirection::Vertical,
+        children: vec![TiledPaneLayout::default(), TiledPaneLayout::default()],
+        ..TiledPaneLayout::default()
+    };
+    let screen_thread = mock_screen.run(Some(layout), vec![]);
+    let send = |instruction| mock_screen.to_screen.send(instruction).unwrap();
+    let pane_info = |id| {
+        let (response_channel, response) = crossbeam::channel::bounded(1);
+        send(ScreenInstruction::GetPaneInfo {
+            pane_id: PaneId::Terminal(id),
+            response_channel,
+        });
+        response
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+    };
+    let target = pane_info(1);
+    let add_targeted_pane = |id, start_suppressed, border_style| {
+        send(ScreenInstruction::NewPane(
+            PaneId::Terminal(id),
+            None,
+            None,
+            None,
+            NewPanePlacement::Tiled {
+                direction: Some(Direction::Right),
+                borderless: None,
+                border_style,
+            },
+            start_suppressed,
+            ClientTabIndexOrPaneId::PaneId(PaneId::Terminal(1)),
+            None,
+            false,
+        ));
+    };
+
+    add_targeted_pane(2, true, None);
+    let suppressed = pane_info(2);
+    let target_after_suppression = pane_info(1);
+
+    let border_style = BorderStyleOverride {
+        rounded_corners: Some(true),
+        ..Default::default()
+    };
+    add_targeted_pane(3, false, Some(border_style));
+    send(ScreenInstruction::DumpLayout(
+        None,
+        mock_screen.main_client_id,
+        None,
+    ));
+    let styled = pane_info(3);
+    let manifest = plugin_receiver
+        .try_iter()
+        .find_map(|(instruction, _)| match instruction {
+            PluginInstruction::DumpLayout(metadata, ..) => {
+                Some(GlobalLayoutManifest::from(metadata))
+            },
+            _ => None,
+        })
+        .unwrap();
+    mock_screen.teardown(vec![screen_thread]);
+
+    assert!(suppressed.is_suppressed);
+    assert_eq!(target_after_suppression.pane_columns, target.pane_columns);
+    assert!(styled.pane_x > target.pane_x);
+    assert!(manifest.tabs[0]
+        .1
+        .tiled_panes
+        .iter()
+        .any(|pane| { pane.geom.x == styled.pane_x && pane.border_style == Some(border_style) }));
+}
+
+#[test]
 pub fn pty_bytes_and_hold_pane_buffered_before_new_pane() {
     // Regression test: when a command exits very quickly (e.g. `tessera run -- echo hello`),
     // PtyBytes and HoldPane can arrive at the screen thread before NewPane because the async
@@ -12497,6 +12598,7 @@ pub fn switching_tabs_syncs_scroll_mode() {
         None,
         false,
         true,
+        false, // restored_tab
         client_id,
         None,
     ));
@@ -15368,6 +15470,101 @@ fn closed_pane_ids_in(pty_instructions: &[PtyInstruction]) -> Vec<PaneId> {
 }
 
 #[test]
+fn queued_layout_override_reuses_the_tab_created_by_the_previous_override() {
+    let override_layout = || {
+        ScreenInstruction::OverrideLayout(
+            None,
+            None,
+            (0..2)
+                .map(|tab_index| tessera_utils::input::layout::TabLayoutInfo {
+                    tab_index,
+                    tab_name: None,
+                    tiled_layout: TiledPaneLayout::default(),
+                    floating_layouts: vec![],
+                    swap_tiled_layouts: None,
+                    swap_floating_layouts: None,
+                })
+                .collect(),
+            true,
+            true,
+            false,
+            1,
+            None,
+        )
+    };
+    let mut mock = MockScreen::new(Size {
+        cols: 121,
+        rows: 20,
+    });
+    let receiver = mock.plugin_receiver.take().unwrap();
+    let screen_thread = mock.run(None, vec![]);
+    let collect_overrides = |screen: &MockScreen| {
+        let (response_channel, barrier) = crossbeam::channel::bounded(1);
+        screen
+            .to_screen
+            .send(ScreenInstruction::GetCurrentSessionInfo { response_channel })
+            .unwrap();
+        barrier.recv_timeout(Duration::from_secs(5)).unwrap();
+        receiver
+            .try_iter()
+            .filter_map(|(instruction, _)| match instruction {
+                PluginInstruction::OverrideLayout(_, _, targets, settings, _, _) => {
+                    Some((targets, settings))
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // A failed layout preparation can leave a gap in allocated tab IDs.
+    mock.to_screen.send(override_layout()).unwrap();
+    let (_, failed_settings) = collect_overrides(&mock).pop().unwrap();
+    mock.to_screen
+        .send(ScreenInstruction::OverrideLayoutComplete(
+            vec![],
+            failed_settings,
+            1,
+            None,
+        ))
+        .unwrap();
+
+    mock.to_screen.send(override_layout()).unwrap();
+    mock.to_screen.send(override_layout()).unwrap();
+
+    let mut first = collect_overrides(&mock);
+    assert_eq!(first.len(), 1);
+    let (targets, settings) = first.pop().unwrap();
+    let new_tab_id = targets[1].tab_id;
+    assert_ne!(new_tab_id, 1);
+    assert_eq!(settings.new_tab_ids, HashSet::from([new_tab_id]));
+    mock.to_screen
+        .send(ScreenInstruction::OverrideLayoutComplete(
+            vec![crate::screen::TabOverrideResult {
+                tab_id: new_tab_id,
+                tab_name: Some("added".into()),
+                tiled_layout: targets[1].layout.tiled_layout.clone(),
+                floating_layouts: vec![],
+                swap_tiled_layouts: None,
+                swap_floating_layouts: None,
+                new_terminal_pids: vec![(7, None)],
+                new_floating_pane_pids: vec![],
+                plugin_ids: HashMap::new(),
+            }],
+            settings,
+            1,
+            None,
+        ))
+        .unwrap();
+
+    let mut second = collect_overrides(&mock);
+    mock.teardown(vec![screen_thread]);
+    assert_eq!(second.len(), 1);
+    let (targets, settings) = second.pop().unwrap();
+    assert!(settings.new_tab_ids.is_empty());
+    assert_eq!(targets[1].layout.tab_index, 1);
+    assert_eq!(targets[1].tab_id, new_tab_id);
+}
+
+#[test]
 pub fn moving_an_unknown_tab_reports_failure() {
     let size = Size {
         cols: 121,
@@ -15784,6 +15981,7 @@ pub fn apply_layout_reports_a_pane_that_exists() {
                 None,
                 false,
                 false,
+                false, // restored_tab
                 1,
                 None,
             ));
@@ -18167,9 +18365,9 @@ fn a_new_tab_does_not_inherit_the_mute_of_a_closed_tab() {
     assert!(screen.attention.tab_is_muted(muted_tab_id));
     screen.close_tab(1).expect("TEST");
     let new_tab_id = screen.get_new_tab_id();
-    assert_eq!(
+    assert_ne!(
         new_tab_id, muted_tab_id,
-        "precondition: the tab id is reused"
+        "an action targeting the closed tab must not reach its replacement"
     );
     new_tab(&mut screen, 3, new_tab_id);
     screen.render(None).expect("TEST");
@@ -18179,6 +18377,48 @@ fn a_new_tab_does_not_inherit_the_mute_of_a_closed_tab() {
         !screen.tab_attention(new_tab).muted,
         "a freshly opened tab is reported as muted"
     );
+}
+
+#[test]
+fn focusing_a_plugin_uses_the_display_position_of_its_tab() {
+    let (mut screen, _capture) = create_new_screen_with_theme_capture(Size {
+        cols: 121,
+        rows: 20,
+    });
+    let client_id = 1;
+    new_tab(&mut screen, 1, 0);
+    new_tab(&mut screen, 2, 1);
+    screen.close_tab(1).unwrap();
+    let tab_id = screen.get_new_tab_id();
+    new_tab(&mut screen, 3, tab_id);
+    let plugin_id = PaneId::Plugin(5);
+    let plugin =
+        RunPluginOrAlias::from_url("tessera:fixture-plugin-for-tests", &None, None, None).unwrap();
+    let tab = screen.tabs.get_mut(&tab_id).unwrap();
+    assert_ne!(tab.id, tab.position);
+    tab.new_pane(
+        crate::tab::PaneCreation {
+            pid: plugin_id,
+            initial_pane_title: None,
+            invoked_with: Some(tessera_utils::input::layout::Run::Plugin(plugin.clone())),
+            blocking_notification: None,
+        },
+        false,
+        false,
+        NewPanePlacement::default(),
+        Some(client_id),
+    )
+    .unwrap();
+    assert_eq!(tab.find_plugin(&plugin), Some(plugin_id));
+    screen.go_to_tab(1, client_id).unwrap();
+    assert_eq!(screen.get_active_tab(client_id).unwrap().id, 0);
+
+    assert!(screen
+        .focus_plugin_pane(&plugin, false, false, false, client_id, &mut None)
+        .unwrap());
+    let active_tab = screen.get_active_tab(client_id).unwrap();
+    assert_eq!(active_tab.id, tab_id);
+    assert_eq!(active_tab.get_active_pane_id(client_id), Some(plugin_id));
 }
 
 #[test]
@@ -19359,6 +19599,124 @@ fn contextual_help_click_revalidates_the_whole_current_binding_and_owner() {
             .is_none(),
         "removed bindings must not execute"
     );
+}
+
+#[test]
+fn tmux_help_rejects_a_stale_content_binding_while_sidebar_has_focus() {
+    use tessera_utils::data::{BareKey, ContextualHelpBinding, KeyWithModifier};
+    use tessera_utils::input::layout::{SplitDirection, SplitSize};
+    let client_id = 1;
+    let mut screen = create_new_screen(
+        Size {
+            cols: 100,
+            rows: 24,
+        },
+        true,
+        true,
+    );
+    let (to_plugin, _receiver): ChannelWithContext<PluginInstruction> = channels::unbounded();
+    screen
+        .bus
+        .senders
+        .replace_to_plugin(SenderWithContext::new(to_plugin));
+    let sidebar = RunPluginOrAlias::from_url(
+        "tessera:bars",
+        &Some(BTreeMap::from([("role".into(), "sidebar".into())])),
+        None,
+        None,
+    )
+    .unwrap();
+    let layout = TiledPaneLayout {
+        children_split_direction: SplitDirection::Vertical,
+        children: vec![
+            TiledPaneLayout {
+                run: Some(Run::Plugin(sidebar.clone())),
+                split_size: Some(SplitSize::Fixed(22)),
+                borderless: Some(true),
+                ..Default::default()
+            },
+            TiledPaneLayout::default(),
+        ],
+        ..Default::default()
+    };
+    screen
+        .new_tab(0, (vec![], vec![]), None, Some(client_id))
+        .unwrap();
+    screen
+        .apply_layout(
+            crate::tab::LayoutApplication {
+                layout,
+                floating_panes_layout: vec![],
+                new_terminal_ids: vec![(1, None)],
+                new_floating_terminal_ids: vec![],
+                new_plugin_ids: HashMap::from([(sidebar, vec![55])]),
+            },
+            0,
+            true,
+            client_id,
+            None,
+        )
+        .unwrap();
+    let mode = InputMode::Tmux;
+    screen.mode_info.insert(
+        client_id,
+        ModeInfo {
+            mode,
+            ..Default::default()
+        },
+    );
+    let binding = ContextualHelpBinding {
+        mode,
+        key: KeyWithModifier::new(BareKey::Char('x')),
+        actions: vec![Action::CloseFocus],
+    };
+    screen.default_keybinds = Arc::new(vec![(
+        mode,
+        vec![(binding.key.clone(), binding.actions.clone())],
+    )]);
+    let (tab_id, position) = {
+        let tab = screen.get_active_tab(client_id).unwrap();
+        (tab.id, tab.position)
+    };
+    let popup = 4322;
+    screen
+        .add_popup(
+            popup,
+            crate::screen::popups::PopupTarget {
+                client_id,
+                tab_id,
+                anchor_pane: None,
+            },
+            contextual_help_run(client_id, mode, position),
+            crate::tab::PopupGeometry {
+                placement: crate::tab::PopupPlacement::Corner(
+                    tessera_utils::data::PopupCorner::BottomRight,
+                ),
+                size: Size { cols: 30, rows: 8 },
+            },
+            crate::tab::PopupBehavior::info(),
+        )
+        .unwrap();
+    for (pane, allowed) in [
+        (PaneId::Terminal(1), true),
+        (PaneId::Plugin(55), false),
+        (PaneId::Terminal(1), true),
+    ] {
+        screen
+            .focus_pane_with_id(pane, false, false, client_id)
+            .unwrap();
+        screen.log_and_report_session_state().unwrap();
+        assert_eq!(
+            screen.sidebar_focus.read().unwrap().contains(&client_id),
+            !allowed
+        );
+        assert_eq!(
+            screen
+                .contextual_help_actions(popup, client_id, &binding)
+                .is_some(),
+            allowed
+        );
+    }
 }
 
 #[test]

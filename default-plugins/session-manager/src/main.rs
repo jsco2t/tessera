@@ -15,6 +15,7 @@ mod timers;
 mod ui;
 mod worktrees;
 use std::collections::BTreeMap;
+use tessera_tile::native::WorktreeConnectTarget;
 use tessera_tile::prelude::*;
 use uuid::Uuid;
 
@@ -82,6 +83,7 @@ pub(crate) struct State {
     open_disconnecting: bool,
     inbox_requested: bool,
     worktree_panel: worktrees::WorktreePanel,
+    worktree_poll_armed: bool,
     footer_deferred: bool,
     show_all_keys: bool,
     all_keys_scroll: usize,
@@ -91,6 +93,7 @@ pub(crate) struct State {
 }
 
 const WELCOME_TEXT: &str = "Enter a session name to create it, attach to it if it's running or resurrect it if it's exited.";
+const WORKTREE_CHECKOUT_POLL_SECONDS: f64 = 0.125;
 
 register_plugin!(State);
 
@@ -145,6 +148,7 @@ impl TesseraPlugin for State {
             EventType::Key,
             EventType::RunCommandResult,
             EventType::Timer,
+            EventType::ClientTimer,
             EventType::Visible,
             EventType::BeforeClose,
         ]);
@@ -386,6 +390,10 @@ impl State {
                     return self.is_visible && self.shows_ages();
                 },
                 None => return self.remote.handle_timer(),
+            },
+            Event::ClientTimer(_) => {
+                self.worktree_poll_armed = false;
+                return self.poll_worktree_checkout();
             },
             Event::BeforeClose if self.panel.size.is_some() => {
                 self.panel.size = None;
@@ -1244,18 +1252,24 @@ impl State {
     fn handle_key(&mut self, key: KeyWithModifier) -> bool {
         if self.worktree_panel.open {
             match self.worktree_panel.key(&key) {
-                Some(worktrees::Action::Create(branch)) => match create_worktree_session(&branch) {
-                    Ok(record) => {
-                        self.worktree_panel.created();
-                        self.switch_to_worktree_session(record);
-                        close_self();
-                    },
-                    Err(error) => self.worktree_panel.error = Some(error),
+                Some(worktrees::Action::Create(branch)) => {
+                    match create_worktree_session_in_background(&branch) {
+                        Ok(ticket) => {
+                            self.worktree_panel.pending_checkout = Some(ticket);
+                            self.worktree_panel.error = None;
+                            self.arm_worktree_checkout_poll();
+                        },
+                        Err(error) => self.worktree_panel.error = Some(error),
+                    }
                 },
                 Some(worktrees::Action::Open(id)) => match prepare_worktree_session(&id) {
                     Ok(record) => {
-                        self.worktree_panel.created();
-                        self.switch_to_worktree_session(record);
+                        self.worktree_panel.close();
+                        self.switch_to_worktree_session(WorktreeConnectTarget {
+                            name: record.name,
+                            session_id: record.session_id,
+                            path: record.path,
+                        });
                         close_self();
                     },
                     Err(error) => self.worktree_panel.error = Some(error),
@@ -1348,6 +1362,43 @@ impl State {
                 self.worktree_panel.error = Some(error);
             },
         }
+    }
+
+    fn arm_worktree_checkout_poll(&mut self) {
+        if !self.worktree_poll_armed {
+            self.worktree_poll_armed = true;
+            set_timeout_for_client(WORKTREE_CHECKOUT_POLL_SECONDS);
+        }
+    }
+
+    fn poll_worktree_checkout(&mut self) -> bool {
+        let Some(ticket) = self.worktree_panel.pending_checkout.as_mut() else {
+            return false;
+        };
+        let was_accepted = ticket.is_accepted();
+        let Some(result) = ticket.try_result() else {
+            let should_render = !was_accepted && ticket.is_accepted();
+            self.arm_worktree_checkout_poll();
+            return should_render;
+        };
+        let accepted = ticket.is_accepted();
+        self.worktree_panel.pending_checkout = None;
+        match result {
+            Ok(target) => {
+                self.worktree_panel.close();
+                self.switch_to_worktree_session(target);
+                close_self();
+            },
+            Err(error) => {
+                if accepted {
+                    if let Ok(records) = list_related_worktree_sessions() {
+                        self.worktree_panel.records = records;
+                    }
+                }
+                self.worktree_panel.error = Some(error);
+            },
+        }
+        true
     }
 
     fn erasable_text(&self) -> Option<&str> {
@@ -2285,12 +2336,12 @@ impl State {
             ..Default::default()
         });
     }
-    fn switch_to_worktree_session(&self, record: WorktreeSession) {
+    fn switch_to_worktree_session(&self, target: WorktreeConnectTarget) {
         switch_session_with_options(ConnectToSession {
-            name: Some(record.name),
-            managed_worktree_id: Some(record.session_id),
+            name: Some(target.name),
+            managed_worktree_id: Some(target.session_id),
             layout: Some(self.default_layout_info()),
-            cwd: Some(record.path),
+            cwd: Some(target.path),
             ..Default::default()
         });
     }
@@ -4038,6 +4089,138 @@ mod welcome_text_tests {
 #[cfg(test)]
 mod terminal_session_manager_tests {
     use super::*;
+    use tessera_tile::native::{
+        ComponentPaths, Host, HostResponse, HostScope, WorktreeCreationTicket,
+    };
+
+    #[test]
+    fn reopening_worktrees_during_checkout_reuses_the_pending_timer() {
+        struct CheckoutHost {
+            tickets: std::collections::VecDeque<WorktreeCreationTicket>,
+            timer_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl Host for CheckoutHost {
+            fn command(&mut self, command: PluginCommand) -> HostResponse {
+                match command {
+                    PluginCommand::CreateWorktreeSessionInBackground { .. } => {
+                        HostResponse::WorktreeCreation(Ok(self.tickets.pop_front().unwrap()))
+                    },
+                    PluginCommand::SetClientTimeout(_) => {
+                        self.timer_count
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        HostResponse::None
+                    },
+                    _ => HostResponse::None,
+                }
+            }
+            fn paths(&self) -> ComponentPaths {
+                ComponentPaths::default()
+            }
+            fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+                self
+            }
+        }
+
+        let (_first_reply, first) = WorktreeCreationTicket::channel();
+        let (_second_reply, second) = WorktreeCreationTicket::channel();
+        let timer_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let _host = HostScope::new(Box::new(CheckoutHost {
+            tickets: [first, second].into(),
+            timer_count: timer_count.clone(),
+        }));
+        let mut state = State::default();
+        for suffix in ['a', 'b'] {
+            state.worktree_panel.show(vec![]);
+            for key in [BareKey::Char('n'), BareKey::Char(suffix), BareKey::Enter] {
+                state.handle_key(KeyWithModifier::new(key));
+            }
+            assert!(state.worktree_panel.pending_checkout.is_some());
+            if suffix == 'a' {
+                state.handle_key(KeyWithModifier::new(BareKey::Esc));
+            }
+        }
+        use std::sync::atomic::Ordering::Relaxed;
+        assert_eq!(timer_count.load(Relaxed), 1);
+        state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS + 0.003));
+        assert_eq!(timer_count.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn only_the_client_timer_delivers_a_worktree_checkout_result() {
+        let mut state = State::default();
+        let (sender, ticket) = WorktreeCreationTicket::channel();
+        state.worktree_panel.pending_checkout = Some(ticket);
+        assert!(sender.reject("checkout rejected".into()));
+
+        assert!(!state.update(Event::Timer(WORKTREE_CHECKOUT_POLL_SECONDS)));
+        assert!(state.worktree_panel.pending_checkout.is_some());
+        assert!(state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS + 0.003)));
+        assert!(state.worktree_panel.pending_checkout.is_none());
+        assert_eq!(
+            state.worktree_panel.error.as_deref(),
+            Some("checkout rejected")
+        );
+    }
+
+    #[test]
+    fn escape_leaves_a_pending_worktree_checkout_without_switching_sessions() {
+        for direct_entry in [false, true] {
+            let mut state = State::default();
+            state.worktree_panel.show(vec![]);
+            state.worktree_panel.direct_entry = direct_entry;
+            let (sender, ticket) = WorktreeCreationTicket::channel();
+            state.worktree_panel.pending_checkout = Some(ticket);
+            assert!(sender.accept());
+            let (_host, commands) = crate::test_host::recording();
+            assert!(state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS)));
+
+            assert!(state.handle_key(KeyWithModifier::new(BareKey::Esc)));
+
+            assert!(!state.worktree_panel.open);
+            assert!(state.worktree_panel.pending_checkout.is_none());
+            assert!(!sender.finish(Ok(WorktreeConnectTarget {
+                name: "worktree".into(),
+                session_id: "worktree-id".into(),
+                path: "/checkout".into(),
+            })));
+            assert!(!state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS)));
+            assert_eq!(
+                commands
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|command| matches!(command, PluginCommand::CloseSelf)),
+                direct_entry,
+            );
+        }
+    }
+
+    #[test]
+    fn failed_accepted_checkout_refreshes_worktree_inventory_and_keeps_its_error() {
+        let mut state = State::default();
+        state.worktree_panel.show(vec![WorktreeSession {
+            session_id: "stale".into(),
+            ..Default::default()
+        }]);
+        let (sender, ticket) = WorktreeCreationTicket::channel();
+        state.worktree_panel.pending_checkout = Some(ticket);
+        assert!(sender.accept());
+        assert!(sender.finish(Err("checkout failed".into())));
+        let (_host, commands) = crate::test_host::recording();
+
+        assert!(state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS)));
+
+        assert!(state.worktree_panel.records.is_empty());
+        assert_eq!(
+            state.worktree_panel.error.as_deref(),
+            Some("checkout failed")
+        );
+        assert!(commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|command| { matches!(command, PluginCommand::ListRelatedWorktreeSessions) }));
+    }
 
     #[test]
     fn review_worktree_shortcut_refreshes_after_a_resolved_keymap_update() {

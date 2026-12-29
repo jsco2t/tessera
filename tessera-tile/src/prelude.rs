@@ -19,6 +19,8 @@ pub use tessera_utils::errors::prelude::*;
 pub use tessera_utils::input::actions;
 pub use tessera_utils::input::attention::StartupCard;
 pub use tessera_utils::input::keybinds::shortcut_for_action;
+pub use tessera_utils::input::plugins::is_builtin_bar_url;
+pub use tessera_utils::input::sidebar_keys;
 pub use tessera_utils::pane_size::Size;
 pub use tessera_utils::prompt::{
     ChoiceItem, FormField, FormFieldKind, FormSpec, PromptElement, PromptPlacement, PromptRequest,

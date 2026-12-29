@@ -38,18 +38,20 @@ selection, sizing and collapse options.
 
 ### Open the session navigator or Status
 
-Press **Ctrl+Space**, then **o**, to open the session navigator. Use it to find
-and switch to another session or open an entry in its tab and pane list.
+With a content pane focused, press **Ctrl+Space**, then **o**, to open the
+session navigator. Use it to find and switch to another session or open an
+entry in its tab and pane list.
 
 Status shows items associated with activity in panes. Tracked events can show
-where a command finishes or where a program needs input. Press **Ctrl+Space**,
-then **i**, to toggle the session manager. When the Status tab is visible,
-clear any search and press **Tab** to switch from Sessions to Status.
+where a command finishes or where a program needs input. From a content pane,
+press **Ctrl+Space**, then **i**, to toggle the session manager. When the Status
+tab is visible, clear any search and press **Tab** to switch from Sessions to
+Status.
 
 The sidebar has a separate Status entry. Select it and press **Enter**, or click
-it, to open Status directly. Press **Ctrl+Space**, then **Shift+v**, to watch
-the focused pane for command completion or quiet output. Press the same keys
-again to turn off that watch.
+it, to open Status directly. Focus a content pane and press **Ctrl+Space**,
+then **Shift+v**, to watch that pane for command completion or quiet output.
+Press the same keys again to turn off that watch.
 
 ## Arrange the panes in a tab
 
@@ -57,7 +59,7 @@ A **tiled pane** shares space with the other panes. All tiled panes divide the
 available area. A **floating pane** opens over the tiled panes. A **stack** puts
 panes in the same area with one expanded pane and titles for the other panes.
 
-Use the following keys after **Ctrl+Space**.
+With a content pane focused, use the following keys after **Ctrl+Space**.
 
 | Then press | To do this |
 | --- | --- |
@@ -74,9 +76,9 @@ A **swap layout** rearranges the panes in the current tab. Use a swap layout
 that fits the number of panes. See
 [Configuration](configuration.md#preview-a-layout) to inspect the stock choices.
 
-Use **Ctrl+Space**, then **x**, to close the focused pane. Use **Ctrl+Space**,
-then **Shift+x**, to close its entire tab. If you close a terminal pane, its
-program stops. If you close the last tab, the session ends.
+From a content pane, use **Ctrl+Space**, then **x**, to close that pane. Use
+**Ctrl+Space**, then **Shift+x**, to close its entire tab. If you close a
+terminal pane, its program stops. If you close the last tab, the session ends.
 
 ## Share a live session
 
@@ -90,7 +92,7 @@ Use `tessera watch tessera-demo` for a read-only view. See
 
 | What you want | What Tessera does |
 | --- | --- |
-| Leave while programs continue | Detach with **Ctrl+Space**, then **d**. Use `tessera attach tessera-demo` to return to the live session. |
+| Leave while programs continue | Focus a content pane and detach with **Ctrl+Space**, then **d**. Use `tessera attach tessera-demo` to return to the live session. |
 | Return to a different session after a connection loss | Enable `reconnect_to_previous_session`. If you used another available local session in the same client, Tessera can switch to it. See [Return to a previous session](../session-reconnection.md). |
 | Restore a session that ended | Attach to its saved entry. Tessera restores a saved layout and starts new processes. Save work inside your programs before you end the session. |
 
@@ -112,7 +114,7 @@ Tessera can start a new session in a worktree so you can use a separate branch
 while you keep the original workspace.
 
 1. Start the source session in a Git repository with at least one commit.
-2. Press **Ctrl+Space**, then **Ctrl+g**, to open **Git worktrees**.
+2. With a content pane focused, press **Ctrl+Space**, then **Ctrl+g**, to open **Git worktrees**.
    Press the displayed help key, **F1** with stock bindings, to see the
    shortcuts for the current list or prompt.
 3. Press **n**, enter a branch suffix, and press **Enter**.

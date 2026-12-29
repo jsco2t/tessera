@@ -34,6 +34,10 @@ type SessionId = u64;
 pub trait IpcStream: Read + Write + Send + 'static {
     fn try_clone_stream(&self) -> io::Result<Box<dyn IpcStream>>;
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    #[cfg(windows)]
+    fn readable_bytes(&self) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 impl IpcStream for LocalSocketStream {
@@ -44,6 +48,10 @@ impl IpcStream for LocalSocketStream {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         use interprocess::local_socket::traits::Stream;
         self.set_recv_timeout(timeout)
+    }
+    #[cfg(windows)]
+    fn readable_bytes(&self) -> io::Result<usize> {
+        crate::pipe_pairs::readable_bytes(self)
     }
 }
 
@@ -145,6 +153,11 @@ pub enum ClientToServerMsg {
     },
     ClientExited,
     KillSession,
+    ManageSessionInRuntime {
+        runtime_id: String,
+        // A missing action represents an explicit request to stop the session.
+        action: Option<Action>,
+    },
     ConnStatus,
     SubscribeToPaneRenders {
         pane_ids: Vec<PaneId>,
@@ -433,14 +446,42 @@ where
     pub fn try_recv_server_msg(
         &mut self,
     ) -> std::result::Result<(ServerToClientMsg, ErrorContext), IpcReceiveError> {
-        let proto_msg = read_protobuf_message::<ProtoServerToClientMsg>(&mut self.receiver)?;
-        match proto_msg.try_into() {
-            Ok(rust_msg) => Ok((rust_msg, ErrorContext::default())),
-            Err(e) => {
-                warn!("Error converting protobuf to ServerToClientMsg: {:?}", e);
-                Err(IpcReceiveError::Undecodable)
-            },
-        }
+        self.read_server_message()
+            .map(|message| (message, ErrorContext::default()))
+            .map_err(ipc_receive_error)
+    }
+
+    fn read_server_message(&mut self) -> io::Result<ServerToClientMsg> {
+        decode_server_message(&mut self.receiver)
+    }
+
+    pub(crate) fn read_server_message_before(
+        &mut self,
+        deadline: std::time::Instant,
+    ) -> io::Result<ServerToClientMsg> {
+        #[cfg(not(windows))]
+        let read = |buffer: &mut [u8], remaining| {
+            if self.receiver.buffer().is_empty() {
+                self.set_read_timeout(Some(remaining))?;
+            }
+            self.receiver.read(buffer)
+        };
+        // Named pipes have no read timeout. Read only bytes already available.
+        #[cfg(windows)]
+        let read = |buffer: &mut [u8], _remaining| {
+            let buffered = self.receiver.buffer().len();
+            let available = if buffered > 0 {
+                buffered
+            } else {
+                self.receiver.get_ref().readable_bytes()?
+            };
+            if available == 0 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let count = buffer.len().min(available);
+            self.receiver.read(&mut buffer[..count])
+        };
+        decode_server_message(&mut DeadlineReader { read, deadline })
     }
 
     /// Returns an [`IpcSenderWithContext`] with the same socket as this receiver.
@@ -454,23 +495,92 @@ where
     }
 }
 
+fn decode_server_message(reader: &mut impl Read) -> io::Result<ServerToClientMsg> {
+    let message = read_protobuf_message_io::<ProtoServerToClientMsg>(reader)?;
+    ServerToClientMsg::try_from(message)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
+}
+
+struct DeadlineReader<R> {
+    read: R,
+    deadline: std::time::Instant,
+}
+
+impl<R: FnMut(&mut [u8], Duration) -> io::Result<usize>> Read for DeadlineReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let remaining = self
+                .deadline
+                .saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match (self.read)(buffer, remaining) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
+                },
+                result => return result,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn deadline_reader_keeps_partial_reads_and_bounds_an_idle_pipe() {
+    let mut reads = [
+        Ok(b'a'),
+        Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        Ok(b'b'),
+    ]
+    .into_iter();
+    let mut reader = DeadlineReader {
+        read: |buffer: &mut [u8], _| {
+            buffer[0] = reads.next().unwrap()?;
+            Ok(1)
+        },
+        deadline: std::time::Instant::now() + Duration::from_secs(1),
+    };
+    let mut buffer = [0; 2];
+    reader.read_exact(&mut buffer).unwrap();
+    assert_eq!(&buffer, b"ab");
+
+    let mut reader = DeadlineReader {
+        read: |_: &mut [u8], _| Err(io::ErrorKind::WouldBlock.into()),
+        deadline: std::time::Instant::now() + Duration::from_millis(20),
+    };
+    assert_eq!(
+        reader.read_exact(&mut buffer).unwrap_err().kind(),
+        io::ErrorKind::TimedOut,
+    );
+}
+
 // Protobuf wire format utilities
 fn read_protobuf_message<T: Message + Default>(
     reader: &mut impl Read,
 ) -> std::result::Result<T, IpcReceiveError> {
+    read_protobuf_message_io(reader).map_err(ipc_receive_error)
+}
+
+fn ipc_receive_error(error: io::Error) -> IpcReceiveError {
+    if error.kind() == io::ErrorKind::InvalidData {
+        warn!("Could not decode an IPC frame: {error}");
+        IpcReceiveError::Undecodable
+    } else {
+        IpcReceiveError::Disconnected
+    }
+}
+
+fn read_protobuf_message_io<T: Message + Default>(reader: &mut impl Read) -> io::Result<T> {
     // Read length-prefixed protobuf message
     let mut len_bytes = [0u8; 4];
-    reader
-        .read_exact(&mut len_bytes)
-        .map_err(|_| IpcReceiveError::Disconnected)?;
+    reader.read_exact(&mut len_bytes)?;
     let len = u32::from_le_bytes(len_bytes) as usize;
 
     let mut buf = vec![0u8; len];
-    reader
-        .read_exact(&mut buf)
-        .map_err(|_| IpcReceiveError::Disconnected)?;
+    reader.read_exact(&mut buf)?;
 
-    T::decode(&buf[..]).map_err(|_| IpcReceiveError::Undecodable)
+    T::decode(&buf[..]).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 fn write_protobuf_message<T: Message>(writer: &mut impl Write, msg: &T) -> Result<()> {

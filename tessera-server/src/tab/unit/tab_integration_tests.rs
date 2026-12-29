@@ -27,7 +27,7 @@ use tessera_utils::data::{BorderStyle, BorderStyleOverride, Direction, LineStyle
 use tessera_utils::envs::set_session_name;
 use tessera_utils::errors::{prelude::*, ErrorContext};
 use tessera_utils::input::layout::{
-    FloatingPaneLayout, Layout, PercentOrFixed, RunPluginOrAlias, SwapFloatingLayout,
+    FloatingPaneLayout, Layout, PercentOrFixed, Run, RunPluginOrAlias, SwapFloatingLayout,
     SwapTiledLayout, TiledPaneLayout,
 };
 use tessera_utils::input::mouse::MouseEvent;
@@ -297,6 +297,7 @@ fn create_new_tab(size: Size, default_mode: ModeInfo) -> Tab {
         },
         client_id,
         None,
+        None,
     )
     .unwrap();
     tab
@@ -394,6 +395,7 @@ fn create_new_tab_with_stacked_pane_list(
         },
         client_id,
         None,
+        None,
     )
     .unwrap();
     tab
@@ -482,6 +484,7 @@ fn create_new_tab_without_pane_frames(size: Size, default_mode: ModeInfo) -> Tab
             new_plugin_ids: HashMap::new(),
         },
         client_id,
+        None,
         None,
     )
     .unwrap();
@@ -597,6 +600,7 @@ fn create_new_tab_with_swap_layouts(
         },
         client_id,
         None,
+        None,
     )
     .unwrap();
     tab
@@ -685,6 +689,7 @@ fn create_new_tab_with_os_api(size: Size, default_mode: ModeInfo, os_api: &FakeI
             new_plugin_ids: HashMap::new(),
         },
         client_id,
+        None,
         None,
     )
     .unwrap();
@@ -788,6 +793,7 @@ fn create_new_tab_with_layout(size: Size, default_mode: ModeInfo, layout: &str) 
         },
         client_id,
         None,
+        None,
     )
     .unwrap();
     tab
@@ -881,6 +887,7 @@ fn create_new_tab_with_mock_pty_writer(
             new_plugin_ids: HashMap::new(),
         },
         client_id,
+        None,
         None,
     )
     .unwrap();
@@ -977,6 +984,7 @@ fn create_new_tab_with_sixel_support(
             new_plugin_ids: HashMap::new(),
         },
         client_id,
+        None,
         None,
     )
     .unwrap();
@@ -16496,6 +16504,7 @@ fn create_new_tab_with_plugin_receiver(
         },
         client_id,
         None,
+        None,
     )
     .unwrap();
     (tab, mock_plugin_receiver)
@@ -18307,6 +18316,7 @@ fn create_new_tab_with_server_receiver(
             new_plugin_ids: HashMap::new(),
         },
         client_id,
+        None,
         None,
     )
     .unwrap();
@@ -20325,6 +20335,19 @@ fn tab_with_unselectable_plugin_pane(
 }
 
 #[test]
+fn explicit_layout_title_replaces_a_generated_plugin_name_in_saved_layouts() {
+    let (mut tab, _) = tab_with_unselectable_plugin_pane(Size { cols: 80, rows: 24 }, 1);
+    let pane = tab.get_pane_with_id_mut(PaneId::Plugin(7)).unwrap();
+    pane.set_generated_name("tool-01");
+    assert_eq!(pane.custom_title().as_deref(), Some("tool-01"));
+
+    pane.set_title("Layout title".to_owned());
+
+    assert_eq!(pane.current_title(), "Layout title");
+    assert_eq!(pane.custom_title().as_deref(), Some("Layout title"));
+}
+
+#[test]
 fn dragging_in_an_unselectable_plugin_pane_sends_hold_and_release_to_the_plugin() {
     use tessera_utils::data::Mouse;
     let size = Size {
@@ -21456,6 +21479,885 @@ layout {
     )
 }
 
+fn sidebar_placement_test_tab(sidebar_percent: usize, rows: usize, stacked_resize: bool) -> Tab {
+    let source = format!(
+        r#"layout {{
+            pane split_direction="vertical" {{
+                pane size="{sidebar_percent}%" {{
+                    plugin location="tessera:bars" {{ role "sidebar"; }}
+                }}
+                pane
+            }}
+        }}"#
+    );
+    let (layout, floating) = Layout::from_kdl(&source, None, None, None)
+        .unwrap()
+        .template
+        .unwrap();
+    let sidebar = RunPluginOrAlias::from_url(
+        "tessera:bars",
+        &Some(BTreeMap::from([("role".into(), "sidebar".into())])),
+        None,
+        None,
+    )
+    .unwrap();
+    create_new_tab_with_swap_layouts(
+        Size { cols: 100, rows },
+        ModeInfo::default(),
+        (vec![], vec![]),
+        Some((
+            layout,
+            floating,
+            vec![(1, None)],
+            vec![],
+            HashMap::from([(sidebar, vec![42])]),
+        )),
+        true,
+        stacked_resize,
+    )
+}
+
+fn sidebar_placement_new_terminal(id: u32) -> super::PaneCreation {
+    super::PaneCreation {
+        pid: PaneId::Terminal(id),
+        initial_pane_title: None,
+        invoked_with: None,
+        blocking_notification: None,
+    }
+}
+
+#[test]
+fn sidebar_placement_automatic_and_adaptive_creation_use_content_geometry() {
+    for (stacked_resize, should_focus) in [(false, false), (true, true)] {
+        let mut tab = sidebar_placement_test_tab(65, 24, stacked_resize);
+        let sidebar = PaneId::Plugin(42);
+        tab.focus_pane_with_id(sidebar, false, false, 1).unwrap();
+        let original_sidebar = tab.get_pane_with_id(sidebar).unwrap().position_and_size();
+        assert!(original_sidebar.cols.is_percent());
+
+        tab.new_pane(
+            sidebar_placement_new_terminal(2),
+            false,
+            should_focus,
+            NewPanePlacement::default(),
+            Some(1),
+        )
+        .unwrap();
+
+        assert_eq!(
+            tab.get_pane_with_id(sidebar).unwrap().position_and_size(),
+            original_sidebar,
+            "tiled placement must not split or stack the flexible sidebar"
+        );
+        let content = tab.get_pane_with_id(PaneId::Terminal(2)).unwrap();
+        assert!(content.x() >= original_sidebar.x + original_sidebar.cols.as_usize());
+        if !should_focus {
+            assert_eq!(tab.get_active_pane_id(1), Some(sidebar));
+        }
+    }
+}
+
+#[test]
+fn sidebar_placement_rejects_creation_when_only_chrome_has_room() {
+    let mut tab = sidebar_placement_test_tab(92, 8, false);
+    let sidebar = PaneId::Plugin(42);
+    let rejected = PaneId::Terminal(2);
+    let original_sidebar = tab.get_pane_with_id(sidebar).unwrap().position_and_size();
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+    tab.new_tiled_pane(
+        sidebar_placement_new_terminal(2),
+        false,
+        false,
+        Some(1),
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(
+        tab.get_pane_with_id(sidebar).unwrap().position_and_size(),
+        original_sidebar
+    );
+    assert!(!tab.get_all_pane_ids().contains(&rejected));
+    assert!(receiver.try_iter().any(|(instruction, _)| matches!(
+        instruction, crate::pty::PtyInstruction::ClosePaneThatWasNotCreated(id, _) if id == rejected
+    )));
+}
+
+#[test]
+fn sidebar_placement_rejects_focused_and_explicit_splits() {
+    let mut tab = sidebar_placement_test_tab(65, 24, true);
+    let sidebar = PaneId::Plugin(42);
+    tab.focus_pane_with_id(sidebar, false, false, 1).unwrap();
+    let original_sidebar = tab.get_pane_with_id(sidebar).unwrap().position_and_size();
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.horizontal_split(PaneId::Terminal(2), None, 1, None, None)
+        .unwrap();
+    tab.vertical_split_of_pane_id(PaneId::Terminal(3), None, None, sidebar, None, None)
+        .unwrap();
+
+    assert_eq!(
+        tab.get_pane_with_id(sidebar).unwrap().position_and_size(),
+        original_sidebar
+    );
+    assert_eq!(tab.get_active_pane_id(1), Some(sidebar));
+    let mut rejected: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|(instruction, _)| match instruction {
+            crate::pty::PtyInstruction::ClosePaneThatWasNotCreated(id, _) => Some(id),
+            _ => None,
+        })
+        .collect();
+    rejected.sort();
+    assert_eq!(rejected, vec![PaneId::Terminal(2), PaneId::Terminal(3)]);
+
+    tab.focus_pane_with_id(PaneId::Terminal(1), false, false, 1)
+        .unwrap();
+    tab.horizontal_split(PaneId::Terminal(4), None, 1, None, None)
+        .unwrap();
+    assert!(tab
+        .get_tiled_panes()
+        .any(|(id, _)| *id == PaneId::Terminal(4)));
+}
+
+#[test]
+fn sidebar_placement_rejects_stacking_and_replacement_by_pane_target() {
+    let mut tab = sidebar_placement_test_tab(65, 24, true);
+    let sidebar = PaneId::Plugin(42);
+    tab.focus_pane_with_id(sidebar, false, false, 1).unwrap();
+    let original_sidebar = tab.get_pane_with_id(sidebar).unwrap().position_and_size();
+
+    tab.new_stacked_pane(
+        sidebar_placement_new_terminal(2),
+        false,
+        false,
+        Some(sidebar),
+        None,
+        None,
+    )
+    .unwrap();
+    tab.new_stacked_pane(
+        sidebar_placement_new_terminal(3),
+        false,
+        true,
+        None,
+        Some(1),
+        None,
+    )
+    .unwrap();
+    tab.new_in_place_pane(
+        sidebar_placement_new_terminal(4),
+        Some(sidebar),
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let tiled: Vec<_> = tab.get_tiled_panes().map(|(&id, _)| id).collect();
+    assert_eq!(tiled, vec![PaneId::Terminal(1), sidebar]);
+    assert_eq!(
+        tab.get_pane_with_id(sidebar).unwrap().position_and_size(),
+        original_sidebar
+    );
+    assert_eq!(tab.get_active_pane_id(1), Some(sidebar));
+}
+
+#[test]
+fn sidebar_placement_at_single_pane_limit_preserves_existing_content() {
+    let mut tab = sidebar_placement_test_tab(65, 24, true);
+    let sidebar = PaneId::Plugin(42);
+    let existing = PaneId::Terminal(1);
+    let original_sidebar = tab.get_pane_with_id(sidebar).unwrap().position_and_size();
+    tab.focus_pane_with_id(existing, false, false, 1).unwrap();
+    tab.max_panes = Some(1);
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.new_pane(
+        sidebar_placement_new_terminal(2),
+        false,
+        false,
+        NewPanePlacement::default(),
+        Some(1),
+    )
+    .unwrap();
+    tab.new_pane(
+        sidebar_placement_new_terminal(3),
+        false,
+        true,
+        NewPanePlacement::Tiled {
+            direction: Some(Direction::Down),
+            borderless: None,
+            border_style: None,
+        },
+        Some(1),
+    )
+    .unwrap();
+    tab.horizontal_split_of_pane_id(PaneId::Terminal(4), None, None, existing, None, None)
+        .unwrap();
+
+    let tiled: Vec<_> = tab.get_tiled_panes().map(|(&id, _)| id).collect();
+    assert_eq!(tiled, vec![existing, sidebar]);
+    assert_eq!(tab.get_active_pane_id(1), Some(existing));
+    assert_eq!(
+        tab.get_pane_with_id(sidebar).unwrap().position_and_size(),
+        original_sidebar
+    );
+    assert!(!receiver.try_iter().any(|(instruction, _)| matches!(
+        instruction,
+        crate::pty::PtyInstruction::ClosePane(id, _) if id == existing
+    )));
+}
+
+#[test]
+fn floating_and_suppressed_panes_preserve_single_tiled_content_beside_sidebar() {
+    for (placement, start_suppressed) in [
+        (NewPanePlacement::Floating(None), false),
+        (NewPanePlacement::default(), true),
+        (
+            NewPanePlacement::Tiled {
+                direction: None,
+                borderless: None,
+                border_style: None,
+            },
+            true,
+        ),
+        (
+            NewPanePlacement::Stacked {
+                pane_id_to_stack_under: None,
+                borderless: None,
+                border_style: None,
+            },
+            true,
+        ),
+    ] {
+        let mut tab = sidebar_placement_test_tab(65, 24, true);
+        let existing = PaneId::Terminal(1);
+        let added = PaneId::Terminal(2);
+        tab.focus_pane_with_id(existing, false, false, 1).unwrap();
+        tab.max_panes = Some(1);
+        let (sender, receiver) = channels::unbounded();
+        tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+        tab.new_pane(
+            sidebar_placement_new_terminal(2),
+            start_suppressed,
+            false,
+            placement,
+            Some(1),
+        )
+        .unwrap();
+
+        if start_suppressed {
+            assert!(tab.suppressed_panes.contains_key(&added));
+        } else {
+            assert!(tab.get_floating_panes().any(|(&id, _)| id == added));
+        }
+        assert!(tab.get_tiled_panes().any(|(&id, _)| id == existing));
+        assert!(!receiver.try_iter().any(|(instruction, _)| matches!(
+            instruction,
+            crate::pty::PtyInstruction::ClosePane(id, _) if id == existing
+        )));
+    }
+}
+
+#[test]
+fn directional_suppression_preserves_sidebar_and_tiled_content_at_the_cap() {
+    for should_focus in [false, true] {
+        let mut tab = sidebar_placement_test_tab(65, 24, true);
+        let existing = PaneId::Terminal(1);
+        let added = PaneId::Terminal(2);
+        tab.focus_pane_with_id(existing, false, false, 1).unwrap();
+        tab.max_panes = Some(1);
+
+        tab.new_pane(
+            sidebar_placement_new_terminal(2),
+            true,
+            should_focus,
+            NewPanePlacement::Tiled {
+                direction: Some(Direction::Down),
+                borderless: None,
+                border_style: None,
+            },
+            Some(1),
+        )
+        .unwrap();
+
+        assert!(tab.suppressed_panes.contains_key(&added));
+        assert_eq!(
+            tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+            vec![existing, PaneId::Plugin(42)]
+        );
+        assert_eq!(tab.get_active_pane_id(1), Some(existing));
+    }
+}
+
+#[test]
+fn floating_and_suppressed_panes_preserve_all_tiled_content_at_cap_two() {
+    for (placement, start_suppressed) in [
+        (NewPanePlacement::Floating(None), false),
+        (NewPanePlacement::default(), true),
+    ] {
+        let mut tab = sidebar_placement_test_tab(65, 24, true);
+        tab.max_panes = Some(2);
+        tab.focus_pane_with_id(PaneId::Terminal(1), false, false, 1)
+            .unwrap();
+        tab.horizontal_split(PaneId::Terminal(2), None, 1, None, None)
+            .unwrap();
+        let before: Vec<_> = tab.get_tiled_panes().map(|(&id, _)| id).collect();
+        assert_eq!(before.len(), 3);
+        let (sender, receiver) = channels::unbounded();
+        tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+        tab.new_pane(
+            sidebar_placement_new_terminal(3),
+            start_suppressed,
+            false,
+            placement,
+            Some(1),
+        )
+        .unwrap();
+
+        assert_eq!(
+            tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+            before
+        );
+        assert!(!receiver.try_iter().any(|(instruction, _)| matches!(
+            instruction,
+            crate::pty::PtyInstruction::ClosePane(id, _) if before.contains(&id)
+        )));
+    }
+}
+
+#[test]
+fn automatic_tiled_placement_uses_a_stack_with_selectable_content() {
+    let mut tab = create_new_tab_with_layout(
+        Size {
+            cols: 100,
+            rows: 20,
+        },
+        ModeInfo::default(),
+        r#"layout {
+            pane split_direction="vertical" {
+                pane stacked=true { pane; pane; }
+                pane stacked=true { pane; pane; }
+            }
+        }"#,
+    );
+    let stacks: Vec<_> = tab
+        .get_tiled_panes()
+        .filter(|(_, pane)| !pane.current_geom().rows.is_fixed())
+        .map(|(&id, pane)| (id, pane.current_geom().stacked.unwrap()))
+        .collect();
+    let [(disabled_pane, denied_stack), (_, eligible_stack)] = stacks.as_slice() else {
+        panic!("expected two stacks with one expanded pane each");
+    };
+    assert_ne!(denied_stack, eligible_stack);
+    tab.set_pane_selectable(*disabled_pane, false);
+    let new_pane = PaneId::Terminal(9);
+    tab.new_pane(
+        sidebar_placement_new_terminal(9),
+        false,
+        false,
+        NewPanePlacement::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        tab.get_pane_with_id(new_pane)
+            .unwrap()
+            .current_geom()
+            .stacked,
+        Some(*eligible_stack),
+    );
+}
+
+#[test]
+fn targeted_split_at_cap_two_makes_room_without_evicting_the_target() {
+    let mut tab = sidebar_placement_test_tab(65, 24, true);
+    let first = PaneId::Terminal(1);
+    let target = PaneId::Terminal(2);
+    let new = PaneId::Terminal(3);
+    tab.max_panes = Some(2);
+    tab.focus_pane_with_id(first, false, false, 1).unwrap();
+    tab.horizontal_split(target, None, 1, None, None).unwrap();
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.vertical_split_of_pane_id(new, None, None, target, None, None)
+        .unwrap();
+
+    assert_eq!(
+        tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+        vec![target, new, PaneId::Plugin(42)]
+    );
+    let closed: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|(instruction, _)| match instruction {
+            crate::pty::PtyInstruction::ClosePane(id, _) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, vec![first]);
+}
+
+#[test]
+fn split_at_cap_uses_space_freed_by_an_adjacent_content_pane() {
+    let first = PaneId::Terminal(1);
+    let sibling = PaneId::Terminal(2);
+    let new = PaneId::Terminal(3);
+    for (vertical, explicit_target) in [(true, true), (true, false), (false, false)] {
+        let mut tab = sidebar_placement_test_tab(84, 16, false);
+        tab.max_panes = Some(2);
+        tab.focus_pane_with_id(first, false, false, 1).unwrap();
+        if vertical {
+            tab.vertical_split(sibling, None, 1, None, None).unwrap();
+        } else {
+            tab.horizontal_split(sibling, None, 1, None, None).unwrap();
+        }
+        tab.focus_pane_with_id(first, false, false, 1).unwrap();
+
+        if explicit_target {
+            tab.vertical_split_of_pane_id(new, None, None, first, None, None)
+                .unwrap();
+        } else if vertical {
+            tab.vertical_split(new, None, 1, None, None).unwrap();
+        } else {
+            tab.horizontal_split(new, None, 1, None, None).unwrap();
+        }
+
+        assert_eq!(
+            tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+            vec![first, new, PaneId::Plugin(42)],
+        );
+    }
+}
+
+#[test]
+fn split_at_cap_uses_space_beneath_fullscreen() {
+    let target = PaneId::Terminal(1);
+    let sibling = PaneId::Terminal(2);
+    let new = PaneId::Terminal(3);
+    for explicit_target in [false, true] {
+        let mut tab = sidebar_placement_test_tab(84, 16, false);
+        tab.max_panes = Some(2);
+        tab.focus_pane_with_id(target, false, false, 1).unwrap();
+        tab.vertical_split(sibling, None, 1, None, None).unwrap();
+        tab.focus_pane_with_id(target, false, false, 1).unwrap();
+        tab.toggle_active_pane_fullscreen(1);
+        assert!(tab.is_fullscreen_active());
+
+        if explicit_target {
+            tab.vertical_split_of_pane_id(new, None, None, target, None, None)
+                .unwrap();
+        } else {
+            tab.vertical_split(new, None, 1, None, None).unwrap();
+        }
+
+        assert_eq!(
+            tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+            vec![target, new, PaneId::Plugin(42)],
+        );
+        assert!(!tab.is_fullscreen_active());
+    }
+}
+
+#[test]
+fn split_at_cap_preserves_siblings_when_the_requested_axis_has_no_room() {
+    let first = PaneId::Terminal(1);
+    let sibling = PaneId::Terminal(2);
+    let mut tab = sidebar_placement_test_tab(84, 8, false);
+    tab.max_panes = Some(2);
+    tab.focus_pane_with_id(first, false, false, 1).unwrap();
+    tab.vertical_split(sibling, None, 1, None, None).unwrap();
+    tab.focus_pane_with_id(first, false, false, 1).unwrap();
+    tab.toggle_active_pane_fullscreen(1);
+    assert!(tab.is_fullscreen_active());
+
+    tab.horizontal_split(PaneId::Terminal(3), None, 1, None, None)
+        .unwrap();
+
+    assert_eq!(
+        tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+        vec![first, sibling, PaneId::Plugin(42)],
+    );
+    assert_eq!(tab.fullscreen_pane_id(), Some(first));
+}
+
+#[test]
+fn stack_at_cap_preserves_siblings_when_the_target_has_no_room() {
+    let target = PaneId::Terminal(1);
+    let sibling = PaneId::Terminal(2);
+    let new = PaneId::Terminal(3);
+    let mut tab = sidebar_placement_test_tab(84, crate::tab::MIN_TERMINAL_HEIGHT, false);
+    tab.max_panes = Some(2);
+    tab.focus_pane_with_id(target, false, false, 1).unwrap();
+    tab.vertical_split(sibling, None, 1, None, None).unwrap();
+    let before: Vec<_> = tab
+        .get_tiled_panes()
+        .map(|(&id, pane)| (id, pane.position_and_size()))
+        .collect();
+    assert!(before.iter().any(|(id, _)| *id == sibling));
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.new_stacked_pane(
+        sidebar_placement_new_terminal(3),
+        false,
+        false,
+        Some(target),
+        None,
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(
+        tab.get_tiled_panes()
+            .map(|(&id, pane)| (id, pane.position_and_size()))
+            .collect::<Vec<_>>(),
+        before,
+    );
+    let closed: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|(instruction, _)| match instruction {
+            crate::pty::PtyInstruction::ClosePane(id, _)
+            | crate::pty::PtyInstruction::ClosePaneThatWasNotCreated(id, _) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, vec![new]);
+}
+
+#[test]
+fn stack_at_cap_preserves_siblings_when_fullscreen_hides_a_short_target() {
+    let mut tab = create_new_tab_with_layout(
+        Size {
+            cols: 120,
+            rows: 10,
+        },
+        ModeInfo::default(),
+        "layout { pane; }",
+    );
+    let target = PaneId::Terminal(0);
+    let sibling = PaneId::Terminal(2);
+    let attempted = PaneId::Terminal(3);
+    tab.vertical_split(sibling, None, 1, None, None).unwrap();
+    tab.horizontal_split_of_pane_id(PaneId::Terminal(1), None, None, target, None, None)
+        .unwrap();
+    assert_eq!(
+        tab.get_pane_with_id(target)
+            .unwrap()
+            .position_and_size()
+            .rows
+            .as_usize(),
+        crate::tab::MIN_TERMINAL_HEIGHT,
+    );
+    tab.max_panes = Some(3);
+    tab.focus_pane_with_id(target, false, false, 1).unwrap();
+    tab.toggle_active_pane_fullscreen(1);
+    assert_eq!(tab.fullscreen_pane_id(), Some(target));
+
+    tab.new_stacked_pane(
+        sidebar_placement_new_terminal(3),
+        false,
+        false,
+        Some(target),
+        None,
+        None,
+    )
+    .unwrap();
+
+    assert!(tab.get_pane_with_id(sibling).is_some());
+    assert!(tab.get_pane_with_id(attempted).is_none());
+    assert_eq!(tab.fullscreen_pane_id(), Some(target));
+}
+
+#[test]
+fn rejected_stack_at_cap_preserves_group_members_and_unrelated_panes() {
+    for (extra_rows, cap, target_hidden) in [(1, 3, false), (2, 1, true)] {
+        let mut tab = create_new_tab_with_stacked_pane_list(
+            Size {
+                cols: 120,
+                rows: crate::tab::MIN_TERMINAL_HEIGHT + extra_rows,
+            },
+            ModeInfo::default(),
+            true,
+            None,
+        );
+        let sibling = PaneId::Terminal(3);
+        tab.vertical_split(sibling, None, 1, None, None).unwrap();
+        tab.new_stacked_pane(
+            sidebar_placement_new_terminal(2),
+            false,
+            false,
+            Some(PaneId::Terminal(1)),
+            None,
+            None,
+        )
+        .unwrap();
+        let group = tab.stack_lists.values().next().unwrap();
+        let visible = group.visible;
+        let members = group.members.clone();
+        let target = if target_hidden {
+            *members.iter().find(|id| **id != visible).unwrap()
+        } else {
+            visible
+        };
+        tab.max_panes = Some(cap);
+
+        tab.new_stacked_pane(
+            sidebar_placement_new_terminal(4),
+            false,
+            false,
+            Some(target),
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert!(tab.get_pane_with_id(sibling).is_some());
+        assert!(tab.get_pane_with_id(PaneId::Terminal(4)).is_none());
+        let group = tab.stack_lists.values().next().unwrap();
+        assert_eq!(group.visible, visible);
+        assert_eq!(group.members, members);
+    }
+}
+
+#[test]
+fn automatic_tiled_placement_at_cap_preserves_panes_when_neither_axis_has_room() {
+    let first = PaneId::Terminal(1);
+    let second = PaneId::Terminal(2);
+    let new = PaneId::Terminal(3);
+    let mut tab = sidebar_placement_test_tab(90, crate::tab::MIN_TERMINAL_HEIGHT, false);
+    tab.max_panes = Some(2);
+    tab.focus_pane_with_id(first, false, false, 1).unwrap();
+    tab.vertical_split(second, None, 1, None, None).unwrap();
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.new_pane(
+        sidebar_placement_new_terminal(3),
+        false,
+        false,
+        NewPanePlacement::default(),
+        Some(1),
+    )
+    .unwrap();
+
+    assert_eq!(
+        tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+        vec![first, second, PaneId::Plugin(42)],
+    );
+    let closed: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|(instruction, _)| match instruction {
+            crate::pty::PtyInstruction::ClosePane(id, _)
+            | crate::pty::PtyInstruction::ClosePaneThatWasNotCreated(id, _) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, vec![new]);
+}
+
+#[test]
+fn adaptive_tiled_placement_at_cap_falls_back_from_a_fixed_width_pane() {
+    let mut tab = create_new_tab_with_layout(
+        Size {
+            cols: 140,
+            rows: 12,
+        },
+        ModeInfo::default(),
+        r#"layout {
+            pane split_direction="vertical" {
+                pane size=70
+                pane split_direction="horizontal" {
+                    pane
+                    pane
+                }
+            }
+        }"#,
+    );
+    let focused = PaneId::Terminal(0);
+    let remaining = PaneId::Terminal(1);
+    let evicted = PaneId::Terminal(2);
+    let added = PaneId::Terminal(3);
+    tab.max_panes = Some(3);
+    tab.focus_pane_with_id(focused, false, false, 1).unwrap();
+    assert_eq!(tab.get_active_pane_id(1), Some(focused));
+    assert!(tab
+        .get_pane_with_id(focused)
+        .unwrap()
+        .position_and_size()
+        .cols
+        .is_fixed());
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.new_pane(
+        sidebar_placement_new_terminal(3),
+        false,
+        true,
+        NewPanePlacement::default(),
+        Some(1),
+    )
+    .unwrap();
+
+    assert_eq!(
+        tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+        vec![focused, remaining, added],
+    );
+    let closed: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|(instruction, _)| match instruction {
+            crate::pty::PtyInstruction::ClosePane(id, _)
+            | crate::pty::PtyInstruction::ClosePaneThatWasNotCreated(id, _) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, vec![evicted]);
+}
+
+#[test]
+fn automatic_tiled_placement_at_cap_uses_the_layout_beneath_fullscreen() {
+    let target = PaneId::Terminal(1);
+    let sibling = PaneId::Terminal(2);
+    let attempted = PaneId::Terminal(3);
+    let mut tab = sidebar_placement_test_tab(90, crate::tab::MIN_TERMINAL_HEIGHT, false);
+    tab.max_panes = Some(2);
+    tab.focus_pane_with_id(target, false, false, 1).unwrap();
+    tab.vertical_split(sibling, None, 1, None, None).unwrap();
+    tab.tiled_panes.toggle_pane_no_ui_fullscreen(target);
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.new_pane(
+        sidebar_placement_new_terminal(3),
+        false,
+        false,
+        NewPanePlacement::default(),
+        Some(1),
+    )
+    .unwrap();
+
+    assert!(tab.get_pane_with_id(sibling).is_some());
+    assert!(tab.get_pane_with_id(attempted).is_none());
+    assert_eq!(tab.tiled_panes.fullscreen_pane_id(), Some(target));
+    assert!(!receiver.try_iter().any(|(instruction, _)| matches!(
+        instruction,
+        crate::pty::PtyInstruction::ClosePane(id, _) if id == sibling
+    )));
+}
+
+#[test]
+fn unsupported_targeted_plugin_split_preserves_existing_panes_at_cap() {
+    let target = PaneId::Terminal(1);
+    let other = PaneId::Terminal(2);
+    let new = PaneId::Plugin(43);
+    let mut tab = sidebar_placement_test_tab(84, 24, false);
+    tab.max_panes = Some(2);
+    tab.focus_pane_with_id(target, false, false, 1).unwrap();
+    tab.horizontal_split(other, None, 1, None, None).unwrap();
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.vertical_split_of_pane_id(new, None, None, target, None, None)
+        .unwrap();
+
+    assert_eq!(
+        tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+        vec![target, other, PaneId::Plugin(42)],
+    );
+    let closed: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|(instruction, _)| match instruction {
+            crate::pty::PtyInstruction::ClosePane(id, _)
+            | crate::pty::PtyInstruction::ClosePaneThatWasNotCreated(id, _) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, vec![new]);
+}
+
+#[test]
+fn tiled_admission_evicts_an_ordinary_pane_before_a_replacement() {
+    let mut tab = sidebar_placement_test_tab(65, 24, true);
+    let first = PaneId::Terminal(1);
+    let parked = PaneId::Terminal(2);
+    let editor = PaneId::Terminal(3);
+    let new = PaneId::Terminal(4);
+    tab.max_panes = Some(2);
+    tab.focus_pane_with_id(first, false, false, 1).unwrap();
+    tab.horizontal_split(parked, None, 1, None, None).unwrap();
+    tab.replace_pane_with_editor_pane(editor, parked).unwrap();
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.new_pane(
+        sidebar_placement_new_terminal(4),
+        false,
+        false,
+        NewPanePlacement::default(),
+        Some(1),
+    )
+    .unwrap();
+
+    assert_eq!(
+        tab.get_tiled_panes().map(|(&id, _)| id).collect::<Vec<_>>(),
+        vec![editor, new, PaneId::Plugin(42)]
+    );
+    assert_eq!(tab.pane_parked_by(&editor), Some(parked));
+    let closed: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|(instruction, _)| match instruction {
+            crate::pty::PtyInstruction::ClosePane(id, _) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, vec![first]);
+}
+
+#[test]
+fn targeted_split_at_the_cap_preserves_the_only_replacement_sibling() {
+    let mut tab = sidebar_placement_test_tab(65, 24, true);
+    let target = PaneId::Terminal(1);
+    let parked = PaneId::Terminal(2);
+    let editor = PaneId::Terminal(3);
+    let new = PaneId::Terminal(4);
+    tab.max_panes = Some(2);
+    tab.focus_pane_with_id(target, false, false, 1).unwrap();
+    tab.horizontal_split(parked, None, 1, None, None).unwrap();
+    tab.replace_pane_with_editor_pane(editor, parked).unwrap();
+    let before: Vec<_> = tab
+        .get_tiled_panes()
+        .map(|(&id, pane)| (id, pane.position_and_size()))
+        .collect();
+    let (sender, receiver) = channels::unbounded();
+    tab.senders.replace_to_pty(SenderWithContext::new(sender));
+
+    tab.vertical_split_of_pane_id(new, None, None, target, None, None)
+        .unwrap();
+
+    assert_eq!(
+        tab.get_tiled_panes()
+            .map(|(&id, pane)| (id, pane.position_and_size()))
+            .collect::<Vec<_>>(),
+        before
+    );
+    assert_eq!(tab.pane_parked_by(&editor), Some(parked));
+    let close_instructions: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|(instruction, _)| match instruction {
+            crate::pty::PtyInstruction::ClosePane(id, _)
+            | crate::pty::PtyInstruction::ClosePaneThatWasNotCreated(id, _) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(close_instructions, vec![new]);
+}
+
 #[test]
 fn sidebar_width_changes_restore_exact_columns_and_reject_infeasible_requests() {
     let mut tab = sidebar_test_tab();
@@ -21648,28 +22550,49 @@ layout {
     }
     pane split_direction="vertical" {
         pane size=22 borderless=true {
-            plugin location="tessera:bars" { role "sidebar"; }
+            plugin location="rail"
         }
         pane size=20 {
-            plugin location="tessera:strider"
+            plugin location="sidebar"
         }
         pane
     }
 }
 "#;
-    let (layout, floating) = Layout::from_kdl(source, None, None, None)
-        .unwrap()
-        .template
-        .unwrap();
-    let sidebar = RunPluginOrAlias::from_url(
-        "tessera:bars",
-        &Some(BTreeMap::from([("role".into(), "sidebar".into())])),
-        None,
-        None,
-    )
-    .unwrap();
-    let tab_bar = RunPluginOrAlias::from_url("tessera:tab-bar", &None, None, None).unwrap();
-    let strider = RunPluginOrAlias::from_url("tessera:strider", &None, None, None).unwrap();
+    let parsed = Layout::from_kdl(source, None, None, None).unwrap();
+    let (mut layout, floating) = parsed.template.unwrap();
+    let role = BTreeMap::from([("role".into(), "sidebar".into())]);
+    let aliases = tessera_utils::input::plugins::PluginAliases::from_data(BTreeMap::from([
+        (
+            "rail".into(),
+            tessera_utils::input::layout::RunPlugin::from_url("tessera:bars")
+                .unwrap()
+                .with_configuration(role.clone()),
+        ),
+        (
+            "sidebar".into(),
+            tessera_utils::input::layout::RunPlugin::from_url("tessera:strider")
+                .unwrap()
+                .with_configuration(role),
+        ),
+    ]));
+    layout.populate_plugin_aliases_in_layout(&aliases);
+    let plugin_ids = layout
+        .extract_run_instructions()
+        .into_iter()
+        .filter_map(|run| match run {
+            Some(Run::Plugin(plugin)) => {
+                let id = match plugin.location_string().as_str() {
+                    "rail" => 42,
+                    "sidebar" => 43,
+                    "tessera:tab-bar" => 44,
+                    other => panic!("unexpected plugin in fixture: {other}"),
+                };
+                Some((plugin, vec![id]))
+            },
+            _ => None,
+        })
+        .collect();
     let tab = create_new_tab_with_swap_layouts(
         Size {
             cols: 100,
@@ -21677,20 +22600,15 @@ layout {
         },
         ModeInfo::default(),
         (vec![], vec![]),
-        Some((
-            layout,
-            floating,
-            vec![(1, None)],
-            vec![],
-            HashMap::from([
-                (sidebar, vec![42]),
-                (strider, vec![43]),
-                (tab_bar, vec![44]),
-            ]),
-        )),
+        Some((layout, floating, vec![(1, None)], vec![], plugin_ids)),
         true,
         true,
     );
+    assert!(tab
+        .get_pane_with_id(PaneId::Plugin(42))
+        .unwrap()
+        .is_sidebar());
+    assert!(tab.get_pane_with_id(PaneId::Plugin(44)).is_some());
     let previews: Vec<_> = tab.preview_panes().into_iter().map(|(id, _)| id).collect();
     assert!(
         !previews.contains(&PaneId::Plugin(42)),
@@ -21705,4 +22623,8 @@ layout {
         "selectable application plugins must remain in the tree"
     );
     assert!(previews.contains(&PaneId::Terminal(1)));
+    let inventory = tab.pane_infos();
+    assert!(inventory.iter().any(|pane| {
+        pane.is_plugin && pane.id == 43 && pane.plugin_url.as_deref() == Some("tessera:strider")
+    }));
 }

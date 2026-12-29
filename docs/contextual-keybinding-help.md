@@ -100,13 +100,18 @@ shortcuts. Bindings with different action sequences remain distinct. Numbered ta
 fullscreen from fullscreen without UI, floating visibility from embedding, and
 detach from quit.
 
-In TMUX mode, **Sidebar shortcuts** appear above the ordinary commands while
-the sidebar has focus. The rows use the current bindings. With the stock
-keymap, **j** or **Down** selects the next item, **k** or **Up** selects the
-previous item, and **l** or **Right** moves focus back to the content. Use
-**Enter** to activate the selected item. Activation is a keyboard hint.
-Moving focus out of the sidebar restores the pane-movement labels in the same
-popup when you stay in TMUX mode.
+By default, **Shift+Space** opens the available sidebar shortcuts in Normal
+or TMUX mode while the sidebar has focus. Use the help toggle described in
+[Configuration](#configuration) if your terminal sends **Shift+Space** as
+**Space** or your sidebar uses that chord as its Normal-mode width toggle.
+In TMUX mode the list follows the sidebar's restricted set of commands,
+including compatible custom bindings.
+With the stock keymap, **j** or **Down** selects the next item, **k** or **Up**
+selects the previous item, **l** or **Right** returns to content, and **Enter**
+activates the selection. These stock bindings return to Normal mode after
+running. Use the physical keys shown in the sidebar list.
+Moving focus out of the sidebar restores the ordinary shortcuts in the same
+popup when you stay in TMUX mode. See the [sidebar management keys](sidebar.md#manage-sessions-tabs-and-panes).
 
 Wide popups use two columns, preserving priority across the top row. Narrow
 popups wrap keys and labels into a single column. Dimensions are clamped by the

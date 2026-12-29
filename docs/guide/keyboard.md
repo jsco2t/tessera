@@ -10,9 +10,9 @@ is part of Tessera and requires no separate tmux application.
 A plus sign between key names means to press those keys together. When a
 shortcut says **then**, release the first keys before you press the next ones.
 
-Press **Ctrl+Space** twice to send **Ctrl+Space** to the program. Press **Esc**
-to cancel command mode. The built-in layouts show the available commands when
-you enter this mode.
+With a content pane focused, press **Ctrl+Space** twice to send **Ctrl+Space**
+to the program. Press **Esc** to cancel command mode. The built-in layouts
+show the available commands when you enter this mode.
 
 ## Help for the current mode
 
@@ -20,8 +20,14 @@ Press **Ctrl+Shift+Space** to show or hide the shortcut list. The list shows
 the keys for the current mode and your current keymap. Use **Alt+PageDown** or
 **Alt+PageUp** to move between pages when those keys are free. You can also
 use the page controls in the list. Click an actionable shortcut to run it.
-The **Sidebar shortcuts** section shows how the current keys act while the
-sidebar has focus. Press the listed activation key to open the selected item.
+If your terminal distinguishes **Shift+Space** from **Space**, press
+**Shift+Space** with sidebar focus to show its available shortcuts in Normal or
+TMUX mode. Use the manual help toggle above if you assigned **Shift+Space** to
+the sidebar's Normal-mode width toggle. Use the listed keys to manage or
+activate the selected item.
+Focus a content pane before using the pane, tab, and session commands below. See the
+[sidebar management keys](../sidebar.md#manage-sessions-tabs-and-panes) for
+commands that act on the sidebar selection.
 
 Help does not take focus from your pane. If the shortcut does not arrive, see
 [Troubleshooting](troubleshooting.md) and [contextual help settings](../contextual-keybinding-help.md).
@@ -158,9 +164,9 @@ then **Alt+]**, to return to the outer session. Press **Ctrl+Space**, then
 
 ### Remote sessions in the Session Manager
 
-Press **Ctrl+Space**, then **o**, to open the full Session Manager. Press
-**F1** to see its keys. From **Sessions** or **Status**, press **Ctrl+e** to
-open **Remote machines**. Press **Right** to focus the host list. Use **Up**
+From a content pane, press **Ctrl+Space**, then **o**, to open the full Session
+Manager. Press **F1** to see its keys. From **Sessions** or **Status**, press
+**Ctrl+e** to open **Remote machines**. Press **Right** to focus the host list. Use **Up**
 and **Down** to select a host and **Enter** to open it. Press **Esc**,
 **Ctrl+c**, or **Ctrl+e** to close the host list.
 

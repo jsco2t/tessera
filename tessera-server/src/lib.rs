@@ -47,6 +47,7 @@ pub mod styled_snapshot;
 mod terminal_bytes;
 mod thread_bus;
 mod ui;
+mod worktree_creation;
 
 use background_jobs::{background_jobs_main, BackgroundJob};
 use log::info;
@@ -175,6 +176,13 @@ pub enum ServerInstruction {
         client_id: ClientId,
         response_channel: crossbeam::channel::Sender<ConfigSnapshot>,
     },
+    CreateWorktreeInBackground {
+        client_id: ClientId,
+        startup_cwd: PathBuf,
+        plugin_cwd: Option<PathBuf>,
+        branch: String,
+        updates: tessera_utils::components::WorktreeCreationReply,
+    },
     RevertConfig {
         client_id: ClientId,
         key: Option<SettingKey>,
@@ -292,6 +300,9 @@ impl From<&ServerInstruction> for ServerContext {
             ServerInstruction::ResetKeys { .. } => ServerContext::ResetKeys,
             ServerInstruction::ResetMousebinds { .. } => ServerContext::ResetMousebinds,
             ServerInstruction::ReadConfig { .. } => ServerContext::ReadConfig,
+            ServerInstruction::CreateWorktreeInBackground { .. } => {
+                ServerContext::CreateWorktreeInBackground
+            },
             ServerInstruction::RevertConfig { .. } => ServerContext::RevertConfig,
             ServerInstruction::UnsetConfigSetting { .. } => ServerContext::UnsetConfigSetting,
             ServerInstruction::SaveConfig { .. } => ServerContext::SaveConfig,
@@ -1118,6 +1129,7 @@ pub(crate) struct ConfigFileState {
 }
 
 pub(crate) struct SessionMetaData {
+    runtime_id: String,
     pub senders: ThreadSenders,
     pub default_shell: Option<TerminalAction>,
     pub current_input_modes: HashMap<ClientId, InputMode>,
@@ -1125,6 +1137,7 @@ pub(crate) struct SessionMetaData {
     pub key_passthrough_clients: HashMap<ClientId, PaneId>,
     pub popup_clients: HashSet<ClientId>,
     pub modal_popup_clients: HashSet<ClientId>,
+    pub sidebar_focus: crate::screen::SharedSidebarFocus,
     pub live_view_captures: crate::pane_mirror::SharedLiveViewCaptures,
     pub terminal_command_submitted: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
@@ -1134,6 +1147,7 @@ pub(crate) struct SessionMetaData {
     plugin_thread: Option<thread::JoinHandle<()>>,
     pty_writer_thread: Option<thread::JoinHandle<()>>,
     background_jobs_thread: Option<thread::JoinHandle<()>>,
+    checkout_worker: Option<worktree_creation::CheckoutWorker>,
     config_file_path: Option<PathBuf>,
     config_file: ConfigFileState,
     applied_env: AppliedEnv,
@@ -1238,9 +1252,24 @@ impl SessionMetaData {
         config_changes: Vec<(ClientId, Config)>,
         config_was_written_to_disk: bool,
     ) {
+        if config_was_written_to_disk {
+            let saved = &self.session_configuration.saved_config;
+            let _ = self
+                .senders
+                .send_to_screen(ScreenInstruction::UpdateDefaultPaneName(
+                    None,
+                    saved.options.default_pane_name.clone(),
+                ));
+        }
         let mut new_plugin_config = None;
         let mut converted_keybinds: Vec<(Arc<Keybinds>, SharedKeybinds)> = vec![];
         for (client_id, new_config) in config_changes {
+            let _ = self
+                .senders
+                .send_to_screen(ScreenInstruction::UpdateDefaultPaneName(
+                    Some(client_id),
+                    new_config.options.default_pane_name.clone(),
+                ));
             self.follow_keybinds_dir(&new_config);
             self.sync_pane_env(new_config.env.inner());
             let pane_env = self.applied_env.pane_env();
@@ -1489,6 +1518,9 @@ impl SessionMetaData {
 
 impl Drop for SessionMetaData {
     fn drop(&mut self) {
+        if let Some(worker) = self.checkout_worker.take() {
+            worker.shutdown();
+        }
         if let Some(watcher) = self.config_file.keybinds_dir_watcher.as_mut() {
             watcher.stop();
         }
@@ -1691,6 +1723,14 @@ impl SessionState {
     pub fn client_ids(&self) -> Vec<ClientId> {
         self.clients.keys().copied().collect()
     }
+    fn input_unblock_clients(&self) -> Vec<ClientId> {
+        // One-shot clients receive a reply from their own route thread after
+        // the action completes. An unrelated unblock would look like success.
+        self.clients
+            .iter()
+            .filter_map(|(&id, size)| size.is_some().then_some(id))
+            .collect()
+    }
     pub fn watcher_client_ids(&self) -> Vec<ClientId> {
         self.watchers.keys().copied().collect()
     }
@@ -1889,6 +1929,19 @@ mod session_state_tests {
         let mut s = SessionState::new();
         s.clients.insert(id, None);
         s
+    }
+
+    #[test]
+    fn input_unblock_is_broadcast_only_to_attached_terminals() {
+        let mut session = SessionState::new();
+        let interactive = session.new_client();
+        let management = session.new_client();
+        session.set_client_data(interactive, Size { rows: 24, cols: 80 });
+        assert!(
+            session.client_ids().contains(&management),
+            "the request is connected"
+        );
+        assert_eq!(session.input_unblock_clients(), vec![interactive]);
     }
 
     #[test]
@@ -2764,6 +2817,7 @@ mod session_state_tests {
             .as_deref()
             .and_then(|path| read_config_file(path).ok().flatten());
         let session = SessionMetaData {
+            runtime_id: "test-runtime".to_owned(),
             senders: ThreadSenders {
                 to_screen: Some(SenderWithContext::new(to_screen)),
                 to_plugin: Some(SenderWithContext::new(to_plugin)),
@@ -2776,6 +2830,7 @@ mod session_state_tests {
             key_passthrough_clients: HashMap::new(),
             popup_clients: HashSet::new(),
             modal_popup_clients: HashSet::new(),
+            sidebar_focus: Default::default(),
             live_view_captures: Default::default(),
             terminal_command_submitted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             before_screen_join: None,
@@ -2784,6 +2839,7 @@ mod session_state_tests {
             plugin_thread: None,
             pty_writer_thread: None,
             background_jobs_thread: None,
+            checkout_worker: None,
             config_file_path,
             config_file: ConfigFileState {
                 contents_when_read,
@@ -3634,6 +3690,39 @@ fn handle_new_connection(
     };
     let _ = receiver.set_read_timeout(None);
 
+    let first_instruction = match first_instruction {
+        ClientToServerMsg::ManageSessionInRuntime { runtime_id, action } => {
+            let matches_runtime = session_data
+                .read()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|session| session.runtime_id == runtime_id);
+            if !matches_runtime {
+                answer_before_registration(
+                    &receiver,
+                    #[cfg(windows)]
+                    reply_stream,
+                    ServerToClientMsg::LogError {
+                        lines: vec![
+                            "The selected session has restarted. Select the item again.".into()
+                        ],
+                    },
+                );
+                return Ok(());
+            }
+            match action {
+                Some(action) => ClientToServerMsg::Action {
+                    action,
+                    terminal_id: None,
+                    client_id: None,
+                    is_cli_client: true,
+                },
+                None => ClientToServerMsg::KillSession,
+            }
+        },
+        instruction => instruction,
+    };
+
     match first_instruction {
         ClientToServerMsg::ConnStatus => {
             answer_before_registration(
@@ -4301,6 +4390,13 @@ pub fn start_server_impl(
                     },
                 };
 
+                let worktree_cwd = leased_worktree
+                    .as_ref()
+                    .map(|worktree| worktree.checkout().to_path_buf());
+                let cwd = worktree_cwd
+                    .clone()
+                    .or_else(|| cli_assets.cwd.clone())
+                    .or_else(|| runtime_config_options.default_cwd.clone());
                 info!("FirstClientConnected: initializing session");
                 let mut session = init_session(
                     os_input.clone(),
@@ -4310,6 +4406,7 @@ pub fn start_server_impl(
                         config_options: Box::new(runtime_config_options.clone()),
                         layout: Box::new(layout.clone()),
                         cli_assets: cli_assets.clone(),
+                        cwd: cwd.clone(),
                         config: config.clone(),
                         config_file_snapshot,
                         plugin_aliases: config.plugins.clone(),
@@ -4335,6 +4432,13 @@ pub fn start_server_impl(
                 session
                     .session_configuration
                     .set_client_runtime_configuration(client_id, runtime_configuration);
+                session
+                    .senders
+                    .send_to_screen(ScreenInstruction::UpdateDefaultPaneName(
+                        Some(client_id),
+                        runtime_config_options.default_pane_name.clone(),
+                    ))
+                    .unwrap();
                 session.sync_redaction_policy();
                 let default_input_mode = session
                     .session_configuration
@@ -4361,9 +4465,6 @@ pub fn start_server_impl(
                     ))
                     .unwrap();
 
-                let worktree_cwd = leased_worktree
-                    .as_ref()
-                    .map(|worktree| worktree.checkout().to_path_buf());
                 let default_shell = runtime_config_options.default_shell.map(|shell| {
                     TerminalAction::RunCommand(RunCommand {
                         command: shell,
@@ -4374,10 +4475,6 @@ pub fn start_server_impl(
                         ..Default::default()
                     })
                 });
-                let cwd = worktree_cwd
-                    .or(cli_assets.cwd)
-                    .or(runtime_config_options.default_cwd);
-
                 let mut spawn_tabs = |tab_layout,
                                       floating_panes_layout,
                                       tab_name,
@@ -4404,6 +4501,7 @@ pub fn start_server_impl(
                             initial_panes,
                             false, // block_on_first_terminal
                             should_focus_tab,
+                            is_resumed_session,
                             client_id,
                             None,
                         ))
@@ -4580,6 +4678,13 @@ pub fn start_server_impl(
                 session_data
                     .session_configuration
                     .set_client_runtime_configuration(client_id, runtime_configuration);
+                session_data
+                    .senders
+                    .send_to_screen(ScreenInstruction::UpdateDefaultPaneName(
+                        Some(client_id),
+                        runtime_config_options.default_pane_name.clone(),
+                    ))
+                    .unwrap();
                 session_data.sync_redaction_policy();
 
                 let default_input_mode = session_data
@@ -4668,7 +4773,7 @@ pub fn start_server_impl(
                     .unwrap();
             },
             ServerInstruction::UnblockInputThread => {
-                let client_ids = session_state.read().unwrap().client_ids();
+                let client_ids = session_state.read().unwrap().input_unblock_clients();
                 for client_id in client_ids {
                     send_to_client!(
                         client_id,
@@ -4849,6 +4954,14 @@ pub fn start_server_impl(
                 }
             },
             instruction @ (ServerInstruction::KillSession | ServerInstruction::QuitSession(_)) => {
+                if let Some(worker) = session_data
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|session| session.checkout_worker.as_ref())
+                {
+                    worker.stop_admission();
+                }
                 let intentional_client = match instruction {
                     ServerInstruction::QuitSession(client_id) => Some(client_id),
                     _ => None,
@@ -5266,6 +5379,61 @@ pub fn start_server_impl(
                     .map(|session_data| session_data.config_snapshot_for(client_id));
                 if let Some(snapshot) = snapshot {
                     let _ = response_channel.send(snapshot);
+                }
+            },
+            ServerInstruction::CreateWorktreeInBackground {
+                client_id,
+                startup_cwd,
+                plugin_cwd,
+                branch,
+                updates,
+            } => {
+                let is_connected = session_state
+                    .read()
+                    .unwrap()
+                    .client_ids()
+                    .contains(&client_id);
+                let mut session = session_data.write().unwrap();
+                if let Some(session) = session.as_mut().filter(|_| is_connected) {
+                    let source_cwd = match worktree_creation::snapshot_source_folder(
+                        &session_id,
+                        startup_cwd,
+                        plugin_cwd,
+                    ) {
+                        Ok(folder) => folder,
+                        Err(error) => {
+                            updates.reject(error);
+                            continue;
+                        },
+                    };
+                    let directory = session
+                        .session_configuration
+                        .get_client_configuration(&client_id)
+                        .options
+                        .worktree_dir;
+                    let worker = match &mut session.checkout_worker {
+                        Some(worker) => worker,
+                        empty => match worktree_creation::CheckoutWorker::start() {
+                            Ok(worker) => empty.insert(worker),
+                            Err(error) => {
+                                updates
+                                    .reject(format!("Could not start worktree checkout: {error}"));
+                                continue;
+                            },
+                        },
+                    };
+                    worker.submit(
+                        worktree_creation::CheckoutRequest {
+                            source_id: session_id.clone(),
+                            source_name: own_session_name.clone(),
+                            source_cwd,
+                            branch,
+                            directory,
+                        },
+                        updates,
+                    );
+                } else {
+                    updates.reject("The source session is closing.".into());
                 }
             },
             ServerInstruction::RevertConfig { client_id, key } => {
@@ -5694,10 +5862,12 @@ fn init_session(
         config_options,
         layout,
         cli_assets,
+        cwd,
         mut config,
         config_file_snapshot,
         plugin_aliases,
     } = startup;
+    let runtime_id = uuid::Uuid::new_v4().to_string();
     config.options = config.options.merge(*config_options.clone());
     if config.has_command_line_keybinds() {
         config.resolve_keybinds_for_startup();
@@ -5752,6 +5922,7 @@ fn init_session(
     let default_mode = config.options.default_mode.unwrap_or_default();
     let default_keybinds: SharedKeybinds = Arc::new(config.keybinds.to_keybinds_vec());
     let live_view_captures = crate::pane_mirror::SharedLiveViewCaptures::default();
+    let sidebar_focus = crate::screen::SharedSidebarFocus::default();
     let applied_env = AppliedEnv::at_startup(config.env.inner());
 
     let pty_thread = thread::Builder::new()
@@ -5809,6 +5980,8 @@ fn init_session(
             let default_keybinds = default_keybinds.clone();
             let session_id = session_id.clone();
             let live_view_captures = live_view_captures.clone();
+            let sidebar_focus = sidebar_focus.clone();
+            let runtime_id = runtime_id.clone();
             move || {
                 screen_thread_main(
                     screen_bus,
@@ -5818,6 +5991,8 @@ fn init_session(
                         debug,
                         default_layout: layout,
                         default_keybinds,
+                        runtime_id: Some(runtime_id),
+                        sidebar_focus,
                     },
                     client_attributes_clone,
                     session_id,
@@ -5829,6 +6004,10 @@ fn init_session(
         .unwrap();
 
     let tessera_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let session_cwd = cwd.map_or_else(
+        || tessera_cwd.clone(),
+        |cwd| std::path::absolute(&cwd).unwrap_or_else(|_| tessera_cwd.join(cwd)),
+    );
     let session_env_vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
 
     let (available_layouts, available_layout_errors) = get_available_layouts(&config_options);
@@ -5867,6 +6046,7 @@ fn init_session(
                     crate::plugins::NativeBridgeSettings {
                         path_to_default_shell,
                         tessera_cwd,
+                        session_cwd,
                         session_env_vars,
                         default_shell,
                         layout_dir,
@@ -5980,6 +6160,7 @@ fn init_session(
     ));
 
     SessionMetaData {
+        runtime_id,
         senders: ThreadSenders {
             to_screen: Some(to_screen),
             to_screen_priority: Some(to_screen_priority),
@@ -6000,9 +6181,11 @@ fn init_session(
         plugin_thread: Some(plugin_thread),
         pty_writer_thread: Some(pty_writer_thread),
         background_jobs_thread: Some(background_jobs_thread),
+        checkout_worker: None,
         key_passthrough_clients: HashMap::new(),
         popup_clients: HashSet::new(),
         modal_popup_clients: HashSet::new(),
+        sidebar_focus,
         live_view_captures,
         terminal_command_submitted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         applied_env,
@@ -6857,6 +7040,7 @@ pub struct SessionStartup {
     pub config_options: Box<Options>,
     pub layout: Box<Layout>,
     pub cli_assets: CliAssets,
+    pub cwd: Option<PathBuf>,
     pub config: Config,
     pub config_file_snapshot: Option<Option<ConfigFileSnapshot>>,
     pub plugin_aliases: PluginAliases,

@@ -3313,6 +3313,11 @@ impl Options {
                 .map(|(string, _entry)| PathBuf::from(string));
         let default_cwd = kdl_property_first_arg_as_string_or_error!(kdl_options, "default_cwd")
             .map(|(string, _entry)| PathBuf::from(string));
+        let worktree_dir = kdl_property_first_arg_as_string_or_error!(kdl_options, "worktree_dir")
+            .map(|(string, _entry)| string.to_owned());
+        let default_pane_name =
+            kdl_property_first_arg_as_string_or_error!(kdl_options, "default_pane_name")
+                .map(|(string, _entry)| string.to_owned());
         let window_title_hostname =
             kdl_property_first_arg_as_bool_or_error!(kdl_options, "window_title_hostname")
                 .map(|(v, _)| v);
@@ -3596,6 +3601,8 @@ impl Options {
             default_mode,
             default_shell,
             default_cwd,
+            worktree_dir,
+            default_pane_name,
             default_layout,
             layout_dir,
             theme_dir,
@@ -5610,6 +5617,16 @@ impl Options {
         }
         if let Some(default_cwd) = self.default_cwd_to_kdl(add_comments) {
             nodes.push(default_cwd);
+        }
+        if let Some(worktree_dir) = &self.worktree_dir {
+            let mut node = KdlNode::new("worktree_dir");
+            node.push(worktree_dir.as_str());
+            nodes.push(node);
+        }
+        if let Some(default_pane_name) = &self.default_pane_name {
+            let mut node = KdlNode::new("default_pane_name");
+            node.push(default_pane_name.as_str());
+            nodes.push(node);
         }
         if let Some(default_layout) = self.default_layout_to_kdl(add_comments) {
             nodes.push(default_layout);
@@ -8156,6 +8173,11 @@ impl SessionInfo {
                 .and_then(|n| n.entries().first())
                 .and_then(|e| e.value().as_string())
                 .map(str::to_owned),
+            runtime_id: kdl_document
+                .get("runtime_id")
+                .and_then(|n| n.entries().first())
+                .and_then(|e| e.value().as_string())
+                .map(str::to_owned),
             tabs,
             panes,
             connected_clients,
@@ -8260,6 +8282,11 @@ impl std::fmt::Display for SessionInfo {
         if let Some(id) = &self.session_id {
             let mut node = KdlNode::new("session_id");
             node.push(id.clone());
+            kdl_document.nodes_mut().push(node);
+        }
+        if let Some(runtime_id) = &self.runtime_id {
+            let mut node = KdlNode::new("runtime_id");
+            node.push(runtime_id.clone());
             kdl_document.nodes_mut().push(node);
         }
         kdl_document.nodes_mut().push(tabs);
@@ -8819,6 +8846,7 @@ fn serialize_and_deserialize_session_info_with_data() {
     let session_info = SessionInfo {
         name: "my session name".to_owned(),
         session_id: None,
+        runtime_id: Some("runtime-id".to_owned()),
         tabs: vec![
             TabInfo {
                 focused_pane: None,
@@ -11385,6 +11413,49 @@ fn the_default_config_offers_to_hide_and_show_bars_in_the_right_click_menu() {
         &config.context_menu.common,
         &ContextMenuAction::Action(Box::new(Action::ShowBars))
     ));
+}
+
+#[test]
+fn worktree_dir_option_preserves_path_expressions() {
+    let source: KdlDocument = r#"worktree_dir "${HOME}/worktrees""#.parse().unwrap();
+    let options = Options::from_kdl(&source).unwrap();
+    assert_eq!(options.worktree_dir.as_deref(), Some("${HOME}/worktrees"));
+
+    let mut serialized = KdlDocument::new();
+    serialized.nodes_mut().extend(options.to_kdl(false));
+    let round_trip = Options::from_kdl(&serialized).unwrap();
+    assert_eq!(round_trip, options);
+    assert_eq!(options.merge(Options::default()), options);
+
+    let override_option = Options::from_kdl(&r#"worktree_dir "~/other""#.parse().unwrap()).unwrap();
+    assert_eq!(
+        options.merge(override_option).worktree_dir.as_deref(),
+        Some("~/other")
+    );
+    assert!(Options::from_kdl(&"worktree_dir 123".parse().unwrap()).is_err());
+}
+
+#[test]
+fn default_pane_name_option_preserves_the_template() {
+    let source: KdlDocument = r#"default_pane_name "pane-{date}-{n:02}""#.parse().unwrap();
+    let options = Options::from_kdl(&source).unwrap();
+    assert_eq!(
+        options.default_pane_name.as_deref(),
+        Some("pane-{date}-{n:02}")
+    );
+
+    let mut serialized = KdlDocument::new();
+    serialized.nodes_mut().extend(options.to_kdl(false));
+    assert_eq!(Options::from_kdl(&serialized).unwrap(), options);
+    assert_eq!(options.merge(Options::default()), options);
+
+    let override_option =
+        Options::from_kdl(&r#"default_pane_name "other""#.parse().unwrap()).unwrap();
+    assert_eq!(
+        options.merge(override_option).default_pane_name.as_deref(),
+        Some("other")
+    );
+    assert!(Options::from_kdl(&"default_pane_name 123".parse().unwrap()).is_err());
 }
 
 #[test]

@@ -111,6 +111,7 @@ message TiledPaneLayout {
   optional string pane_initial_contents = 13;
   optional style.BorderStyleOverride border_style = 14;
   optional string stack_orientation = 15;
+  bool name_follows_layout = 16;
 }
 
 message FloatingPaneLayout {
@@ -127,6 +128,7 @@ message FloatingPaneLayout {
   optional uint32 logical_position = 11;
   optional bool borderless = 12;
   optional style.BorderStyleOverride border_style = 13;
+  bool name_follows_layout = 14;
 }
 
 message SwapTiledLayout {

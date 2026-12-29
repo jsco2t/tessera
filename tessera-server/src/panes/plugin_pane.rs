@@ -1,4 +1,5 @@
 use super::grid::{GridAppearance, GridResources};
+use super::pane_name::PaneName;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
@@ -87,7 +88,7 @@ pub(crate) struct PluginPane {
     pub send_plugin_instructions: SenderWithContext<PluginInstruction>,
     pub active_at: Instant,
     pub pane_title: String,
-    pub pane_name: String,
+    pane_name: PaneName,
     pub style: Style,
     sixel_image_store: Rc<RefCell<SixelImageStore>>,
     kitty_image_store: Rc<RefCell<KittyImageStore>>,
@@ -98,7 +99,7 @@ pub(crate) struct PluginPane {
     vte_parsers: HashMap<ClientId, vt_parser::Parser>,
     grids: HashMap<ClientId, Grid>,
     cursor_visibility: HashMap<ClientId, Option<(usize, usize)>>,
-    prev_pane_name: String,
+    prev_pane_name: PaneName,
     frame: HashMap<ClientId, PaneFrame>,
     borderless: bool,
     border_style_override: BorderStyleOverride,
@@ -161,8 +162,8 @@ impl PluginPane {
             pane_title: title,
             borderless: false,
             border_style_override: BorderStyleOverride::default(),
-            pane_name: pane_name.clone(),
-            prev_pane_name: pane_name,
+            pane_name: PaneName::explicit(pane_name.clone()),
+            prev_pane_name: PaneName::explicit(pane_name),
             terminal_emulator_colors,
             terminal_emulator_color_codes,
             exclude_from_sync: false,
@@ -450,7 +451,7 @@ impl Pane for PluginPane {
                 .clone()
                 .unwrap_or_else(|| self.pane_title.clone())
         } else {
-            self.pane_name.clone()
+            self.pane_name.as_str().to_owned()
         };
 
         let is_pinned = frame_geom.is_pinned;
@@ -505,23 +506,12 @@ impl Pane for PluginPane {
         } else if self.pane_name.is_empty() {
             &self.pane_title
         } else {
-            &self.pane_name
+            self.pane_name.as_str()
         };
         make_terminal_title(pane_title, hostname)
     }
     fn update_name(&mut self, name: &str) {
-        match name {
-            "\0" => {
-                self.pane_name = String::new();
-            },
-            "\u{007F}" | "\u{0008}" => {
-                //delete and backspace keys
-                tessera_utils::graphemes::pop_cluster(&mut self.pane_name);
-            },
-            c => {
-                self.pane_name.push_str(c);
-            },
-        }
+        self.pane_name.edit(name);
     }
     fn grid_count(&self) -> usize {
         // One per client that has seen this pane; entries are never removed.
@@ -753,9 +743,7 @@ impl Pane for PluginPane {
         }
     }
     fn load_pane_name(&mut self) {
-        if self.pane_name != self.prev_pane_name {
-            self.pane_name = self.prev_pane_name.clone()
-        }
+        self.pane_name.restore(&self.prev_pane_name);
     }
 
     fn set_borderless(&mut self, should_be_borderless: bool) {
@@ -816,7 +804,14 @@ impl Pane for PluginPane {
         &self.invoked_with
     }
     fn set_title(&mut self, title: String) {
+        if self.pane_name.update_from_layout(&title) {
+            self.set_should_render(true);
+        }
         self.pane_title = title;
+    }
+    fn set_generated_name(&mut self, name: &str) {
+        self.pane_name = PaneName::generated(name);
+        self.set_should_render(true);
     }
     fn update_loading_indication(&mut self, loading_indication: LoadingIndication) {
         if self.loading_indication.ended && !loading_indication.is_error() {
@@ -852,20 +847,20 @@ impl Pane for PluginPane {
         if self.pane_name.is_empty() {
             self.pane_title.to_owned()
         } else {
-            self.pane_name.to_owned()
+            self.pane_name.as_str().to_owned()
         }
     }
     fn custom_title(&self) -> Option<String> {
-        if self.pane_name.is_empty() {
-            None
-        } else {
-            Some(self.pane_name.clone())
-        }
+        self.pane_name.custom_title()
+    }
+    fn title_follows_layout(&self) -> bool {
+        self.pane_name.follows_layout()
+    }
+    fn title_was_edited(&self) -> bool {
+        self.pane_name.was_edited()
     }
     fn rename(&mut self, buf: Vec<u8>) {
-        self.pane_name = tessera_utils::shared::clean_string_from_control_and_linebreak(
-            &String::from_utf8_lossy(&buf),
-        );
+        self.pane_name = PaneName::renamed_from(&buf);
         self.set_should_render(true);
     }
     fn update_theme(&mut self, theme: Styling) {
@@ -1151,14 +1146,14 @@ mod loading_indication_tests {
     fn window_title_hostname_prefixes_plugin_titles_without_changing_the_pane_name() {
         let mut pane = plugin_pane(vec![1]);
         for title in ["Plugin title", "Updated plugin title"] {
-            pane.pane_name = title.to_owned();
+            pane.pane_name = PaneName::explicit(title.to_owned());
             let normal = pane.render_terminal_title(InputMode::Normal, None);
             let prefixed = pane.render_terminal_title(InputMode::Normal, Some("foo.bar"));
             assert_eq!(
                 prefixed,
                 normal.replacen("\u{1b}]0;", "\u{1b}]0;[foo.bar] ", 1)
             );
-            assert_eq!(pane.pane_name, title);
+            assert_eq!(pane.pane_name.as_str(), title);
         }
     }
 

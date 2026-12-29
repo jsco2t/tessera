@@ -727,7 +727,7 @@ fn assert_failed_layout_spawn(hold_on_close: Option<bool>, override_layout: bool
     let context = LayoutSpawnContext {
         cwd: None,
         default_shell: Some(TerminalAction::RunCommand(command.clone())),
-        tab_index: 7,
+        tab_id: 7,
         client_id: 5,
     };
     if override_layout {
@@ -744,7 +744,7 @@ fn assert_failed_layout_spawn(hold_on_close: Option<bool>, override_layout: bool
                 },
             )
             .expect("failed spawn must be handled by layout override");
-        assert_eq!(result.tab_index, 7);
+        assert_eq!(result.tab_id, 7);
         assert_eq!(result.new_terminal_pids, vec![(37, None)]);
         assert!(result.new_floating_pane_pids.is_empty());
     } else {

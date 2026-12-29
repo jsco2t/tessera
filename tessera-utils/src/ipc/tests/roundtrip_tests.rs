@@ -526,6 +526,8 @@ fn test_client_messages() {
                 default_mode: Some(InputMode::Normal),
                 default_shell: Some(PathBuf::from("default_shell")),
                 default_cwd: Some(PathBuf::from("default_cwd")),
+                worktree_dir: Some("$HOME/worktrees".to_owned()),
+                default_pane_name: Some("task-{date}-{n:02}".to_owned()),
                 default_layout: Some(PathBuf::from("default_layout")),
                 layout_dir: Some(PathBuf::from("layout_dir")),
                 theme_dir: Some(PathBuf::from("theme_dir")),
@@ -2232,6 +2234,8 @@ fn test_client_messages() {
         action: Action::NewTab {
             tiled_layout: Some(TiledPaneLayout {
                 run: Some(Run::Cwd(PathBuf::from("/path/to/cwd"))),
+                name: Some("generated terminal".to_owned()),
+                name_follows_layout: true,
                 ..Default::default()
             }),
             floating_layouts: vec![],
@@ -2257,6 +2261,7 @@ fn test_client_messages() {
                 },
                 FloatingPaneLayout {
                     name: Some("third floating layout".to_owned()),
+                    name_follows_layout: true,
                     height: Some(PercentOrFixed::Percent(10)),
                     width: Some(PercentOrFixed::Fixed(20)),
                     x: Some(PercentOrFixed::Percent(30)),
@@ -3804,6 +3809,14 @@ fn test_client_messages() {
     test_client_roundtrip!(ClientToServerMsg::ClientExited);
     test_client_roundtrip!(ClientToServerMsg::KillSession);
     test_client_roundtrip!(ClientToServerMsg::ConnStatus);
+    test_client_roundtrip!(ClientToServerMsg::ManageSessionInRuntime {
+        runtime_id: "running-instance".to_owned(),
+        action: Some(Action::CloseTabById { id: 17 }),
+    });
+    test_client_roundtrip!(ClientToServerMsg::ManageSessionInRuntime {
+        runtime_id: "running-instance".to_owned(),
+        action: None,
+    });
     test_client_roundtrip!(ClientToServerMsg::RequestSessionPreview {
         tab_index: Some(2),
         pane_id: None,

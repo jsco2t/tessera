@@ -1,3 +1,4 @@
+use super::pane_name::PaneName;
 use crate::output::CharacterChunk;
 use crate::panes::kitty_graphics::{
     InterceptorResult, KittyApcInterceptor, KittyHostSupport, KittyImageStore,
@@ -143,8 +144,8 @@ pub struct TerminalPane {
     selection_scrolled_at: time::Instant,
     content_offset: Offset,
     pane_title: String,
-    pane_name: String,
-    prev_pane_name: String,
+    pane_name: PaneName,
+    prev_pane_name: PaneName,
     frame: HashMap<ClientId, PaneFrame>,
     borderless: bool,
     border_style_override: BorderStyleOverride,
@@ -726,22 +727,12 @@ impl Pane for TerminalPane {
         } else if self.pane_name.is_empty() {
             self.grid.title.as_deref().unwrap_or("")
         } else {
-            &self.pane_name
+            self.pane_name.as_str()
         };
         make_terminal_title(pane_title, hostname)
     }
     fn update_name(&mut self, name: &str) {
-        match name {
-            TERMINATING_STRING => {
-                self.pane_name = String::new();
-            },
-            DELETE_KEY | BACKSPACE_KEY => {
-                tessera_utils::graphemes::pop_cluster(&mut self.pane_name);
-            },
-            c => {
-                self.pane_name.push_str(c);
-            },
-        }
+        self.pane_name.edit(name);
         self.set_should_render(true);
     }
     fn pid(&self) -> PaneId {
@@ -1092,9 +1083,7 @@ impl Pane for TerminalPane {
         }
     }
     fn load_pane_name(&mut self) {
-        if self.pane_name != self.prev_pane_name {
-            self.pane_name = self.prev_pane_name.clone()
-        }
+        self.pane_name.restore(&self.prev_pane_name);
     }
 
     fn borderless(&self) -> bool {
@@ -1303,7 +1292,14 @@ impl Pane for TerminalPane {
         None
     }
     fn set_title(&mut self, title: String) {
+        if self.pane_name.update_from_layout(&title) {
+            self.set_should_render(true);
+        }
         self.pane_title = title;
+    }
+    fn set_generated_name(&mut self, name: &str) {
+        self.pane_name = PaneName::generated(name);
+        self.set_should_render(true);
     }
     fn current_title(&self) -> String {
         if self.pane_name.is_empty() {
@@ -1313,7 +1309,7 @@ impl Pane for TerminalPane {
                 .unwrap_or(&self.pane_title)
                 .into()
         } else {
-            self.pane_name.to_owned()
+            self.pane_name.as_str().to_owned()
         }
     }
     fn stack_list_entry_label(&self) -> String {
@@ -1343,11 +1339,13 @@ impl Pane for TerminalPane {
         self.initial_attention_flags.take()
     }
     fn custom_title(&self) -> Option<String> {
-        if self.pane_name.is_empty() {
-            None
-        } else {
-            Some(self.pane_name.clone())
-        }
+        self.pane_name.custom_title()
+    }
+    fn title_follows_layout(&self) -> bool {
+        self.pane_name.follows_layout()
+    }
+    fn title_was_edited(&self) -> bool {
+        self.pane_name.was_edited()
     }
     fn has_explicit_title(&self) -> bool {
         !self.pane_name.is_empty() || self.grid.title.is_some()
@@ -1370,9 +1368,7 @@ impl Pane for TerminalPane {
         }
     }
     fn rename(&mut self, buf: Vec<u8>) {
-        self.pane_name = tessera_utils::shared::clean_string_from_control_and_linebreak(
-            &String::from_utf8_lossy(&buf),
-        );
+        self.pane_name = PaneName::renamed_from(&buf);
         self.set_should_render(true);
     }
     fn serialize(&self, scrollback_lines_to_serialize: Option<usize>) -> Option<String> {
@@ -1687,8 +1683,8 @@ impl TerminalPane {
             style,
             selection_scrolled_at: time::Instant::now(),
             pane_title: initial_pane_title,
-            pane_name: pane_name.clone(),
-            prev_pane_name: pane_name,
+            pane_name: PaneName::explicit(pane_name.clone()),
+            prev_pane_name: PaneName::explicit(pane_name),
             borderless: false,
             border_style_override: BorderStyleOverride::default(),
             exclude_from_sync: false,

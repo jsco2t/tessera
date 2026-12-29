@@ -4,9 +4,12 @@
 //! persistent OS lease; removed records remain as tombstones against stale starts.
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs::{self, File, OpenOptions};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+mod git_process;
+use git_process::GitControl;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeSession {
@@ -16,15 +19,40 @@ pub struct WorktreeSession {
     pub parent_name: String,
     pub branch: String,
     pub path: PathBuf,
+    /// Canonical custom checkout parent. Legacy checkouts use the custody root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_parent: Option<PathBuf>,
     pub common_dir: PathBuf,
     pub admin_dir: PathBuf,
     pub base_commit: String,
     pub state: String,
+    /// Identity of an empty directory reserved before Git starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_reservation: Option<CheckoutReservation>,
+    /// Advisory access to the checkout when listing worktrees.
+    #[serde(skip)]
+    pub checkout_problem: Option<String>,
     /// Current index names are advisory display data, never durable ownership.
     #[serde(skip)]
     pub registered_name: Option<String>,
     #[serde(skip)]
     pub registered_parent_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckoutReservation {
+    device: u64,
+    inode: u64,
+    change_time: i64,
+    change_time_nsec: i64,
+}
+
+pub struct WorktreeCreation<'a> {
+    pub cwd: &'a Path,
+    pub parent_id: &'a str,
+    pub parent_name: &'a str,
+    pub branch: &'a str,
+    pub directory: Option<&'a str>,
 }
 
 /// Explicit unlock also releases fork-inherited copies of the same open file
@@ -87,63 +115,284 @@ fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-struct GitFailure {
-    message: String,
-    drained: bool,
+fn git(cwd: &Path, args: &[&str]) -> Result<String> {
+    git_process::run(cwd, args, None).map_err(|failure| failure.message)
 }
 
-fn git_process(cwd: &Path, args: &[&str]) -> std::result::Result<String, GitFailure> {
-    let child = Command::new("git")
-        .current_dir(cwd)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .args(args)
-        .spawn()
-        .map_err(|e| GitFailure {
-            message: format!("Cannot run Git: {e}. Install Git and try again."),
-            drained: true,
-        })?;
-    let output = child.wait_with_output().map_err(|e| GitFailure {
-        message: format!(
-            "Could not confirm Git completion: {e}. Inspect the running Git operation."
-        ),
-        drained: false,
-    })?;
-    if !output.status.success() {
-        return Err(GitFailure {
-            message: format!(
-                "Git {} failed: {}",
-                args.first().unwrap_or(&""),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-            drained: true,
-        });
+fn path_present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("Cannot inspect {}: {error}", path.display())),
     }
-    String::from_utf8(output.stdout)
-        .map(|mut stdout| {
-            // Git terminates its output with a newline. Other whitespace can
-            // be part of a repository path.
-            if stdout.ends_with('\n') {
-                stdout.pop();
-                #[cfg(windows)]
-                if stdout.ends_with('\r') {
-                    stdout.pop();
-                }
-            }
-            stdout
-        })
-        .map_err(|e| GitFailure {
-            message: e.to_string(),
-            drained: true,
-        })
 }
-fn git(cwd: &Path, args: &[&str]) -> Result<String> {
-    git_process(cwd, args).map_err(|failure| failure.message)
+
+#[cfg(unix)]
+fn protected_checkout_directory(directory: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let owner = nix::unistd::geteuid().as_raw();
+    directory.is_dir()
+        && (directory.uid() == 0 || directory.uid() == owner)
+        && (directory.mode() & 0o022 == 0 || directory.mode() & 0o1000 != 0)
+}
+
+#[cfg(unix)]
+fn verify_private_checkout_parent(parent: &Path) -> Result<()> {
+    let ancestors: Vec<_> = parent.ancestors().collect();
+    for ancestor in ancestors.into_iter().rev() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(directory) if protected_checkout_directory(&directory) => {},
+            // The remaining components may still have to be created, or may
+            // have been removed along with a checkout before cleanup.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            _ => {
+                return Err(format!(
+                    "Cannot use worktree_dir {}: {} must be protected against replacement by other users. Choose a private directory or a sticky shared directory.",
+                    parent.display(),
+                    ancestor.display(),
+                ));
+            },
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_checkout_parent(path: &Path) -> std::io::Result<()> {
+    use nix::errno::Errno;
+    use nix::fcntl::{open, openat, OFlag};
+    use nix::sys::stat::{mkdirat, Mode};
+
+    let flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let flags = flags | OFlag::O_PATH;
+    #[cfg(target_vendor = "apple")]
+    let flags = flags | OFlag::from_bits_retain(libc::O_SEARCH);
+    let private_mode = Mode::S_IRWXU;
+    let mut directory = File::from(open(Path::new("/"), flags, Mode::empty())?);
+    for component in path.components() {
+        let name = match component {
+            Component::RootDir => continue,
+            Component::Normal(name) => name,
+            _ => return Err(std::io::ErrorKind::InvalidInput.into()),
+        };
+        let child = match openat(&directory, name, flags, Mode::empty()) {
+            Err(Errno::ENOENT) => {
+                match mkdirat(&directory, name, private_mode) {
+                    Ok(()) | Err(Errno::EEXIST) => {},
+                    Err(error) => return Err(error.into()),
+                }
+                openat(&directory, name, flags, Mode::empty())?
+            },
+            result => result?,
+        };
+        directory = File::from(child);
+        if !protected_checkout_directory(&directory.metadata()?) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "a checkout parent must be protected against replacement by other users",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn checkout_directory_metadata(path: &Path) -> Result<fs::Metadata> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        format!(
+            "Cannot access worktree checkout {}: {error}",
+            path.display()
+        )
+    })?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("Worktree path was replaced. Inspect it manually before retrying.".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("Worktree path was replaced by a reparse point. Inspect it manually before retrying.".into());
+        }
+    }
+    Ok(metadata)
+}
+
+fn open_checkout_directory(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
+impl CheckoutReservation {
+    fn same_directory(self, other: Self) -> bool {
+        (self.device, self.inode) == (other.device, other.inode)
+    }
+
+    #[cfg(unix)]
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            change_time: metadata.ctime(),
+            change_time_nsec: metadata.ctime_nsec(),
+        }
+    }
+
+    fn at_path(path: &Path) -> Result<Self> {
+        // Check the leaf type without following it, even if another directory
+        // with the same name happens to exist.
+        let metadata = fs::symlink_metadata(path).map_err(error)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err("The checkout reservation was replaced. Inspect it manually.".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.uid() != nix::unistd::geteuid().as_raw() {
+                return Err(
+                    "The checkout reservation changed ownership. Inspect it manually.".into(),
+                );
+            }
+            Ok(Self::from_metadata(&metadata))
+        }
+        #[cfg(not(unix))]
+        Self::from_file(&open_checkout_directory(path).map_err(error)?)
+    }
+
+    fn from_file(file: &File) -> Result<Self> {
+        #[cfg(unix)]
+        {
+            let metadata = file.metadata().map_err(error)?;
+            Ok(Self::from_metadata(&metadata))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                GetFileInformationByHandle, FILE_ATTRIBUTE_REPARSE_POINT,
+            };
+            let mut info = std::mem::MaybeUninit::uninit();
+            // SAFETY: The handle is valid and the function initializes info on success.
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+                return Err(error(std::io::Error::last_os_error()));
+            }
+            let info = unsafe { info.assume_init() };
+            if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err("The checkout reservation was replaced by a reparse point.".into());
+            }
+            Ok(Self {
+                device: u64::from(info.dwVolumeSerialNumber),
+                inode: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+                change_time: (i64::from(info.ftCreationTime.dwHighDateTime) << 32)
+                    | i64::from(info.ftCreationTime.dwLowDateTime),
+                change_time_nsec: 0,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = file;
+            Err("This platform cannot verify the identity of a checkout reservation.".into())
+        }
+    }
+}
+
+fn verify_checkout_parent(parent: &Path, common_dir: &Path) -> Result<()> {
+    if parent.starts_with(common_dir) {
+        return Err("Set worktree_dir to a path outside the Git metadata directory.".into());
+    }
+    #[cfg(unix)]
+    verify_private_checkout_parent(parent)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        let ancestors: Vec<_> = parent.ancestors().collect();
+        for ancestor in ancestors.into_iter().rev() {
+            match fs::symlink_metadata(ancestor) {
+                Ok(directory)
+                    if directory.is_dir()
+                        && directory.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {},
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                _ => {
+                    return Err(format!(
+                        "Cannot use worktree_dir {}: {} must be an ordinary directory.",
+                        parent.display(),
+                        ancestor.display(),
+                    ));
+                },
+            }
+        }
+    }
+    Ok(())
+}
+
+fn configured_checkout_parent(cwd: &Path, common_dir: &Path, expression: &str) -> Result<PathBuf> {
+    let expanded = shellexpand::full(expression)
+        .map_err(|error| format!("Cannot expand the worktree_dir setting: {error}"))?;
+    let directory = Path::new(expanded.as_ref());
+    if directory.as_os_str().is_empty() || directory.starts_with("~") {
+        return Err("Set worktree_dir to a nonempty directory and ensure the home directory is available when using ~.".into());
+    }
+    let directory = cwd.join(directory);
+    let prepare_error = |error| format!("Cannot use worktree_dir {}: {error}", directory.display());
+    let absolute = std::path::absolute(&directory).map_err(prepare_error)?;
+    // Resolve existing symlinks before making directories. The final parent
+    // may not exist yet, including when a symlink points into Git metadata.
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::RootDir => {
+                resolved.push(component);
+                resolved = fs::canonicalize(&resolved).map_err(prepare_error)?;
+            },
+            Component::ParentDir => {
+                resolved.pop();
+            },
+            Component::Normal(name) => {
+                resolved.push(name);
+                match fs::canonicalize(&resolved) {
+                    Ok(path) if path.is_dir() => resolved = path,
+                    Ok(_) => return Err(prepare_error(std::io::ErrorKind::NotADirectory.into())),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(error) => return Err(prepare_error(error)),
+                }
+            },
+            _ => resolved.push(component),
+        }
+    }
+    verify_checkout_parent(&resolved, common_dir)?;
+    #[cfg(unix)]
+    create_checkout_parent(&resolved).map_err(prepare_error)?;
+    #[cfg(not(unix))]
+    fs::create_dir_all(&resolved).map_err(prepare_error)?;
+    let canonical = fs::canonicalize(&resolved).map_err(prepare_error)?;
+    if canonical != resolved {
+        return Err(prepare_error(std::io::Error::other(
+            "the checkout parent changed while it was being prepared",
+        )));
+    }
+    verify_checkout_parent(&canonical, common_dir)?;
+    if canonical.to_str().is_none() {
+        return Err("The expanded worktree_dir path must be valid UTF-8.".into());
+    }
+    Ok(canonical)
 }
 
 impl WorktreeStore {
@@ -285,6 +534,21 @@ impl WorktreeStore {
         Ok(related_worktrees(self.custody_records()?, source_id))
     }
 
+    pub fn list_related_with_checkout_access(
+        &self,
+        source_id: &str,
+    ) -> Result<Vec<WorktreeSession>> {
+        let mut records = self.list_related(source_id)?;
+        for record in &mut records {
+            if record.state == "ready" {
+                // Only probe filesystem access here. Opening or removing must
+                // still check Git registration and leases under their own rules.
+                record.checkout_problem = self.verify_checkout_access(record).err();
+            }
+        }
+        Ok(records)
+    }
+
     fn custody_records(&self) -> Result<Vec<WorktreeSession>> {
         let mut statement = self
             .conn
@@ -420,19 +684,88 @@ impl WorktreeStore {
         branch: &str,
         reserve: impl FnOnce(&WorktreeSession) -> Result<()>,
     ) -> Result<WorktreeSession> {
+        self.create_with_directory(cwd, parent_id, parent_name, branch, None, reserve)
+    }
+
+    /// Place a new checkout under the configured directory while retaining
+    /// custody and leases in this store.
+    pub fn create_with_directory(
+        &self,
+        cwd: &Path,
+        parent_id: &str,
+        parent_name: &str,
+        branch: &str,
+        directory: Option<&str>,
+        reserve: impl FnOnce(&WorktreeSession) -> Result<()>,
+    ) -> Result<WorktreeSession> {
+        self.create_checkout(
+            WorktreeCreation {
+                cwd,
+                parent_id,
+                parent_name,
+                branch,
+                directory,
+            },
+            None,
+            reserve,
+        )
+    }
+
+    /// Create a checkout for a session thread that must drain requests on shutdown.
+    /// Cancellation stops the active Git process and its attached subprocesses
+    /// and retains uncertain custody for deliberate recovery. A hook that runs
+    /// independently after Git exits owns the lifecycle of that work.
+    pub fn create_with_directory_cancellable(
+        &self,
+        request: WorktreeCreation<'_>,
+        cancelled: &AtomicBool,
+        deadline: Instant,
+        reserve: impl FnOnce(&WorktreeSession) -> Result<()>,
+    ) -> Result<WorktreeSession> {
+        self.create_checkout(
+            request,
+            Some(GitControl {
+                cancelled,
+                deadline,
+            }),
+            reserve,
+        )
+    }
+
+    fn create_checkout(
+        &self,
+        request: WorktreeCreation<'_>,
+        control: Option<GitControl<'_>>,
+        reserve: impl FnOnce(&WorktreeSession) -> Result<()>,
+    ) -> Result<WorktreeSession> {
+        let WorktreeCreation {
+            cwd,
+            parent_id,
+            parent_name,
+            branch,
+            directory,
+        } = request;
         if !crate::data::session_management_id_is_valid(parent_id) {
             return Err("The source session has no stable identity. Start a Tessera session in a Git repository and try again.".into());
         }
-        let common=git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        let git =
+            |args: &[&str]| git_process::run(cwd, args, control).map_err(|failure| failure.message);
+        let common=git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
             .map_err(|e| format!("This session is not in a Git repository. Start Tessera in a Git checkout. Open Git worktrees from Sessions and press n. {e}"))?;
-        if git(cwd, &["rev-parse", "--is-bare-repository"])? != "false" {
+        if git(&["rev-parse", "--is-bare-repository"])? != "false" {
             return Err("Start Tessera in a non-bare Git repository checkout. Open Git worktrees from Sessions and press n.".into());
         }
-        git(cwd, &["check-ref-format", "--branch", branch])?;
-        let base_commit = git(cwd, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        git(&["check-ref-format", "--branch", branch])?;
+        let base_commit = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+        if let Some(reason) = control.and_then(GitControl::stop_reason) {
+            return Err(reason.into());
+        }
+        let common_dir = fs::canonicalize(common).map_err(error)?;
+        let checkout_parent = directory
+            .map(|expression| configured_checkout_parent(cwd, &common_dir, expression))
+            .transpose()?;
         let id = crate::sessions::generate_session_id();
         let _lease = self.new_lease(&id)?;
-        let common_dir = fs::canonicalize(common).map_err(error)?;
         let slug: String = branch
             .chars()
             .map(|c| {
@@ -451,20 +784,26 @@ impl WorktreeStore {
             parent_name: parent_name.into(),
             name: format!("{parent_label}-wt-{slug}-{}", &id[..6]),
             branch: format!("tessera/{id}/{branch}"),
-            path: self.root.join(&id),
+            path: checkout_parent.as_deref().unwrap_or(&self.root).join(&id),
+            checkout_parent,
             admin_dir: common_dir.join("worktrees").join(&id),
             common_dir,
             base_commit,
             state: "planned".into(),
+            checkout_reservation: None,
+            checkout_problem: None,
             registered_name: None,
             registered_parent_name: None,
         };
-        if record.path.symlink_metadata().is_ok() || record.admin_dir.symlink_metadata().is_ok() {
+        if path_present(&record.path)? || path_present(&record.admin_dir)? {
             return Err("Worktree path is already occupied. Choose a new worktree.".into());
         }
         self.save(&record)?;
         let result = (|| {
-            self.materialize(&mut record)?;
+            self.materialize(&mut record, control)?;
+            if let Some(reason) = control.and_then(GitControl::stop_reason) {
+                return Err(reason.into());
+            }
             reserve(&record)?;
             record.state = "ready".into();
             self.save(&record)?;
@@ -479,11 +818,12 @@ impl WorktreeStore {
         record: &mut WorktreeSession,
         args: &[&str],
         failed_state: &str,
+        control: Option<GitControl<'_>>,
     ) -> Result<()> {
-        match git_process(&record.common_dir, args) {
+        match git_process::run(&record.common_dir, args, control) {
             Ok(_) => Ok(()),
             Err(failure) => {
-                if failure.drained {
+                if failure.effects_known {
                     record.state = failed_state.into();
                     self.save(record)?;
                 }
@@ -492,7 +832,73 @@ impl WorktreeStore {
         }
     }
 
-    fn materialize(&self, record: &mut WorktreeSession) -> Result<()> {
+    /// Record an empty checkout reservation before claiming the Git ref. A
+    /// crash before this checkpoint leaves only planned intent, so an existing
+    /// directory without a recorded identity must be left alone on recovery.
+    fn reserve_checkout(&self, record: &mut WorktreeSession) -> Result<File> {
+        self.verify_placement(record)?;
+        let reserve = (|| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&record.path)
+                    .map_err(error)?;
+            }
+            #[cfg(not(unix))]
+            fs::create_dir(&record.path).map_err(error)?;
+            let identity = CheckoutReservation::at_path(&record.path)?;
+            record.checkout_reservation = Some(identity);
+
+            let file = open_checkout_directory(&record.path).map_err(error)?;
+            if CheckoutReservation::from_file(&file)? != identity {
+                return Err("The checkout directory changed during reservation.".into());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if file.metadata().map_err(error)?.mode() & 0o777 != 0o700 {
+                    return Err("The new checkout must give full access only to its owner.".into());
+                }
+            }
+            record.state = "reserved".into();
+            self.save(record)?;
+            Ok(file)
+        })();
+        reserve.map_err(|message: String| {
+            if record.checkout_reservation.is_some()
+                && self.remove_empty_reservation(record).is_ok()
+            {
+                record.checkout_reservation = None;
+            }
+            record.state = "reservation-failed".into();
+            let message = format!("Cannot reserve a private directory in worktree_dir: {message}");
+            match self.save(record) {
+                Ok(()) => message,
+                Err(error) => format!("{message}. Cannot record the reservation failure: {error}"),
+            }
+        })
+    }
+
+    fn remove_empty_reservation(&self, record: &WorktreeSession) -> Result<()> {
+        self.verify_placement(record)?;
+        let owned =
+            record.checkout_reservation == Some(CheckoutReservation::at_path(&record.path)?);
+        if !owned || path_present(&record.admin_dir)? {
+            return Err("Cannot confirm ownership of the unregistered checkout directory. Inspect it manually before removing it.".into());
+        }
+        // remove_dir is atomic with respect to a nonempty directory. Never
+        // recurse, including when files appeared after the last checkpoint.
+        fs::remove_dir(&record.path)
+            .map_err(|error| format!("Cannot remove the empty checkout reservation: {error}"))
+    }
+
+    fn materialize(
+        &self,
+        record: &mut WorktreeSession,
+        control: Option<GitControl<'_>>,
+    ) -> Result<()> {
         let marker = Self::marker(record);
         let branch_ref = format!("refs/heads/{}", record.branch);
         let base = record.base_commit.clone();
@@ -502,6 +908,17 @@ impl WorktreeStore {
             .to_str()
             .ok_or("Worktree path is not UTF-8")?
             .to_owned();
+        if let Some(reason) = control.and_then(GitControl::stop_reason) {
+            return Err(reason.into());
+        }
+        let reservation = if record.checkout_parent.is_some() {
+            Some(self.reserve_checkout(record)?)
+        } else {
+            None
+        };
+        if let Some(reason) = control.and_then(GitControl::stop_reason) {
+            return Err(reason.into());
+        }
         record.state = "materializing".into();
         self.save(record)?;
         self.mutate_git(
@@ -516,41 +933,104 @@ impl WorktreeStore {
                 "",
             ],
             "materialization-failed",
+            control,
         )?;
+        if record.checkout_reservation.is_some() {
+            let verify_reservation = self.verify_placement(record).and_then(|()| {
+                let actual = CheckoutReservation::at_path(&record.path)?;
+                if Some(actual) != record.checkout_reservation {
+                    Err("The worktree checkout reservation changed before Git could use it. Inspect it manually.".into())
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(error) = verify_reservation {
+                record.state = "materialization-failed".into();
+                self.save(record)?;
+                return Err(error);
+            }
+        }
         self.mutate_git(
             record,
             &["worktree", "add", "--", &path, &branch],
             "materialization-failed",
+            control,
         )?;
+        if let Some(reservation) = reservation {
+            if !CheckoutReservation::at_path(&record.path)?
+                .same_directory(CheckoutReservation::from_file(&reservation)?)
+            {
+                return Err("The worktree checkout directory changed during Git checkout. Inspect it manually.".into());
+            }
+        }
+        record.checkout_reservation = None;
         record.state = "materialized".into();
         self.save(record)?;
-        self.verify_checkout(record)
+        self.verify_checkout_identity(record, control)
     }
 
     fn marker(record: &WorktreeSession) -> String {
         format!("tessera-worktree:{}", record.session_id)
     }
 
-    fn verify_checkout(&self, r: &WorktreeSession) -> Result<()> {
-        if r.path != self.root.join(&r.session_id)
+    fn verify_placement(&self, r: &WorktreeSession) -> Result<()> {
+        let parent = r.checkout_parent.as_deref().unwrap_or(&self.root);
+        if !crate::data::session_management_id_is_valid(&r.session_id)
+            || !parent.is_absolute()
+            || r.path != parent.join(&r.session_id)
             || r.admin_dir != r.common_dir.join("worktrees").join(&r.session_id)
         {
             return Err("Worktree ownership paths changed; inspect Git worktree registration manually. Nothing was removed.".into());
         }
-        let metadata = fs::symlink_metadata(&r.path).map_err(error)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(
-                "Worktree path was replaced. Inspect it manually; nothing was removed.".into(),
-            );
+        if r.checkout_parent.is_some() {
+            verify_checkout_parent(parent, &r.common_dir)?;
         }
-        let admin = git(
+        Ok(())
+    }
+
+    fn verify_checkout_access(&self, r: &WorktreeSession) -> Result<()> {
+        self.verify_placement(r)?;
+        let _metadata = checkout_directory_metadata(&r.path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // The default custody root is already owner-only. Custom roots
+            // can be shared, so the checkout leaf must prevent foreign writes.
+            if r.checkout_parent.is_some()
+                && (_metadata.uid() != nix::unistd::geteuid().as_raw()
+                    || _metadata.mode() & 0o022 != 0)
+            {
+                return Err("The worktree checkout must be owned by your user and protected from writes by other users. Restore its ownership and permissions before retrying.".into());
+            }
+            if _metadata.mode() & 0o500 != 0o500 {
+                return Err("The worktree checkout must allow its owner to read and traverse it. Restore its permissions before retrying.".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_checkout(&self, record: &WorktreeSession) -> Result<()> {
+        self.verify_checkout_identity(record, None)
+    }
+
+    fn verify_checkout_identity(
+        &self,
+        r: &WorktreeSession,
+        control: Option<GitControl<'_>>,
+    ) -> Result<()> {
+        self.verify_checkout_access(r)?;
+        let admin = git_process::run(
             &r.path,
             &["rev-parse", "--path-format=absolute", "--git-dir"],
-        )?;
-        let common = git(
+            control,
+        )
+        .map_err(|failure| failure.message)?;
+        let common = git_process::run(
             &r.path,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
+            control,
+        )
+        .map_err(|failure| failure.message)?;
         if fs::canonicalize(admin).map_err(error)? != r.admin_dir
             || fs::canonicalize(common).map_err(error)? != r.common_dir
         {
@@ -605,10 +1085,17 @@ impl WorktreeStore {
         }
         if !matches!(
             r.state.as_str(),
-            "planned" | "materialized" | "ready" | "materialization-failed" | "removal-failed"
+            "planned"
+                | "reserved"
+                | "reservation-failed"
+                | "materialized"
+                | "ready"
+                | "materialization-failed"
+                | "removal-failed"
         ) {
             return Err(format!("Git effects are uncertain after interrupted state '{}'; Git may still be running. Inspect Git processes and run git worktree list from the source repository; recover the listed checkout and branch manually. Custody is retained; no cleanup or session release is attempted.",r.state));
         }
+        self.verify_placement(&r)?;
         let branch_ref = format!("refs/heads/{}", r.branch);
         // An empty successful ref inventory means absent. A Git/IO failure
         // must retain custody rather than masquerade as completed cleanup.
@@ -634,7 +1121,17 @@ impl WorktreeStore {
                 return Err("Worktree branch ownership changed or has new commits. Preserve/merge your work and inspect the branch manually before retrying cleanup. Nothing was removed.".into());
             }
         }
-        if r.path.symlink_metadata().is_ok() {
+        let checkout_present = path_present(&r.path)?;
+        let registration_present = path_present(&r.admin_dir)?;
+        let before_git = matches!(
+            r.state.as_str(),
+            "planned" | "reserved" | "reservation-failed"
+        );
+        if checkout_present && !registration_present && r.checkout_reservation.is_some() {
+            self.remove_empty_reservation(&r)?;
+        } else if before_git && (checkout_present || registration_present) {
+            return Err("The checkout path or Git registration appeared before ownership was verified. Inspect it manually; custody is retained.".into());
+        } else if checkout_present {
             self.verify_checkout(&r)?;
             self.verify_cleanup_branch(&r)?;
             let dirty = git(
@@ -649,7 +1146,7 @@ impl WorktreeStore {
             if !dirty.is_empty() {
                 return Err("Worktree contains changed, untracked or ignored files. Commit or move your work, then retry removal. Nothing was removed.".into());
             }
-        } else if r.admin_dir.symlink_metadata().is_ok() {
+        } else if registration_present {
             return Err("The recorded checkout is missing but its Git registration remains. Restore the checkout or inspect Git worktree repair manually; custody is retained.".into());
         }
         let checkout = r
@@ -660,11 +1157,12 @@ impl WorktreeStore {
         let base = r.base_commit.clone();
         r.state = "removing-git".into();
         self.save(&r)?;
-        if r.path.exists() {
+        if checkout_present && registration_present {
             self.mutate_git(
                 &mut r,
                 &["worktree", "remove", "--", &checkout],
                 "removal-failed",
+                None,
             )?;
         }
         if branch.is_some() {
@@ -672,6 +1170,7 @@ impl WorktreeStore {
                 &mut r,
                 &["update-ref", "-d", &branch_ref, &base],
                 "removal-failed",
+                None,
             )?;
         }
         r.state = "removed-git".into();
@@ -686,6 +1185,16 @@ impl WorktreeStore {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[cfg(unix)]
+    fn checkout_fixture_dir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o755))
+            .tempdir()
+            .unwrap()
+    }
     fn git(cwd: &Path, args: &[&str]) -> String {
         let o = Command::new("git")
             .current_dir(cwd)
@@ -724,6 +1233,378 @@ mod tests {
 
         assert!(error.contains("Git worktrees from Sessions"), "{error}");
         assert!(!error.contains("Alt+g"), "{error}");
+    }
+
+    #[test]
+    fn invalid_custom_checkout_parent_leaves_git_and_custody_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        repo(&source);
+        let worktrees = git(&source, &["worktree", "list", "--porcelain"]);
+        let branches = git(&source, &["for-each-ref", "refs/heads"]);
+        let occupied_file = temp.path().join("occupied");
+        fs::write(&occupied_file, "keep this file").unwrap();
+        let custody = temp.path().join("managed");
+        let store = WorktreeStore::open(&custody).unwrap();
+        let error = store
+            .create_with_directory(
+                &source,
+                "parent123",
+                "project",
+                "feature",
+                occupied_file.to_str(),
+                |_| panic!("an invalid worktree directory cannot reach reservation"),
+            )
+            .unwrap_err();
+
+        assert!(error.contains("worktree_dir"), "{error}");
+        assert!(store.list().unwrap().is_empty());
+        assert!(!custody.join("leases").exists());
+        assert_eq!(
+            fs::read_to_string(&occupied_file).unwrap(),
+            "keep this file"
+        );
+        assert_eq!(
+            git(&source, &["worktree", "list", "--porcelain"]),
+            worktrees
+        );
+        assert_eq!(git(&source, &["for-each-ref", "refs/heads"]), branches);
+    }
+
+    #[test]
+    fn custom_checkout_cannot_use_the_git_metadata_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        repo(&source);
+        let branches = git(&source, &["for-each-ref", "refs/heads"]);
+        let custody = temp.path().join("managed");
+        let store = WorktreeStore::open(&custody).unwrap();
+
+        let error = store
+            .create_with_directory(
+                &source,
+                "parent123",
+                "project",
+                "feature",
+                Some(".git/worktrees"),
+                |_| panic!("a checkout parent inside Git metadata reached reservation"),
+            )
+            .unwrap_err();
+
+        assert!(
+            error.contains("outside the Git metadata directory"),
+            "{error}"
+        );
+        assert!(!source.join(".git/worktrees").exists());
+        assert_eq!(git(&source, &["for-each-ref", "refs/heads"]), branches);
+        assert!(store.list().unwrap().is_empty());
+        assert!(!custody.join("leases").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn custom_checkout_rejects_a_replaced_parent_junction() {
+        let temp = tempfile::tempdir().unwrap();
+        let common_dir = temp.path().join("git-metadata");
+        let parent = temp.path().join("checkout-parent").join("checkouts");
+        fs::create_dir_all(&parent).unwrap();
+        let parent = fs::canonicalize(parent).unwrap();
+        assert!(verify_checkout_parent(&parent, &common_dir).is_ok());
+        fs::rename(
+            temp.path().join("checkout-parent"),
+            temp.path().join("moved-parent"),
+        )
+        .unwrap();
+        let status = Command::new("cmd")
+            .current_dir(temp.path())
+            .args(["/C", "mklink", "/J", "checkout-parent", "moved-parent"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "fixture junction could not be created");
+        assert!(verify_checkout_parent(&parent, &common_dir).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkout_parent_creation_requires_ordinary_intermediate_directories() {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let temp = checkout_fixture_dir();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let directory = root.join("directory");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&directory, &alias).unwrap();
+
+        assert!(create_checkout_parent(&alias.join("checkouts")).is_err());
+        assert!(!directory.join("checkouts").exists());
+        create_checkout_parent(&directory.join("checkouts")).unwrap();
+        assert!(directory.join("checkouts").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_checkout_rejects_a_parent_that_other_users_can_replace() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = checkout_fixture_dir();
+        let source = temp.path().join("source");
+        repo(&source);
+        let branches = git(&source, &["for-each-ref", "refs/heads"]);
+        let shared = temp.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        let parent = shared.join("checkouts");
+        let custody = temp.path().join("managed");
+        let store = WorktreeStore::open(&custody).unwrap();
+
+        let error = store
+            .create_with_directory(
+                &source,
+                "parent123",
+                "project",
+                "feature",
+                parent.to_str(),
+                |_| panic!("a checkout with an unprotected ancestor reached reservation"),
+            )
+            .unwrap_err();
+
+        assert!(error.contains("worktree_dir"), "{error}");
+        assert!(!parent.exists());
+        assert_eq!(git(&source, &["for-each-ref", "refs/heads"]), branches);
+        assert!(store.list().unwrap().is_empty());
+        assert!(!custody.join("leases").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_checkout_revalidates_its_parent_before_opening_or_removing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = checkout_fixture_dir();
+        let source = temp.path().join("source");
+        repo(&source);
+        let parent = temp.path().join("custom");
+        let store = WorktreeStore::open(&temp.path().join("managed")).unwrap();
+        let checkout = store
+            .create_with_directory(
+                &source,
+                "parent123",
+                "project",
+                "feature",
+                parent.to_str(),
+                |_| Ok(()),
+            )
+            .unwrap();
+
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(store.ready_for_open(&checkout.session_id).is_err());
+        assert!(store.remove(&checkout.session_id).is_err());
+        assert!(checkout.path.exists());
+
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(store.ready_for_open(&checkout.session_id).is_ok());
+        store.remove(&checkout.session_id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_checkout_reports_loss_of_access_without_changing_custody() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = checkout_fixture_dir();
+        let source = temp.path().join("source");
+        repo(&source);
+        let store = WorktreeStore::open(&temp.path().join("managed")).unwrap();
+        let checkout = store
+            .create(&source, "parent123", "project", "feature")
+            .unwrap();
+
+        fs::set_permissions(&checkout.path, fs::Permissions::from_mode(0o000)).unwrap();
+        let ordinary = store.list().unwrap().pop().unwrap();
+        let related = store.list_related("parent123").unwrap();
+        let listed = store
+            .list_related_with_checkout_access("parent123")
+            .unwrap()
+            .pop()
+            .unwrap();
+        let open_result = store.ready_for_open(&checkout.session_id);
+        fs::set_permissions(&checkout.path, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(ordinary.session_id, checkout.session_id);
+        assert_eq!(ordinary.state, "ready");
+        assert_eq!(ordinary.checkout_problem, None);
+        assert_eq!(related, [ordinary]);
+        assert_eq!(listed.state, "ready");
+        assert!(listed
+            .checkout_problem
+            .as_deref()
+            .is_some_and(|problem| problem.contains("read and traverse")));
+        assert!(open_result.is_err());
+        assert_eq!(
+            store.get(&checkout.session_id).unwrap().unwrap().state,
+            "ready"
+        );
+        assert!(store.ready_for_open(&checkout.session_id).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_checkout_revalidates_leaf_permissions_before_opening_or_removing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = checkout_fixture_dir();
+        let source = temp.path().join("source");
+        repo(&source);
+        let parent = temp.path().join("custom");
+        let store = WorktreeStore::open(&temp.path().join("managed")).unwrap();
+        let checkout = store
+            .create_with_directory(
+                &source,
+                "parent123",
+                "project",
+                "feature",
+                parent.to_str(),
+                |_| Ok(()),
+            )
+            .unwrap();
+
+        fs::set_permissions(&checkout.path, fs::Permissions::from_mode(0o770)).unwrap();
+        let listed = store
+            .list_related_with_checkout_access("parent123")
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(listed.state, "ready");
+        assert!(listed
+            .checkout_problem
+            .as_deref()
+            .is_some_and(|problem| problem.contains("protected from writes")));
+        assert_eq!(
+            store
+                .get(&checkout.session_id)
+                .unwrap()
+                .unwrap()
+                .checkout_problem,
+            None
+        );
+        assert!(store.ready_for_open(&checkout.session_id).is_err());
+        assert!(store.runtime_lease(&checkout.session_id).is_err());
+        assert!(store.remove(&checkout.session_id).is_err());
+        assert!(checkout.path.exists());
+
+        fs::set_permissions(&checkout.path, fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(store
+            .list_related_with_checkout_access("parent123")
+            .unwrap()[0]
+            .checkout_problem
+            .is_none());
+        assert!(store.ready_for_open(&checkout.session_id).is_ok());
+        assert!(store.runtime_lease(&checkout.session_id).unwrap().is_some());
+        store.remove(&checkout.session_id).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_default_checkout_acl(parent: &Path, owner_permissions: u16) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+
+        let directory = std::ffi::CString::new(parent.as_os_str().as_bytes()).unwrap();
+        // Linux POSIX ACL xattr version 2, with group and others set to r-x.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, permissions) in [(1u16, owner_permissions), (4, 5), (32, 5)] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(permissions.to_le_bytes());
+            acl.extend(u32::MAX.to_le_bytes());
+        }
+        let result = unsafe {
+            libc::setxattr(
+                directory.as_ptr(),
+                c"system.posix_acl_default".as_ptr(),
+                acl.as_ptr().cast(),
+                acl.len(),
+                0,
+            )
+        };
+        if result != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EOPNOTSUPP) {
+                eprintln!("Filesystem does not support POSIX ACLs");
+                return false;
+            }
+            panic!("could not set fixture's default ACL: {error}");
+        }
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn custom_checkout_keeps_private_mode_under_a_default_acl() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = checkout_fixture_dir();
+        let source = temp.path().join("source");
+        repo(&source);
+        let parent = temp.path().join("custom");
+        crate::consts::prepare_private_dir(&parent).unwrap();
+        if !set_default_checkout_acl(&parent, 7) {
+            return;
+        }
+
+        let store = WorktreeStore::open(&temp.path().join("managed")).unwrap();
+        let checkout = store
+            .create_with_directory(
+                &source,
+                "parent123",
+                "project",
+                "feature",
+                parent.to_str(),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            checkout.path.metadata().unwrap().permissions().mode() & 0o077,
+            0,
+            "the checkout must stay private even when its parent has a default ACL"
+        );
+        store.remove(&checkout.session_id).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_custom_checkout_reservation_leaves_no_checkout_directory() {
+        let temp = checkout_fixture_dir();
+        let source = temp.path().join("source");
+        repo(&source);
+        let branches = git(&source, &["for-each-ref", "refs/heads"]);
+        let parent = temp.path().join("custom");
+        crate::consts::prepare_private_dir(&parent).unwrap();
+        if !set_default_checkout_acl(&parent, 0) {
+            return;
+        }
+        let store = WorktreeStore::open(&temp.path().join("managed")).unwrap();
+        let error = store
+            .create_with_directory(
+                &source,
+                "parent123",
+                "project",
+                "feature",
+                parent.to_str(),
+                |_| panic!("an inaccessible checkout reached session registration"),
+            )
+            .unwrap_err();
+        assert!(error.contains("reserve a private directory"), "{error}");
+        let records = store.list().unwrap();
+        assert_eq!(records.len(), 1);
+        let checkout = &records[0];
+        assert_eq!(checkout.state, "reservation-failed");
+        assert!(!checkout.path.exists());
+        assert_eq!(git(&source, &["for-each-ref", "refs/heads"]), branches);
+
+        store.remove(&checkout.session_id).unwrap();
+        assert_eq!(git(&source, &["for-each-ref", "refs/heads"]), branches);
     }
 
     #[test]
@@ -1095,7 +1976,7 @@ mod tests {
         let fresh = store.new_lease(&failed.session_id).unwrap();
         store.save(&failed).unwrap();
         assert!(
-            store.materialize(&mut failed).is_err(),
+            store.materialize(&mut failed, None).is_err(),
             "exclusive ref creation must reject an existing branch"
         );
         drop(fresh);
@@ -1130,7 +2011,7 @@ mod tests {
         // Model a path occupied after durable intent and before Git's effect.
         std::fs::create_dir(&failed.path).unwrap();
         std::fs::write(failed.path.join("user-file"), "preserve").unwrap();
-        assert!(store.materialize(&mut failed).is_err());
+        assert!(store.materialize(&mut failed, None).is_err());
         drop(fresh);
         assert!(store.remove(&failed.session_id).is_err());
         assert_eq!(
@@ -1150,6 +2031,108 @@ mod tests {
         assert!(existing.path.exists());
         assert!(temp.path().join("user-restored-path/user-file").exists());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_custom_checkout_reservation_preserves_an_existing_empty_directory() {
+        let temp = checkout_fixture_dir();
+        let source = temp.path().join("source");
+        repo(&source);
+        let store = WorktreeStore::open(&temp.path().join("managed")).unwrap();
+        let existing = store
+            .create(&source, "parent123", "project", "existing")
+            .unwrap();
+        let checkout_parent = temp.path().join("custom");
+        crate::consts::prepare_private_dir(&checkout_parent).unwrap();
+        let mut worktree = existing;
+        worktree.session_id = "addcustom123".into();
+        worktree.path = checkout_parent.join(&worktree.session_id);
+        worktree.checkout_parent = Some(checkout_parent);
+        worktree.admin_dir = worktree
+            .common_dir
+            .join("worktrees")
+            .join(&worktree.session_id);
+        worktree.branch = format!("tessera/{}/feature", worktree.session_id);
+        worktree.state = "planned".into();
+        let lease = store.new_lease(&worktree.session_id).unwrap();
+        store.save(&worktree).unwrap();
+        fs::create_dir(&worktree.path).unwrap();
+
+        let error = store.materialize(&mut worktree, None).unwrap_err();
+        assert!(error.contains("reserve a private directory"), "{error}");
+        assert_eq!(worktree.state, "reservation-failed");
+        assert!(fs::read_dir(&worktree.path).unwrap().next().is_none());
+        drop(lease);
+        assert!(store.remove(&worktree.session_id).is_err());
+
+        fs::remove_dir(&worktree.path).unwrap();
+        store.remove(&worktree.session_id).unwrap();
+        assert_eq!(
+            store.get(&worktree.session_id).unwrap().unwrap().state,
+            "removed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reopening_custody_recovers_only_a_known_empty_checkout_reservation() {
+        use std::os::unix::fs::MetadataExt;
+
+        let temp = checkout_fixture_dir();
+        let source = temp.path().join("source");
+        repo(&source);
+        let managed = temp.path().join("managed");
+        let store = WorktreeStore::open(&managed).unwrap();
+        let existing = store
+            .create(&source, "parent123", "project", "existing")
+            .unwrap();
+        let branches = git(&source, &["for-each-ref", "refs/heads"]);
+        let parent = temp.path().join("custom");
+        crate::consts::prepare_private_dir(&parent).unwrap();
+
+        for (id, state) in [
+            ("knownempty", "reserved"),
+            ("replacedleaf", "reserved"),
+            ("uncheckpointed", "planned"),
+            ("nonempty", "reserved"),
+        ] {
+            let mut record = existing.clone();
+            record.session_id = id.into();
+            record.path = parent.join(id);
+            record.checkout_parent = Some(parent.clone());
+            record.admin_dir = record.common_dir.join("worktrees").join(id);
+            record.branch = format!("tessera/{id}/feature");
+            record.state = state.into();
+            let _lease = store.new_lease(id).unwrap();
+            store.save(&record).unwrap();
+            crate::consts::prepare_private_dir(&record.path).unwrap();
+            if state == "reserved" {
+                let directory = record.path.metadata().unwrap();
+                store.conn.execute(
+                    "UPDATE managed_worktrees SET record=json_set(record, '$.checkout_reservation', json(?2)) WHERE id=?1",
+                    params![id, serde_json::json!({"device": directory.dev(), "inode": directory.ino(), "change_time": directory.ctime(), "change_time_nsec": directory.ctime_nsec()}).to_string()],
+                ).unwrap();
+            }
+            if id == "nonempty" {
+                fs::write(record.path.join("keep"), "do not remove").unwrap();
+            }
+            if id == "replacedleaf" {
+                fs::rename(&record.path, parent.join("old-reservation")).unwrap();
+                fs::create_dir(&record.path).unwrap();
+            }
+        }
+        drop(store);
+
+        let reopened = WorktreeStore::open(&managed).unwrap();
+        reopened.remove("knownempty").unwrap();
+        assert!(!parent.join("knownempty").exists());
+        for id in ["replacedleaf", "uncheckpointed", "nonempty"] {
+            assert!(reopened.remove(id).is_err());
+            assert!(parent.join(id).exists());
+        }
+        assert_eq!(git(&source, &["for-each-ref", "refs/heads"]), branches);
+    }
+
     #[test]
     fn paused_creation_fences_competing_cleanup_and_startup_until_ready_handoff() {
         let temp = tempfile::tempdir().unwrap();

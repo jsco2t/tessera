@@ -244,6 +244,30 @@ impl TiledPanes {
         let should_relayout = false;
         self.add_pane(pane_id, pane, should_relayout, client_id)
     }
+    pub fn placement_targets_sidebar(&self, pane_id: PaneId) -> bool {
+        let Some(pane) = self.panes.get(&pane_id) else {
+            return false;
+        };
+        if pane.is_sidebar() {
+            return true;
+        }
+        let geom = pane.position_and_size();
+        geom.stacked.is_some()
+            && self.panes.values().any(|other| {
+                let other_geom = other.position_and_size();
+                geom.stacked == other_geom.stacked
+                    && geom.x == other_geom.x
+                    && geom.cols == other_geom.cols
+                    && other.is_sidebar()
+            })
+    }
+
+    pub fn client_placement_targets_sidebar(&self, client_id: ClientId) -> bool {
+        self.active_panes
+            .get(&client_id)
+            .is_some_and(|pane_id| self.placement_targets_sidebar(*pane_id))
+    }
+
     pub fn has_room_for_new_pane(&mut self) -> bool {
         let cursor_height_width_ratio = self.cursor_height_width_ratio();
         let pane_grid = TiledPaneGrid::new(
@@ -400,6 +424,9 @@ impl TiledPanes {
         should_relayout: bool,
         client_id: ClientId,
     ) -> Option<Box<dyn Pane>> {
+        if self.client_placement_targets_sidebar(client_id) {
+            return self.add_pane_without_stacked_resize(pane_id, pane, should_relayout);
+        }
         let cursor_height_width_ratio = self.cursor_height_width_ratio();
         let mut pane_grid = TiledPaneGrid::new(
             &mut self.panes,
@@ -449,10 +476,7 @@ impl TiledPanes {
                         }
                         None
                     },
-                    None => {
-                        log::error!("Failed to split pane {:?}", pane_id_to_split);
-                        Some(pane)
-                    },
+                    None => self.add_pane_without_stacked_resize(pane_id, pane, should_relayout),
                 }
             },
             None => {
@@ -479,6 +503,9 @@ impl TiledPanes {
         mut pane: Box<dyn Pane>,
         client_id: ClientId,
     ) -> Option<Box<dyn Pane>> {
+        if self.client_placement_targets_sidebar(client_id) {
+            return Some(pane);
+        }
         let mut pane_grid = TiledPaneGrid::new(
             &mut self.panes,
             &self.panes_to_hide,
@@ -517,6 +544,9 @@ impl TiledPanes {
         mut pane: Box<dyn Pane>,
         root_pane_id: PaneId,
     ) -> Option<Box<dyn Pane>> {
+        if self.placement_targets_sidebar(root_pane_id) {
+            return Some(pane);
+        }
         let mut pane_grid = TiledPaneGrid::new(
             &mut self.panes,
             &self.panes_to_hide,
@@ -784,7 +814,50 @@ impl TiledPanes {
             None => false,
         }
     }
+    pub fn can_stack_on_pane(&mut self, target: PaneId) -> bool {
+        let Some(geom) = self.panes.get(&target).map(|pane| pane.current_geom()) else {
+            return false;
+        };
+        if geom.is_stacked() {
+            self.room_left_in_stack_of_pane_id(&target)
+                .is_some_and(|available| available > 0)
+        } else {
+            geom.rows.is_percent() && geom.rows.as_usize() > MIN_TERMINAL_HEIGHT
+        }
+    }
+
+    pub fn has_room_after_automatic_eviction(&mut self, evictions: &[PaneId]) -> bool {
+        let ratio = self.cursor_height_width_ratio();
+        TiledPaneGrid::new(
+            &mut self.panes,
+            &self.panes_to_hide,
+            *self.display_area.borrow(),
+            *self.viewport.borrow(),
+        )
+        .has_room_after_automatic_eviction(ratio, evictions)
+    }
+
+    pub fn pane_size_after_adjacent_removal(
+        &mut self,
+        removed: PaneId,
+        target: PaneId,
+        direction: SplitDirection,
+    ) -> Option<usize> {
+        if self.fullscreen_is_active() {
+            return None;
+        }
+        TiledPaneGrid::new(
+            &mut self.panes,
+            &self.panes_to_hide,
+            *self.display_area.borrow(),
+            *self.viewport.borrow(),
+        )
+        .pane_size_after_adjacent_removal(removed, target, direction)
+    }
     pub fn can_split_pane_id_horizontally(&mut self, active_pane_id: PaneId) -> bool {
+        if self.placement_targets_sidebar(active_pane_id) {
+            return false;
+        }
         if let Some(active_pane) = self.panes.get_mut(&active_pane_id) {
             let mut full_pane_size = active_pane.position_and_size();
 
@@ -814,6 +887,9 @@ impl TiledPanes {
         }
     }
     pub fn can_split_pane_id_vertically(&mut self, active_pane_id: PaneId) -> bool {
+        if self.placement_targets_sidebar(active_pane_id) {
+            return false;
+        }
         if let Some(active_pane) = self.panes.get_mut(&active_pane_id) {
             let mut full_pane_size = active_pane.position_and_size();
 
@@ -853,6 +929,9 @@ impl TiledPanes {
         mut new_pane: Box<dyn Pane>,
         active_pane_id: PaneId,
     ) -> Option<Box<dyn Pane>> {
+        if self.placement_targets_sidebar(active_pane_id) {
+            return Some(new_pane);
+        }
         let Some(mut full_pane_size) = self
             .panes
             .get(&active_pane_id)
@@ -919,6 +998,9 @@ impl TiledPanes {
         mut new_pane: Box<dyn Pane>,
         active_pane_id: PaneId,
     ) -> Option<Box<dyn Pane>> {
+        if self.placement_targets_sidebar(active_pane_id) {
+            return Some(new_pane);
+        }
         let Some(mut full_pane_size) = self
             .panes
             .get(&active_pane_id)

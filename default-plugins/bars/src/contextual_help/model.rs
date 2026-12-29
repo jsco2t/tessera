@@ -104,36 +104,28 @@ pub fn discover(bindings: &[(KeyWithModifier, Vec<Action>)], tmux_sidebar: bool)
     let mut entries: Vec<HelpEntry> = Vec::new();
     let mut candidates: HashMap<u64, Vec<usize>> = HashMap::new();
     for (key, actions) in ordered {
-        let sidebar_label = tmux_sidebar
-            .then(|| tmux_sidebar_label(key, actions))
-            .flatten();
-        // Activating a sidebar item needs the physical Enter key. Clicking a
-        // help row only runs its resolved actions.
-        let runnable_actions = if sidebar_label.is_some()
-            && matches!(actions.as_slice(), [Action::SwitchToMode { .. }])
-        {
-            &[][..]
+        let (label, category, runnable_actions) = if tmux_sidebar {
+            let Some(label) = sidebar_keys::tmux_binding_label(key, actions) else {
+                continue;
+            };
+            (label.into(), Category::Sidebar, &[][..])
         } else {
-            actions.as_slice()
+            let (label, category) = describe_sequence(actions);
+            (label, category, actions.as_slice())
         };
         let hash = fingerprint(actions);
-        let identical = hash
-            .and_then(|hash| candidates.get(&hash))
-            .and_then(|indices| {
-                indices.iter().copied().find(|i| {
-                    (entries[*i].category == Category::Sidebar) == sidebar_label.is_some()
-                        && entries[*i].actions == runnable_actions
-                })
-            });
+        let identical =
+            hash.and_then(|hash| candidates.get(&hash))
+                .and_then(|indices| {
+                    indices.iter().copied().find(|i| {
+                        entries[*i].label == label && entries[*i].actions == runnable_actions
+                    })
+                });
         if let Some(index) = identical {
             entries[index].keys.push(key.clone());
             continue;
         }
         let index = entries.len();
-        let (label, category) = match sidebar_label {
-            Some(label) => (label.into(), Category::Sidebar),
-            None => describe_sequence(actions),
-        };
         entries.push(HelpEntry {
             keys: vec![key.clone()],
             actions: runnable_actions.to_vec(),
@@ -151,24 +143,6 @@ pub fn discover(bindings: &[(KeyWithModifier, Vec<Action>)], tmux_sidebar: bool)
             .then_with(|| a.keys.cmp(&b.keys))
     });
     entries
-}
-
-fn tmux_sidebar_label(key: &KeyWithModifier, actions: &[Action]) -> Option<&'static str> {
-    match actions {
-        [Action::MoveFocus { direction }]
-        | [Action::MoveFocus { direction }, Action::SwitchToMode {
-            input_mode: InputMode::Normal,
-        }] => match direction {
-            Direction::Up => Some("Select previous sidebar item"),
-            Direction::Down => Some("Select next sidebar item"),
-            Direction::Right => Some("Focus content pane"),
-            Direction::Left => None,
-        },
-        [Action::SwitchToMode {
-            input_mode: InputMode::Normal,
-        }] if key.bare_key == BareKey::Enter => Some("Activate selected sidebar item"),
-        _ => None,
-    }
 }
 
 fn direction(direction: Direction) -> &'static str {

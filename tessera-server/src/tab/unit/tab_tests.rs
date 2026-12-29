@@ -250,6 +250,7 @@ fn create_new_tab_with_plugin_receiver(
         },
         client_id,
         None,
+        None,
     )
     .unwrap();
     (tab, plugin_receiver)
@@ -342,6 +343,7 @@ fn create_new_tab_with_layout(size: Size, layout: TiledPaneLayout) -> Tab {
         },
         client_id,
         None,
+        None,
     )
     .unwrap();
     tab
@@ -431,6 +433,7 @@ fn create_new_tab_with_cell_size(
             new_plugin_ids: HashMap::new(),
         },
         client_id,
+        None,
         None,
     )
     .unwrap();
@@ -18590,6 +18593,7 @@ fn create_new_tab_with_receivers(
         },
         1,
         None,
+        None,
     )
     .unwrap();
     (tab, receivers)
@@ -20896,6 +20900,7 @@ pub fn layout_whose_floating_panes_are_not_created_opens_no_shell_and_unloads_un
             new_plugin_ids,
         },
         1,
+        None,
         None,
     )
     .unwrap();

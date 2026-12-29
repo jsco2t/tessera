@@ -216,3 +216,28 @@ standard input. For other clipboard options, inspect `tessera setup --dump-confi
 
 Prompt navigation uses a separate form of shell integration. See
 [prompt markers](keyboard.md#navigate-by-shell-prompt-or-copy-command-output).
+
+## Name the initial pane in a new tab
+
+Set `default_pane_name` in `config.kdl` to name the only content pane in a new
+tab. The count excludes the sidebar, top bar, startup tips, release notes, and
+setup wizard. An explicit pane name takes precedence. Omit the setting to keep
+the usual pane names.
+
+```kdl
+default_pane_name "shell{n:02}"
+```
+
+This produces `shell01`, `shell02`, and so on. Use `{n}` for an unpadded
+number or `{n:03}` for a minimum width of three digits. Padded widths from
+1 to 64 are supported. The sequence starts at 1 for each running session
+and advances when a pane receives a numbered name. Closing a tab or editing
+the template does not reset the sequence. When a stopped session is restored,
+its panes keep their names and numbering starts at 1 again. A new pane can
+therefore receive the same name as a restored pane.
+
+Use `{date}` for the UTC date in `YYYY-MM-DD` format. For example,
+`default_pane_name "work-{date}-{n}"` can produce `work-2026-12-29-1`.
+Plain text works too, and `{{` and `}}` insert literal braces. An invalid
+template falls back to the usual pane name and logs the configuration error.
+The setting applies to future tabs, so existing panes keep their names.

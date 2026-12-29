@@ -5,11 +5,38 @@ use session_manager::attention::{AnimationGate, AttentionIndex, FrameCache, Mark
 use session_manager::browser::{pane_id, resolve_activation, same_preview_structure, BrowserModel};
 use session_manager::session_tree::{SessionTree, TreeNode, TreePane, TreeTab};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tessera_tile::graphemes::display_width;
+use tessera_tile::native::{WorktreeConnectTarget, WorktreeCreationTicket};
 use tessera_tile::prelude::*;
 
 pub const TOGGLE_PIPE: &str = "sidebar_toggle";
+const CHECKOUT_RESULT_POLL: Duration = Duration::from_millis(125);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SidebarActions {
+    pub rename_or_close: bool,
+    pub new_tab: bool,
+    pub new_pane: bool,
+    pub collapse: Option<KeyWithModifier>,
+}
+
+#[derive(Debug)]
+struct PendingCheckout {
+    ticket: WorktreeCreationTicket,
+    next_poll: Instant,
+}
+
+impl PendingCheckout {
+    fn new(ticket: WorktreeCreationTicket) -> Self {
+        Self {
+            ticket,
+            next_poll: Instant::now() + CHECKOUT_RESULT_POLL,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Node {
     Inbox,
@@ -35,20 +62,44 @@ struct Client {
     offset: usize,
     last_content: BTreeMap<usize, PaneId>,
 }
-#[derive(Debug)]
-struct PendingRename {
-    client: ClientId,
+#[derive(Debug, Clone, Copy)]
+enum ItemOperation {
+    Rename,
+    Close,
+}
+struct ManagementTarget {
     node: Node,
     session_id: String,
+    runtime_id: Option<String>,
+    title: String,
+    has_stable_item_id: bool,
+}
+#[derive(Debug)]
+enum PromptOperation {
+    Item {
+        node: Node,
+        session_id: String,
+        runtime_id: String,
+        operation: ItemOperation,
+    },
+    NewWorktree,
+}
+#[derive(Debug)]
+struct PendingPrompt {
+    client: ClientId,
+    operation: PromptOperation,
 }
 #[derive(Debug)]
 struct PendingManagement {
     client: ClientId,
     session_id: String,
+    runtime_id: Option<String>,
     command: SessionManagementCommand,
     previous_tabs: BTreeSet<usize>,
+    previous_panes: BTreeSet<PaneId>,
     generation: u64,
     acknowledged: bool,
+    acknowledgement_error: Option<String>,
     attempts: usize,
     deadline: Instant,
     next_check: Instant,
@@ -92,6 +143,8 @@ enum Intent {
     #[cfg(test)]
     Manage(String, String, SessionManagementCommand),
     Notice(String),
+    NewSession,
+    SwitchToWorktree(WorktreeConnectTarget),
     Width(SlotId, usize),
     Focus(PaneId),
     Switch(String, usize, Option<PaneId>),
@@ -106,9 +159,10 @@ pub struct Sidebar {
     pending_management: BTreeMap<String, PendingManagement>,
     management_generation: u64,
     management_timers: Vec<(u64, f64)>,
-    pending_renames: BTreeMap<u64, PendingRename>,
+    pending_prompts: BTreeMap<u64, PendingPrompt>,
+    pending_worktree_creations: BTreeMap<ClientId, PendingCheckout>,
     #[cfg(test)]
-    next_rename: u64,
+    next_prompt: u64,
     #[cfg(test)]
     management_reads: usize,
     slots: BTreeMap<SlotId, SlotConfig>,
@@ -137,6 +191,7 @@ pub struct Sidebar {
     frame_dirty: bool,
     frame_timers: Vec<f64>,
     row_cache: std::cell::RefCell<RowCache>,
+    session_inventory: std::cell::RefCell<BTreeMap<ClientId, Rc<Vec<SessionInfo>>>>,
     #[cfg(test)]
     intents: Vec<Intent>,
     #[cfg(test)]
@@ -145,6 +200,8 @@ pub struct Sidebar {
     focus_queries: std::cell::Cell<usize>,
     #[cfg(test)]
     row_builds: std::cell::Cell<usize>,
+    #[cfg(test)]
+    inventory_builds: std::cell::Cell<usize>,
     #[cfg(test)]
     full_paints: usize,
 }
@@ -157,20 +214,33 @@ impl Sidebar {
         client: ClientId,
         session: String,
         session_id: String,
+        runtime_id: Option<String>,
         command: SessionManagementCommand,
     ) {
-        let previous_tabs = self
+        let previous_session = self
             .browser
             .sessions
             .iter()
-            .find(|s| s.session_id.as_deref() == Some(&session_id))
+            .find(|s| s.session_id.as_deref() == Some(&session_id));
+        let previous_tabs = previous_session
             .map(|s| s.tabs.iter().map(|t| t.tab_id).collect())
             .unwrap_or_default();
+        let previous_panes = match (&command, previous_session) {
+            (SessionManagementCommand::NewPane { tab_id }, Some(session)) => {
+                Self::tab_panes(session, *tab_id).map(pane_id).collect()
+            },
+            _ => BTreeSet::new(),
+        };
         self.pending_management
             .retain(|_, p| p.client != client || p.session_id != session_id);
         self.management_generation += 1;
         #[cfg(not(test))]
-        let request = manage_session(&session, &session_id, command.clone());
+        let request = match runtime_id.as_deref() {
+            Some(runtime_id) => {
+                manage_session_in_runtime(&session, &session_id, runtime_id, command.clone())
+            },
+            None => manage_session(&session, &session_id, command.clone()),
+        };
         #[cfg(test)]
         let request = {
             self.intents
@@ -183,10 +253,13 @@ impl Sidebar {
             PendingManagement {
                 client,
                 session_id,
+                runtime_id,
                 command,
                 previous_tabs,
+                previous_panes,
                 generation: self.management_generation,
                 acknowledged: false,
+                acknowledgement_error: None,
                 attempts: 0,
                 deadline,
                 next_check: deadline,
@@ -210,18 +283,40 @@ impl Sidebar {
         if pending.acknowledged {
             return;
         }
-        if context.get("session_management_status").map(String::as_str) != Some("ok") {
+        // Closing a session or its last pane can drop the connection before the
+        // action replies. Check the inventory for the requested removal in that case.
+        let failed = context.get("session_management_status").map(String::as_str) != Some("ok");
+        let acknowledgement_error = failed.then(|| {
+            context
+                .get("session_management_error")
+                .filter(|message| !message.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| {
+                    "Could not confirm the requested change. Refresh and try again.".into()
+                })
+        });
+        if failed && !pending.command.removes_target() {
             self.pending_management.remove(request);
-            self.dispatch(Intent::Notice(
-                "Could not confirm the requested change. Refresh and try again.".into(),
-            ));
+            if let Some(message) = acknowledgement_error {
+                self.dispatch(Intent::Notice(message));
+            }
             return;
         }
         let pending = self.pending_management.get_mut(request).unwrap();
         pending.acknowledged = true;
+        pending.acknowledgement_error = acknowledgement_error;
         pending.next_check = Instant::now();
         let generation = pending.generation;
         self.management_tick(generation);
+    }
+    fn tab_panes(session: &SessionInfo, id: usize) -> impl Iterator<Item = &PaneInfo> {
+        session
+            .tabs
+            .iter()
+            .find(|tab| tab.tab_id == id)
+            .and_then(|tab| session.panes.panes.get(&tab.position))
+            .into_iter()
+            .flatten()
     }
     fn management_matches(session: &SessionInfo, pending: &PendingManagement) -> bool {
         match &pending.command {
@@ -240,21 +335,52 @@ impl Sidebar {
                 .tabs
                 .iter()
                 .any(|t| !pending.previous_tabs.contains(&t.tab_id)),
+            SessionManagementCommand::NewPane { tab_id } => Self::tab_panes(session, *tab_id)
+                .filter(|p| !p.is_plugin)
+                .any(|p| !pending.previous_panes.contains(&pane_id(p))),
+            SessionManagementCommand::CloseSession => false,
+            SessionManagementCommand::CloseTab { tab_id } => {
+                session.tabs.iter().all(|t| t.tab_id as u64 != *tab_id)
+            },
+            SessionManagementCommand::ClosePane { pane_id: id } => session
+                .panes
+                .panes
+                .values()
+                .flatten()
+                .all(|p| pane_id(p) != *id),
         }
     }
-    fn reconcile_management_snapshot(&mut self, request: &str, sessions: Vec<SessionInfo>) -> bool {
+    fn reconcile_management_snapshot(
+        &mut self,
+        request: &str,
+        sessions: Vec<SessionInfo>,
+        endpoint_missing: impl FnOnce(&str) -> bool,
+    ) -> bool {
         let Some(pending) = self.pending_management.get(request) else {
             return true;
         };
-        let confirmed = sessions
+        let session = sessions
             .iter()
-            .find(|s| s.session_id.as_deref() == Some(&pending.session_id))
-            .is_some_and(|s| Self::management_matches(s, pending));
+            .find(|s| s.session_id.as_deref() == Some(&pending.session_id));
+        let confirmed = match session {
+            Some(session) => {
+                session.runtime_id == pending.runtime_id
+                    && Self::management_matches(session, pending)
+            },
+            None => pending.command.removes_target() && endpoint_missing(&pending.session_id),
+        };
         self.apply_session_snapshot(sessions);
         if confirmed {
             self.pending_management.remove(request);
         }
         confirmed
+    }
+    fn report_unconfirmed_management(&mut self, request: &str) {
+        if let Some(pending) = self.pending_management.remove(request) {
+            self.dispatch(Intent::Notice(pending.acknowledgement_error.unwrap_or_else(|| {
+                "Could not confirm the requested change. It may have completed; refresh before trying again.".into()
+            })));
+        }
     }
     pub fn management_tick(&mut self, generation: u64) -> RenderResponse {
         let Some(request) = self
@@ -268,8 +394,7 @@ impl Sidebar {
         let pending = &self.pending_management[&request];
         if Instant::now() >= pending.deadline {
             let client = pending.client;
-            self.pending_management.remove(&request);
-            self.dispatch(Intent::Notice("Could not confirm the requested change. It may have completed; refresh before trying again.".into()));
+            self.report_unconfirmed_management(&request);
             return RenderResponse::Client(client);
         }
         if !pending.acknowledged || Instant::now() < pending.next_check {
@@ -292,7 +417,9 @@ impl Sidebar {
         let snapshot = get_session_list().ok().map(|s| s.live_sessions);
         #[cfg(test)]
         let snapshot = Some(self.browser.sessions.clone());
-        if snapshot.is_some_and(|sessions| self.reconcile_management_snapshot(&request, sessions)) {
+        if snapshot.is_some_and(|sessions| {
+            self.reconcile_management_snapshot(&request, sessions, is_session_endpoint_missing)
+        }) {
             return RenderResponse::Slots(self.slots.keys().copied().collect());
         }
         const RETRIES: [f64; 5] = [0.1, 0.2, 0.4, 0.8, 1.6];
@@ -302,8 +429,7 @@ impl Sidebar {
                 pending.next_check = Instant::now() + Duration::from_secs_f64(*delay);
                 self.management_timers.push((generation, *delay));
             } else {
-                self.pending_management.remove(&request);
-                self.dispatch(Intent::Notice("Could not confirm the requested change. It may have completed; refresh before trying again.".into()));
+                self.report_unconfirmed_management(&request);
             }
         }
         RenderResponse::Client(client)
@@ -329,10 +455,21 @@ impl Sidebar {
         }
     }
     fn accept_management_snapshot(&mut self, client: ClientId, sessions: Vec<SessionInfo>) -> bool {
-        let previous = self.selected_management_target(client).map(|(_, id, _)| id);
+        let selection = self.clients.get(&client).and_then(|c| c.cursor.clone());
+        let previous = self
+            .selected_management_target(client)
+            .map(|target| (target.session_id, target.runtime_id));
         self.apply_session_snapshot(sessions);
-        let fresh = self.selected_management_target(client).map(|(_, id, _)| id);
-        if previous.is_some() && previous != fresh {
+        let fresh = self
+            .selected_management_target(client)
+            .map(|target| (target.session_id, target.runtime_id));
+        if self.clients.get(&client).and_then(|c| c.cursor.as_ref()) != selection.as_ref()
+            || previous.is_some_and(|(id, runtime)| {
+                !fresh.is_some_and(|(fresh_id, fresh_runtime)| {
+                    fresh_id == id && runtime.is_none_or(|runtime| Some(runtime) == fresh_runtime)
+                })
+            })
+        {
             self.dispatch(Intent::Notice(
                 "The selected item changed. Select it again.".into(),
             ));
@@ -340,19 +477,40 @@ impl Sidebar {
         }
         true
     }
-    pub fn shortcut_availability(&self, client: ClientId) -> (bool, bool) {
-        let enabled = self
-            .clients
+    pub fn shortcut_availability(&self, client: ClientId) -> SidebarActions {
+        let mut actions = SidebarActions {
+            collapse: self.collapse_shortcut(client),
+            ..Default::default()
+        };
+        if let Some(target) = self
+            .supports_management_shortcuts(client)
+            .then(|| self.selected_management_target(client))
+            .flatten()
+        {
+            actions.rename_or_close = target.runtime_id.is_some() && target.has_stable_item_id;
+            actions.new_tab = true;
+            actions.new_pane =
+                actions.rename_or_close && matches!(target.node, Node::Tab(..) | Node::Pane(..));
+        }
+        actions
+    }
+    pub fn supports_management_shortcuts(&self, client: ClientId) -> bool {
+        self.clients
             .get(&client)
-            .is_some_and(|c| c.mode.mode == InputMode::Normal)
-            && self.selected_management_target(client).is_some();
-        (enabled, enabled)
+            .is_some_and(|c| matches!(c.mode.mode, InputMode::Normal | InputMode::Tmux))
     }
-    fn selected_management_target(&self, client: ClientId) -> Option<(Node, String, String)> {
-        let node = self.clients.get(&client)?.cursor.clone()?;
-        self.management_target(client, node)
+    pub fn is_width_toggle(&self, client: ClientId, slot: SlotId, key: &KeyWithModifier) -> bool {
+        self.clients
+            .get(&client)
+            .is_some_and(|c| matches!(c.mode.mode, InputMode::Normal | InputMode::Locked))
+            && self
+                .slots
+                .get(&slot)
+                .is_some_and(|config| &config.toggle == key)
     }
-    fn management_target(&self, client: ClientId, node: Node) -> Option<(Node, String, String)> {
+    fn selected_management_target(&self, client: ClientId) -> Option<ManagementTarget> {
+        let view = self.clients.get(&client)?;
+        let node = view.cursor.clone()?;
         let name = match &node {
             Node::Session(name) | Node::Tab(name, _) | Node::Pane(name, _, _) => name,
             Node::Inbox => return None,
@@ -360,120 +518,259 @@ impl Sidebar {
         let sessions = self.sessions_for(client);
         let session = sessions.iter().find(|s| &s.name == name)?;
         let session_id = session.session_id.clone().filter(|id| !id.is_empty())?;
-        let title = match &node {
-            Node::Session(_) => session.name.clone(),
-            Node::Tab(_, id) => session.tabs.iter().find(|t| t.tab_id == *id)?.name.clone(),
-            Node::Pane(_, tab_id, id) => {
-                let tab = session.tabs.iter().find(|t| t.tab_id == *tab_id)?;
-                session
-                    .panes
-                    .panes
-                    .get(&tab.position)?
-                    .iter()
-                    .find(|p| pane_id(p) == *id && self.content_pane(session, p))?
-                    .title
-                    .clone()
-            },
-            Node::Inbox => return None,
+        let title = self.management_title(session, &node)?;
+        let has_stable_item_id = match &node {
+            Node::Session(_) => true,
+            Node::Tab(_, tab_id) => self.authoritative_tab(view, name, *tab_id).is_some(),
+            Node::Pane(_, tab_id, id) => self
+                .authoritative_tab(view, name, *tab_id)
+                .and_then(|(tab, panes)| panes?.panes.get(&tab.position))
+                .is_some_and(|panes| panes.iter().any(|pane| pane_id(pane) == *id)),
+            Node::Inbox => false,
         };
-        Some((node, session_id, title))
+        Some(ManagementTarget {
+            node,
+            session_id,
+            runtime_id: session.runtime_id.clone(),
+            title,
+            has_stable_item_id,
+        })
     }
-    fn rename_selected(&mut self, client: ClientId) {
+    fn management_title(&self, session: &SessionInfo, node: &Node) -> Option<String> {
+        match node {
+            Node::Session(_) => Some(session.name.clone()),
+            Node::Tab(_, id) => session
+                .tabs
+                .iter()
+                .find(|tab| tab.tab_id == *id)
+                .map(|tab| tab.name.clone()),
+            Node::Pane(_, tab_id, id) => Self::tab_panes(session, *tab_id)
+                .find(|p| pane_id(p) == *id && self.content_pane(session, p))
+                .map(|pane| pane.title.clone()),
+            Node::Inbox => None,
+        }
+    }
+    fn ask_about_selected_item(&mut self, client: ClientId, operation: ItemOperation) {
         if !self.refresh_management_snapshot(client) {
             return;
         }
-        let Some((node, session_id, title)) = self.selected_management_target(client) else {
+        let Some(ManagementTarget {
+            node,
+            session_id,
+            runtime_id,
+            title,
+            has_stable_item_id: true,
+        }) = self.selected_management_target(client)
+        else {
             self.dispatch(Intent::Notice(
-                "Select an available live session, tab or pane to rename.".into(),
+                "Select an available live session, tab or pane.".into(),
             ));
             return;
         };
-        if self.pending_renames.values().any(|p| p.client == client) {
+        let Some(runtime_id) = runtime_id else {
+            self.dispatch(Intent::Notice(
+                "The session has not published its current runtime. Try again after it updates."
+                    .into(),
+            ));
             return;
-        }
+        };
         let kind = match node {
             Node::Session(_) => "session",
             Node::Tab(..) => "tab",
             Node::Pane(..) => "pane",
             Node::Inbox => return,
         };
-        #[cfg(not(test))]
-        let request_id = prompt(
-            PromptRequest::input(format!("New {kind} name"))
+        let request = match operation {
+            ItemOperation::Rename => PromptRequest::input(format!("New {kind} name"))
                 .title(format!("Rename {kind}: {title}"))
                 .default(title)
-                .required(),
-        );
-        #[cfg(test)]
-        let request_id = {
-            let _ = (kind, title);
-            self.next_rename += 1;
-            self.next_rename
+                .required()
+                .capture_all_keys(true),
+            ItemOperation::Close => {
+                PromptRequest::confirm(format!("Close {kind} {title}?")).capture_all_keys(true)
+            },
         };
-        self.pending_renames.insert(
-            request_id,
-            PendingRename {
-                client,
+        self.start_prompt(
+            client,
+            PromptOperation::Item {
                 node,
                 session_id,
+                runtime_id,
+                operation,
             },
+            request,
         );
     }
-    fn rename_result(&mut self, request_id: u64, result: &PromptResult) {
-        let Some(pending) = self.pending_renames.remove(&request_id) else {
-            return;
-        };
-        let PromptResult::Answered(PromptValue::Text(name)) = result else {
-            return;
-        };
-        if name.trim().is_empty() {
+    fn start_prompt(
+        &mut self,
+        client: ClientId,
+        operation: PromptOperation,
+        request: PromptRequest,
+    ) {
+        if self
+            .pending_prompts
+            .values()
+            .any(|pending| pending.client == client)
+        {
             return;
         }
-        // Validate the frozen item, not whichever row the client selected later.
-        if !self.clients.contains_key(&pending.client) {
+        #[cfg(not(test))]
+        let request_id = prompt(request);
+        #[cfg(test)]
+        let request_id = {
+            let _ = request;
+            self.next_prompt += 1;
+            self.next_prompt
+        };
+        self.pending_prompts
+            .insert(request_id, PendingPrompt { client, operation });
+    }
+    fn prompt_result(&mut self, request_id: u64, result: &PromptResult) {
+        let Some(PendingPrompt { client, operation }) = self.pending_prompts.remove(&request_id)
+        else {
+            return;
+        };
+        if !self.clients.contains_key(&client) {
             return;
         }
-        let target = self.management_target(pending.client, pending.node);
-        let Some((node, identity, _)) = target else {
+        match (operation, result) {
+            (
+                PromptOperation::Item {
+                    node,
+                    session_id,
+                    runtime_id,
+                    operation: ItemOperation::Rename,
+                },
+                PromptResult::Answered(PromptValue::Text(name)),
+            ) if !name.trim().is_empty() => {
+                let command = match &node {
+                    Node::Session(_) => {
+                        SessionManagementCommand::RenameSession { name: name.clone() }
+                    },
+                    Node::Tab(_, tab_id) => SessionManagementCommand::RenameTab {
+                        tab_id: *tab_id as u64,
+                        name: name.clone(),
+                    },
+                    Node::Pane(_, _, pane_id) => SessionManagementCommand::RenamePane {
+                        pane_id: *pane_id,
+                        name: name.clone(),
+                    },
+                    Node::Inbox => return,
+                };
+                self.manage_confirmed_item(client, &node, session_id, runtime_id, command);
+            },
+            (
+                PromptOperation::Item {
+                    node,
+                    session_id,
+                    runtime_id,
+                    operation: ItemOperation::Close,
+                },
+                PromptResult::Confirmed(true),
+            ) => {
+                let command = match &node {
+                    Node::Session(_) => SessionManagementCommand::CloseSession,
+                    Node::Tab(_, tab_id) => SessionManagementCommand::CloseTab {
+                        tab_id: *tab_id as u64,
+                    },
+                    Node::Pane(_, _, pane_id) => {
+                        SessionManagementCommand::ClosePane { pane_id: *pane_id }
+                    },
+                    Node::Inbox => return,
+                };
+                self.manage_confirmed_item(client, &node, session_id, runtime_id, command);
+            },
+            (PromptOperation::NewWorktree, PromptResult::Answered(PromptValue::Text(branch)))
+                if !branch.trim().is_empty() =>
+            {
+                if let std::collections::btree_map::Entry::Vacant(pending) =
+                    self.pending_worktree_creations.entry(client)
+                {
+                    #[cfg(not(test))]
+                    let result = create_worktree_session_in_background(branch);
+                    #[cfg(test)]
+                    let result = Err("Checkout submission requires a native host.".into());
+                    match result {
+                        Ok(ticket) => {
+                            pending.insert(PendingCheckout::new(ticket));
+                            #[cfg(not(test))]
+                            set_timeout_for_client(CHECKOUT_RESULT_POLL.as_secs_f64());
+                        },
+                        Err(error) => self.dispatch(Intent::Notice(error)),
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+
+    fn poll_worktree_creation(&mut self, client: Option<ClientId>) {
+        let Some(client) = client else {
+            return;
+        };
+        let Some(pending) = self.pending_worktree_creations.get_mut(&client) else {
+            return;
+        };
+        let Some(result) = pending.ticket.try_result() else {
+            pending.next_poll = Instant::now() + CHECKOUT_RESULT_POLL;
+            #[cfg(not(test))]
+            set_timeout_for_client(CHECKOUT_RESULT_POLL.as_secs_f64());
+            return;
+        };
+        self.pending_worktree_creations.remove(&client);
+        match result {
+            Ok(target) => self.dispatch(Intent::SwitchToWorktree(target)),
+            Err(error) => self.dispatch(Intent::Notice(error)),
+        }
+    }
+    fn manage_confirmed_item(
+        &mut self,
+        client: ClientId,
+        node: &Node,
+        session_id: String,
+        runtime_id: String,
+        command: SessionManagementCommand,
+    ) {
+        // Revalidate the original IDs using new inventory. The cursor and
+        // display names may have changed while the prompt was open.
+        #[cfg(not(test))]
+        let sessions = match get_session_list() {
+            Ok(snapshot) => snapshot.live_sessions,
+            Err(_) => {
+                self.dispatch(Intent::Notice(
+                    "Could not refresh the selected session. Try again.".into(),
+                ));
+                return;
+            },
+        };
+        #[cfg(test)]
+        let sessions = self.browser.sessions.clone();
+        let name = sessions
+            .iter()
+            .find(|session| session.session_id.as_deref() == Some(&session_id))
+            .filter(|session| session.runtime_id.as_deref() == Some(runtime_id.as_str()))
+            .filter(|session| self.management_title(session, node).is_some())
+            .map(|session| session.name.clone());
+        self.apply_session_snapshot(sessions);
+        if let Some(name) = name {
+            self.send_management(client, name, session_id, Some(runtime_id), command);
+        } else {
             self.dispatch(Intent::Notice(
                 "The selected item is no longer available.".into(),
             ));
-            return;
-        };
-        if identity != pending.session_id {
-            self.dispatch(Intent::Notice(
-                "The selected session has been replaced. Select it again.".into(),
-            ));
-            return;
         }
-        let (session, command) = match node {
-            Node::Session(session) => (
-                session,
-                SessionManagementCommand::RenameSession { name: name.clone() },
-            ),
-            Node::Tab(session, tab_id) => (
-                session,
-                SessionManagementCommand::RenameTab {
-                    tab_id: tab_id as u64,
-                    name: name.clone(),
-                },
-            ),
-            Node::Pane(session, _, pane_id) => (
-                session,
-                SessionManagementCommand::RenamePane {
-                    pane_id,
-                    name: name.clone(),
-                },
-            ),
-            Node::Inbox => return,
-        };
-        self.send_management(pending.client, session, identity, command);
     }
     fn create_selected_tab(&mut self, client: ClientId) {
         if !self.refresh_management_snapshot(client) {
             return;
         }
-        let Some((node, identity, _)) = self.selected_management_target(client) else {
+        let Some(ManagementTarget {
+            node,
+            session_id,
+            runtime_id,
+            ..
+        }) = self.selected_management_target(client)
+        else {
             self.dispatch(Intent::Notice(
                 "Select an available live session to create a tab.".into(),
             ));
@@ -483,7 +780,76 @@ impl Sidebar {
             Node::Session(s) | Node::Tab(s, _) | Node::Pane(s, _, _) => s,
             Node::Inbox => return,
         };
-        self.send_management(client, session, identity, SessionManagementCommand::NewTab);
+        self.send_management(
+            client,
+            session,
+            session_id,
+            runtime_id,
+            SessionManagementCommand::NewTab,
+        );
+    }
+    fn create_selected_pane(&mut self, client: ClientId) {
+        if !self.refresh_management_snapshot(client) {
+            return;
+        }
+        match self.selected_management_target(client) {
+            Some(ManagementTarget {
+                node: Node::Tab(session, tab_id) | Node::Pane(session, tab_id, _),
+                session_id,
+                runtime_id: Some(runtime_id),
+                has_stable_item_id: true,
+                ..
+            }) => {
+                self.send_management(
+                    client,
+                    session,
+                    session_id,
+                    Some(runtime_id),
+                    SessionManagementCommand::NewPane { tab_id },
+                );
+            },
+            _ => self.dispatch(Intent::Notice(
+                "Select an available live tab or pane to create a pane.".into(),
+            )),
+        }
+    }
+    fn handle_management_key(&mut self, client: ClientId, key: &KeyWithModifier) -> bool {
+        use sidebar_keys::LocalShortcut;
+        if !self.supports_management_shortcuts(client) {
+            return false;
+        }
+        match sidebar_keys::local_shortcut(key) {
+            Some(LocalShortcut::Rename) => {
+                self.ask_about_selected_item(client, ItemOperation::Rename)
+            },
+            Some(LocalShortcut::NewTab) => self.create_selected_tab(client),
+            Some(LocalShortcut::NewPane) => self.create_selected_pane(client),
+            Some(LocalShortcut::Close) => {
+                self.ask_about_selected_item(client, ItemOperation::Close)
+            },
+            Some(LocalShortcut::NewSession) => self.dispatch(Intent::NewSession),
+            Some(LocalShortcut::NewWorktree) => {
+                if let Some(pending) = self.pending_worktree_creations.get(&client) {
+                    let status = if pending.ticket.is_accepted() {
+                        "A Git worktree checkout is in progress."
+                    } else {
+                        "Waiting for the session to accept the worktree checkout."
+                    };
+                    self.dispatch(Intent::Notice(status.into()));
+                } else {
+                    self.start_prompt(
+                        client,
+                        PromptOperation::NewWorktree,
+                        PromptRequest::input("Git branch suffix")
+                            .title("Create Git worktree session")
+                            .required()
+                            .capture_all_keys(true),
+                    );
+                }
+            },
+            _ => return false,
+        }
+        true
     }
     pub fn invalidate_focus(&self, event: &Event) {
         // These snapshots are reported when pane/tab focus or visibility changes.
@@ -559,6 +925,12 @@ impl Sidebar {
         }
         self.focused_pane(client)
             .map(|(_, pane)| matches!(pane, PaneId::Plugin(slot) if self.slots.contains_key(&slot)))
+    }
+    fn collapse_shortcut(&self, client: ClientId) -> Option<KeyWithModifier> {
+        let (_, PaneId::Plugin(slot)) = self.focused_pane(client)? else {
+            return None;
+        };
+        self.slots.get(&slot).map(|config| config.toggle.clone())
     }
     pub fn take_animation_timer_requests(&mut self) -> Vec<TimerRequest> {
         std::mem::take(&mut self.animation_requests)
@@ -680,7 +1052,8 @@ impl Sidebar {
     }
     pub fn client_disconnected(&mut self, id: ClientId) {
         self.pending_management.retain(|_, p| p.client != id);
-        self.pending_renames.retain(|_, p| p.client != id);
+        self.pending_prompts.retain(|_, p| p.client != id);
+        self.pending_worktree_creations.remove(&id);
         self.clients.remove(&id);
         self.animation_views.retain(|(_, client)| *client != id);
         self.invalidate_animation_frames(Some(id));
@@ -690,6 +1063,7 @@ impl Sidebar {
         self.row_cache
             .borrow_mut()
             .retain(|(client, _), _| *client != id);
+        self.session_inventory.borrow_mut().remove(&id);
         self.focused_panes.borrow_mut().remove(&id);
         self.dimensions.retain(|(_, client), _| *client != id);
         self.opening_decisions.retain(|(_, client)| *client != id);
@@ -751,6 +1125,15 @@ impl Sidebar {
         match intent {
             Intent::Notice(message) => {
                 prompt(PromptRequest::notify(message).title("Sidebar"));
+            },
+            Intent::NewSession => start_session_in_host_directory(),
+            Intent::SwitchToWorktree(target) => {
+                switch_session_with_options(ConnectToSession {
+                    name: Some(target.name),
+                    managed_worktree_id: Some(target.session_id),
+                    cwd: Some(target.path),
+                    ..Default::default()
+                });
             },
             Intent::Width(slot, width) => set_pane_width(PaneId::Plugin(slot), width),
             Intent::Focus(pane) => focus_pane_with_id(pane, false, false),
@@ -855,7 +1238,7 @@ impl Sidebar {
             self.toggle();
             RenderResponse::All
         } else if self.indicator.handle_pipe(message) {
-            self.row_cache.borrow_mut().clear();
+            self.invalidate_inventory();
             RenderResponse::All
         } else {
             RenderResponse::Nothing
@@ -895,24 +1278,71 @@ impl Sidebar {
             }
         }
     }
-    fn sessions_for(&self, id: ClientId) -> Vec<SessionInfo> {
+    fn inventory_session_name<'a>(&'a self, client: &'a Client) -> Option<&'a str> {
+        if client.mode.mode == InputMode::RenameSession {
+            self.browser
+                .sessions
+                .iter()
+                .find(|s| s.is_current_session)
+                .map(|s| s.name.as_str())
+        } else {
+            client.mode.session_name.as_deref()
+        }
+    }
+
+    fn authoritative_tab<'a>(
+        &'a self,
+        client: &'a Client,
+        session_name: &str,
+        tab_id: usize,
+    ) -> Option<(&'a TabInfo, Option<&'a PaneManifest>)> {
+        // Preview and suggestion rows can use display positions as synthetic
+        // tab IDs. Only Screen or a live session manifest can supply stable IDs.
+        let session = self
+            .browser
+            .sessions
+            .iter()
+            .find(|s| s.name == session_name);
+        let is_local = self.inventory_session_name(client).map_or_else(
+            || session.is_some_and(|s| s.is_current_session),
+            |name| name == session_name,
+        );
+        let local_view = is_local.then_some(client);
+        let tabs = local_view
+            .and_then(|c| c.tabs.as_deref())
+            .or_else(|| session.map(|s| s.tabs.as_slice()))?;
+        let panes = local_view
+            .and_then(|c| c.panes.as_ref())
+            .or_else(|| session.map(|s| &s.panes));
+        Some((tabs.iter().find(|tab| tab.tab_id == tab_id)?, panes))
+    }
+
+    fn sessions_for(&self, id: ClientId) -> Rc<Vec<SessionInfo>> {
+        if let Some(sessions) = self.session_inventory.borrow().get(&id) {
+            return sessions.clone();
+        }
+        let sessions = Rc::new(self.build_session_inventory(id));
+        self.session_inventory
+            .borrow_mut()
+            .insert(id, sessions.clone());
+        sessions
+    }
+
+    fn build_session_inventory(&self, id: ClientId) -> Vec<SessionInfo> {
+        #[cfg(test)]
+        self.inventory_builds.set(self.inventory_builds.get() + 1);
         let client = self.clients.get(&id);
         self.browser.sessions_for(
-            client.and_then(|c| {
-                if c.mode.mode == InputMode::RenameSession {
-                    self.browser
-                        .sessions
-                        .iter()
-                        .find(|s| s.is_current_session)
-                        .map(|s| s.name.as_str())
-                } else {
-                    c.mode.session_name.as_deref()
-                }
-            }),
+            client.and_then(|c| self.inventory_session_name(c)),
             client.and_then(|c| c.tabs.as_deref()),
             client.and_then(|c| c.panes.as_ref()),
             self.indicator.global.as_ref(),
         )
+    }
+
+    fn invalidate_inventory(&self) {
+        self.session_inventory.borrow_mut().clear();
+        self.row_cache.borrow_mut().clear();
     }
     fn matches_worktree_identity(
         session: &SessionInfo,
@@ -939,36 +1369,16 @@ impl Sidebar {
                 return false;
             }
             let plugin = session.plugins.get(&pane.id);
-            let role = plugin.and_then(|p| p.configuration.get("role").map(String::as_str));
-            // Persisted peer inventories omit plugin configuration, but retain
-            // each pane's URL, including hidden background and sidebar plugins.
             let location = plugin
                 .map(|p| p.location.as_str())
                 .or(pane.plugin_url.as_deref());
-            if matches!(
-                role,
-                Some(
-                    "sidebar"
-                        | "tab-bar"
-                        | "status-bar"
-                        | "compact-bar"
-                        | "mode-hints"
-                        | "contextual-help"
-                        | "link"
-                )
-            ) || matches!(
-                location,
-                Some(
-                    "tessera:bars"
-                        | "tessera:tab-bar"
-                        | "tessera:status-bar"
-                        | "tessera:compact-bar"
-                        | "tab-bar"
-                        | "status-bar"
-                        | "compact-bar"
-                        | "sidebar"
-                )
-            ) {
+            if location.is_some_and(is_builtin_bar_url)
+                || plugin.is_none()
+                    && matches!(
+                        location,
+                        Some("tab-bar" | "status-bar" | "compact-bar" | "sidebar")
+                    )
+            {
                 return false;
             }
         }
@@ -1338,9 +1748,52 @@ impl Sidebar {
                 .unwrap_or(Node::Inbox),
         );
     }
+    fn session_identity_changed(previous: &SessionInfo, next: &SessionInfo) -> bool {
+        previous
+            .session_id
+            .as_ref()
+            .is_some_and(|id| next.session_id.as_ref() != Some(id))
+            || previous
+                .runtime_id
+                .as_ref()
+                .is_some_and(|id| next.runtime_id.as_ref() != Some(id))
+    }
     fn apply_session_snapshot(&mut self, sessions: Vec<SessionInfo>) {
+        let stale_selections: Vec<_> = self
+            .clients
+            .iter()
+            .filter_map(|(&id, client)| {
+                let (name, tab_id) = match client.cursor.as_ref()? {
+                    Node::Tab(name, tab_id) | Node::Pane(name, tab_id, _) => (name, Some(*tab_id)),
+                    Node::Session(name) => (name, None),
+                    Node::Inbox => return None,
+                };
+                let previous = self
+                    .browser
+                    .sessions
+                    .iter()
+                    .find(|session| session.name == *name);
+                let next = sessions.iter().find(|session| session.name == *name);
+                let replaced_or_gone = previous.is_some_and(|previous| match next {
+                    Some(next) => Self::session_identity_changed(previous, next),
+                    None => {
+                        !previous.is_current_session
+                            && (previous.session_id.is_some() || previous.runtime_id.is_some())
+                    },
+                });
+                // A preview's numeric tab position can coincide with a different live tab ID.
+                let promoted_preview = tab_id.is_some_and(|tab_id| {
+                    next.is_some_and(|session| !session.tabs.is_empty())
+                        && self.authoritative_tab(client, name, tab_id).is_none()
+                });
+                (replaced_or_gone || promoted_preview).then_some(id)
+            })
+            .collect();
+        for id in stale_selections {
+            self.clients.get_mut(&id).unwrap().cursor = Some(Node::Inbox);
+        }
         self.invalidate_animation_frames(None);
-        self.row_cache.borrow_mut().clear();
+        self.invalidate_inventory();
         self.browser.replace_sessions(sessions);
     }
     fn activate(&mut self, id: ClientId) {
@@ -1381,10 +1834,11 @@ impl Sidebar {
             Node::Pane(name, tab, pane) => (name, Some(tab), Some(pane)),
             Node::Inbox => unreachable!(),
         };
-        let selected_managed = self
-            .sessions_for(id)
+        let previous_sessions = self.sessions_for(id);
+        let previous_session = previous_sessions
             .iter()
-            .find(|session| session.name == name)
+            .find(|session| session.name == name);
+        let selected_managed = previous_session
             .and_then(|session| {
                 self.worktrees.iter().find(|record| {
                     Self::matches_worktree_identity(
@@ -1395,6 +1849,11 @@ impl Sidebar {
                 })
             })
             .map(|record| record.session_id.clone());
+        let selected_preview = tab_id.is_some_and(|tab_id| {
+            self.clients
+                .get(&id)
+                .is_some_and(|client| self.authoritative_tab(client, &name, tab_id).is_none())
+        });
         // Refresh the host snapshot before selecting a destination: the session tree's
         // periodic snapshots can precede the client's latest focus movement.
         refresh(self);
@@ -1411,6 +1870,21 @@ impl Sidebar {
             }
             return;
         };
+        let gains_stable_tabs = selected_preview
+            && self
+                .browser
+                .sessions
+                .iter()
+                .any(|live| live.name == session.name && !live.tabs.is_empty());
+        if gains_stable_tabs
+            || previous_session
+                .is_some_and(|previous| Self::session_identity_changed(previous, session))
+        {
+            self.dispatch(Intent::Notice(
+                "The selected item changed. Select it again.".into(),
+            ));
+            return;
+        }
         let tab = tab_id
             .and_then(|id| session.tabs.iter().find(|t| t.tab_id == id))
             .or_else(|| session.tabs.iter().find(|t| t.active))
@@ -1472,6 +1946,15 @@ impl Sidebar {
     pub fn update(&mut self, event: &Event, context: EventContext) -> RenderResponse {
         if let Event::ClientTimer(_) = event {
             let now = Instant::now();
+            if let Some(client) = context.client_id {
+                if self
+                    .pending_worktree_creations
+                    .get(&client)
+                    .is_some_and(|pending| now >= pending.next_poll)
+                {
+                    self.poll_worktree_creation(Some(client));
+                }
+            }
             let generations: Vec<_> = self
                 .pending_management
                 .values()
@@ -1560,7 +2043,7 @@ impl Sidebar {
                 | Event::TabUpdate(_)
                 | Event::PaneUpdate(_)
         ) {
-            self.row_cache.borrow_mut().clear();
+            self.invalidate_inventory();
         }
         if matches!(
             event,
@@ -1573,9 +2056,9 @@ impl Sidebar {
         self.indicator.update(event);
         match event {
             Event::ActionComplete(_, _, completion) => {
-                self.management_ack(context.client_id, completion)
+                self.management_ack(context.client_id, completion);
             },
-            Event::PromptResult(request_id, result) => self.rename_result(*request_id, result),
+            Event::PromptResult(request_id, result) => self.prompt_result(*request_id, result),
             Event::SessionUpdate(sessions, _) => {
                 self.apply_session_snapshot(sessions.clone());
                 self.request_missing_previews();
@@ -1684,7 +2167,7 @@ impl Sidebar {
                     .unwrap_or_else(|| self.client_ids());
                 let single_client = self.clients.len() <= 1;
                 for id in ids {
-                    let sessions = self.sessions_for(id);
+                    let sessions = self.build_session_inventory(id);
                     let current = sessions.iter().find(|s| s.is_current_session);
                     let remembered: Vec<_> = current
                         .into_iter()
@@ -1731,55 +2214,41 @@ impl Sidebar {
                 }
             },
             Event::Key(key) => {
+                use sidebar_keys::SidebarNavigation;
+
                 if let Some(id) = context.client_id {
                     let compact = self.compact_for(context);
                     self.client_connected(id);
-                    if key.key_modifiers.is_empty()
-                        && self.clients[&id].mode.mode == InputMode::Normal
-                    {
-                        match key.bare_key {
-                            BareKey::Char('r') => {
-                                self.rename_selected(id);
-                                return RenderResponse::Client(id);
-                            },
-                            BareKey::Char('c') => {
-                                self.create_selected_tab(id);
-                                return RenderResponse::Client(id);
-                            },
-                            _ => {},
-                        }
-                    }
                     let navigation_mode = matches!(
                         self.clients[&id].mode.mode,
                         InputMode::Normal | InputMode::Locked
                     );
-                    if navigation_mode
-                        && context
-                            .slot_id
-                            .and_then(|slot| self.slots.get(&slot))
-                            .map(|c| &c.toggle == key)
-                            .unwrap_or(false)
+                    if context
+                        .slot_id
+                        .is_some_and(|slot| self.is_width_toggle(id, slot, key))
                     {
                         self.toggle();
-                    } else if key.key_modifiers.is_empty() {
-                        match key.bare_key {
-                            BareKey::Tab if navigation_mode => self.next_session(id, compact),
-                            BareKey::Down | BareKey::Char('j') => self.navigate(id, compact, 1),
-                            BareKey::Up | BareKey::Char('k') => self.navigate(id, compact, -1),
-                            BareKey::Home => {
+                    } else if self.handle_management_key(id, key) {
+                        return RenderResponse::Client(id);
+                    } else if let Some(command) = SidebarNavigation::for_key(key) {
+                        match command {
+                            SidebarNavigation::NextSession if navigation_mode => {
+                                self.next_session(id, compact)
+                            },
+                            SidebarNavigation::NextSession => {},
+                            SidebarNavigation::Next => self.navigate(id, compact, 1),
+                            SidebarNavigation::Previous => self.navigate(id, compact, -1),
+                            SidebarNavigation::Status => {
                                 self.clients.get_mut(&id).unwrap().cursor = Some(Node::Inbox)
                             },
-                            BareKey::End => self.navigate(id, compact, isize::MAX),
-                            BareKey::PageDown => self.navigate(id, compact, 10),
-                            BareKey::PageUp => self.navigate(id, compact, -10),
-                            BareKey::Enter => {
+                            SidebarNavigation::Last => self.navigate(id, compact, isize::MAX),
+                            SidebarNavigation::PageDown => self.navigate(id, compact, 10),
+                            SidebarNavigation::PageUp => self.navigate(id, compact, -10),
+                            SidebarNavigation::Activate => {
                                 self.reconcile(id, compact);
                                 self.activate(id);
                             },
-                            BareKey::Right | BareKey::Char('l') | BareKey::Esc => {
-                                self.dispatch(Intent::Exit)
-                            },
-                            _ => {},
+                            SidebarNavigation::FocusContent => self.dispatch(Intent::Exit),
                         }
                     }
                 }
@@ -2389,6 +2858,7 @@ mod tests {
             1,
             "alpha".into(),
             "aaaaaaaaaaaa".into(),
+            bar.browser.sessions[0].runtime_id.clone(),
             SessionManagementCommand::RenameTab {
                 tab_id: 42,
                 name: "confirmed".into(),
@@ -2430,6 +2900,43 @@ mod tests {
                 .filter(|i| matches!(i, Intent::Manage(..)))
                 .count(),
             1
+        );
+    }
+    #[test]
+    fn sidebar_close_waits_if_the_target_metadata_is_missing_but_the_endpoint_remains() {
+        let mut bar = manageable();
+        bar.send_management(
+            1,
+            "alpha".into(),
+            "aaaaaaaaaaaa".into(),
+            bar.browser.sessions[0].runtime_id.clone(),
+            SessionManagementCommand::CloseSession,
+        );
+        let request = bar.pending_management.keys().next().unwrap().clone();
+        assert!(!bar.reconcile_management_snapshot(&request, vec![], |_| false));
+        assert!(bar.pending_management.contains_key(&request));
+        assert!(bar.reconcile_management_snapshot(&request, vec![], |_| true));
+        assert!(bar.pending_management.is_empty());
+    }
+    #[test]
+    fn sidebar_reports_the_reason_a_pane_could_not_be_created() {
+        let mut bar = manageable();
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+        press(&mut bar, 1, "p");
+        let request = bar.pending_management.keys().next().unwrap().clone();
+        let mut reply = completion(&request);
+        reply.insert("session_management_status".into(), "error".into());
+        reply.insert(
+            "session_management_error".into(),
+            "No room for a new pane".into(),
+        );
+
+        bar.management_ack(Some(1), &reply);
+
+        assert!(bar.pending_management.is_empty());
+        assert_eq!(
+            bar.intents.last(),
+            Some(&Intent::Notice("No room for a new pane".into()))
         );
     }
     #[test]
@@ -2496,6 +3003,7 @@ mod tests {
             2,
             "alpha".into(),
             "aaaaaaaaaaaa".into(),
+            bar.browser.sessions[0].runtime_id.clone(),
             SessionManagementCommand::RenameTab {
                 tab_id: 42,
                 name: "confirmed".into(),
@@ -2557,20 +3065,242 @@ mod tests {
         );
     }
     #[test]
+    fn sidebar_worktree_completion_requires_the_original_request_and_client() {
+        let mut bar = manageable();
+        bar.client_connected(2);
+        let (first, first_ticket) = WorktreeCreationTicket::channel();
+        let (second, second_ticket) = WorktreeCreationTicket::channel();
+        bar.pending_worktree_creations
+            .insert(1, PendingCheckout::new(first_ticket));
+        bar.pending_worktree_creations
+            .insert(2, PendingCheckout::new(second_ticket));
+        assert!(first.accept());
+        assert!(first.finish(Err("checkout failed".into())));
+        bar.poll_worktree_creation(Some(2));
+        assert!(bar.intents.is_empty());
+        assert_eq!(bar.pending_worktree_creations.len(), 2);
+
+        bar.poll_worktree_creation(Some(1));
+        assert_eq!(bar.intents, vec![Intent::Notice("checkout failed".into())]);
+        assert_eq!(bar.pending_worktree_creations.len(), 1);
+
+        bar.client_disconnected(2);
+        assert!(!second.accept());
+        bar.poll_worktree_creation(Some(2));
+        assert_eq!(bar.intents.len(), 1);
+        assert!(bar.pending_worktree_creations.is_empty());
+
+        let (producer, ticket) = WorktreeCreationTicket::channel();
+        bar.pending_worktree_creations
+            .insert(1, PendingCheckout::new(ticket));
+        drop(producer);
+        bar.poll_worktree_creation(Some(1));
+        assert!(bar.pending_worktree_creations.is_empty());
+        assert!(matches!(
+            bar.intents.last(),
+            Some(Intent::Notice(message)) if message.contains("before acceptance")
+        ));
+    }
+
+    #[test]
     fn sidebar_shortcuts_resolve_advisory_identity_without_retargeting_replacements() {
         let mut bar = ready();
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
-        assert_eq!(bar.shortcut_availability(1), (false, false));
+        let actions = bar.shortcut_availability(1);
+        assert_eq!((actions.rename_or_close, actions.new_tab), (false, false));
         let mut fresh = bar.browser.sessions.clone();
         fresh[0].session_id = Some("aaaaaaaaaaaa".into());
         assert!(bar.accept_management_snapshot(1, fresh));
-        assert_eq!(bar.shortcut_availability(1), (true, true));
+        let actions = bar.shortcut_availability(1);
+        assert_eq!((actions.rename_or_close, actions.new_tab), (true, true));
         assert_eq!(bar.clients[&1].cursor, Some(Node::Tab("alpha".into(), 42)));
         let mut replaced = bar.browser.sessions.clone();
         replaced[0].session_id = Some("bbbbbbbbbbbb".into());
         assert!(!bar.accept_management_snapshot(1, replaced));
         assert!(!bar.intents.iter().any(|i| matches!(i, Intent::Manage(..))));
         assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
+    }
+    #[test]
+    fn sidebar_session_refresh_requires_reselection_after_peer_replacement() {
+        for same_session_id in [false, true] {
+            for (node, key) in [
+                (Node::Session("peer".into()), "d"),
+                (Node::Tab("peer".into(), 42), "p"),
+                (Node::Pane("peer".into(), 42, PaneId::Terminal(7)), "r"),
+            ] {
+                let mut bar = manageable();
+                let mut peer = bar.browser.sessions[0].clone();
+                peer.name = "peer".into();
+                peer.is_current_session = false;
+                peer.session_id = Some("bbbbbbbbbbbb".into());
+                peer.runtime_id = Some("old-runtime".into());
+                bar.apply_session_snapshot(vec![peer.clone()]);
+                bar.clients.get_mut(&1).unwrap().cursor = Some(node.clone());
+
+                if same_session_id {
+                    peer.runtime_id = Some("new-runtime".into());
+                } else {
+                    peer.session_id = Some("cccccccccccc".into());
+                }
+                bar.update(
+                    &Event::SessionUpdate(vec![peer], vec![]),
+                    EventContext::default(),
+                );
+                press(&mut bar, 1, key);
+                assert!(bar.pending_management.is_empty(), "{node:?} was replaced");
+                assert!(bar.pending_prompts.is_empty(), "{node:?} was replaced");
+
+                bar.clients.get_mut(&1).unwrap().cursor = Some(node);
+                press(&mut bar, 1, key);
+                assert_eq!(bar.pending_management.len() + bar.pending_prompts.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_activation_never_interprets_a_preview_position_as_a_live_tab_id() {
+        let mut bar = manageable();
+        let peer = SessionInfo {
+            name: "peer".into(),
+            session_id: Some("bbbbbbbbbbbb".into()),
+            runtime_id: Some("peer-runtime".into()),
+            ..Default::default()
+        };
+        bar.apply_session_snapshot(vec![peer.clone()]);
+        bar.browser.previews.insert(
+            "peer".into(),
+            vec![SessionPreviewTab {
+                name: "wanted".into(),
+                ..Default::default()
+            }],
+        );
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("peer".into(), 0));
+        let mut refreshed = peer;
+        refreshed.tabs = vec![
+            TabInfo {
+                tab_id: 42,
+                position: 0,
+                name: "wanted".into(),
+                ..Default::default()
+            },
+            TabInfo {
+                tab_id: 0,
+                position: 1,
+                name: "different".into(),
+                ..Default::default()
+            },
+        ];
+        bar.activate_with_refresh(1, |bar| bar.apply_session_snapshot(vec![refreshed]));
+        assert!(!bar
+            .intents
+            .iter()
+            .any(|intent| matches!(intent, Intent::Switch(..) | Intent::SwitchManaged(..))));
+
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("peer".into(), 42));
+        bar.activate_with_refresh(1, |_| {});
+        assert!(matches!(bar.intents.last(), Some(Intent::Switch(name, 0, _)) if name == "peer"));
+    }
+
+    #[test]
+    fn sidebar_preview_positions_do_not_turn_into_management_ids() {
+        for explicit in [false, true] {
+            let mut bar = manageable();
+            let mut peer = bar.browser.sessions[0].clone();
+            peer.name = "peer".into();
+            peer.is_current_session = false;
+            peer.tabs.clear();
+            peer.panes = Default::default();
+            bar.apply_session_snapshot(vec![peer.clone()]);
+            bar.update(
+                &Event::SessionPreview(SessionPreview {
+                    session_name: "peer".into(),
+                    tabs: vec![SessionPreviewTab {
+                        name: "first".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                EventContext::default(),
+            );
+            let preview_row = bar
+                .rows(1, false)
+                .iter()
+                .find(|row| row.node == Some(Node::Tab("peer".into(), 0)))
+                .unwrap()
+                .node
+                .clone();
+            bar.clients.get_mut(&1).unwrap().cursor = preview_row;
+            let actions = bar.shortcut_availability(1);
+            assert!(actions.new_tab);
+            assert!(!actions.rename_or_close && !actions.new_pane);
+            press(&mut bar, 1, "p");
+            press(&mut bar, 1, "r");
+            assert!(bar.pending_management.is_empty());
+            assert!(bar.pending_prompts.is_empty());
+
+            peer.tabs = vec![
+                TabInfo {
+                    tab_id: 42,
+                    position: 0,
+                    name: "first".into(),
+                    ..Default::default()
+                },
+                TabInfo {
+                    tab_id: 0,
+                    position: 1,
+                    name: "second".into(),
+                    ..Default::default()
+                },
+            ];
+
+            if explicit {
+                assert!(!bar.accept_management_snapshot(1, vec![peer]));
+            } else {
+                bar.update(
+                    &Event::SessionUpdate(vec![peer], vec![]),
+                    EventContext::default(),
+                );
+            }
+            press(&mut bar, 1, "p");
+            assert!(
+                bar.pending_management.is_empty(),
+                "the selection must be made again"
+            );
+            bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("peer".into(), 42));
+            press(&mut bar, 1, "p");
+            assert!(matches!(
+                bar.intents.last(),
+                Some(Intent::Manage(
+                    _,
+                    _,
+                    SessionManagementCommand::NewPane { tab_id: 42 }
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn focused_navigation_does_not_rebuild_inventory_for_shortcut_hints() {
+        let _host = crate::test_host::bind();
+        let mut state = crate::State::default();
+        state.slot_added(Slot {
+            id: 1,
+            kind: SlotKind::Pane,
+            configuration: [("role".into(), "sidebar".into())].into(),
+        });
+        state.sidebar = manageable();
+        state.sidebar.test_focused_clients.insert(1);
+        let context = EventContext {
+            slot_id: Some(1),
+            client_id: Some(1),
+        };
+        let mode = state.sidebar.clients[&1].mode.clone();
+        state.update(Event::ModeUpdate(mode), context);
+        state.update(Event::Key("Down".parse().unwrap()), context);
+        let builds = state.sidebar.inventory_builds.get();
+        state.update(Event::Key("Down".parse().unwrap()), context);
+        assert!(state.sidebar.shortcut_availability(1).new_pane);
+        assert_eq!(state.sidebar.inventory_builds.get(), builds);
     }
     #[test]
     fn sidebar_shortcuts_freeze_targets_and_keep_clients_independent() {
@@ -2584,9 +3314,9 @@ mod tests {
             bar.clients.get_mut(&client).unwrap().cursor = Some(node);
             press(&mut bar, client, "r");
         }
-        assert_eq!(bar.pending_renames.len(), 2);
+        assert_eq!(bar.pending_prompts.len(), 2);
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
-        bar.rename_result(
+        bar.prompt_result(
             1,
             &PromptResult::Answered(PromptValue::Text("編集中".into())),
         );
@@ -2601,9 +3331,9 @@ mod tests {
                 }
             ))
         );
-        assert_eq!(bar.pending_renames.len(), 1);
-        bar.rename_result(2, &PromptResult::Cancelled);
-        assert!(bar.pending_renames.is_empty());
+        assert_eq!(bar.pending_prompts.len(), 1);
+        bar.prompt_result(2, &PromptResult::Cancelled);
+        assert!(bar.pending_prompts.is_empty());
     }
     #[test]
     fn sidebar_shortcuts_reject_stale_and_replaced_targets() {
@@ -2616,7 +3346,7 @@ mod tests {
             } else {
                 bar.browser.sessions[0].tabs.clear();
             }
-            bar.rename_result(
+            bar.prompt_result(
                 1,
                 &PromptResult::Answered(PromptValue::Text("must-not-land".into())),
             );
@@ -2625,26 +3355,134 @@ mod tests {
         }
     }
     #[test]
+    fn sidebar_close_revalidates_the_frozen_identity_after_selection_and_name_changes() {
+        let mut bar = manageable();
+        let runtime_id = bar.browser.sessions[0].runtime_id.clone().unwrap();
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
+        press(&mut bar, 1, "d");
+        let mut replacement = bar.browser.sessions[0].clone();
+        replacement.session_id = Some("bbbbbbbbbbbb".into());
+        replacement.is_current_session = false;
+        bar.browser.sessions[0].name = "renamed".into();
+        bar.browser.sessions.push(replacement);
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+        bar.prompt_result(1, &PromptResult::Confirmed(true));
+        assert_eq!(
+            bar.intents.last(),
+            Some(&Intent::Manage(
+                "renamed".into(),
+                "aaaaaaaaaaaa".into(),
+                SessionManagementCommand::CloseSession,
+            ))
+        );
+
+        let request = bar.pending_management.keys().next().unwrap().clone();
+        assert_eq!(
+            bar.pending_management[&request].runtime_id.as_deref(),
+            Some(runtime_id.as_str())
+        );
+        bar.management_ack(Some(1), &completion(&request));
+        assert!(bar.pending_management.contains_key(&request));
+        bar.browser.sessions.remove(0);
+        let pending = bar.pending_management.get_mut(&request).unwrap();
+        pending.next_check = Instant::now();
+        let generation = pending.generation;
+        bar.management_tick(generation);
+        assert!(bar.pending_management.is_empty());
+        assert_eq!(
+            bar.browser.sessions[0].session_id.as_deref(),
+            Some("bbbbbbbbbbbb")
+        );
+    }
+    #[test]
+    fn sidebar_new_pane_uses_the_selected_panes_stable_tab_id() {
+        let mut bar = manageable();
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Pane("alpha".into(), 42, PaneId::Terminal(7)));
+        assert!(bar.shortcut_availability(1).new_pane);
+        press(&mut bar, 1, "p");
+        assert_eq!(
+            bar.intents.last(),
+            Some(&Intent::Manage(
+                "alpha".into(),
+                "aaaaaaaaaaaa".into(),
+                SessionManagementCommand::NewPane { tab_id: 42 },
+            ))
+        );
+        assert_eq!(
+            bar.pending_management
+                .values()
+                .next()
+                .unwrap()
+                .previous_panes,
+            BTreeSet::from([PaneId::Terminal(7)]),
+        );
+
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
+        assert!(!bar.shortcut_availability(1).new_pane);
+        press(&mut bar, 1, "p");
+        assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
+    }
+
+    #[test]
+    fn sidebar_new_pane_requires_the_runtime_that_owns_the_tab() {
+        let mut bar = manageable();
+        bar.browser.sessions[0].runtime_id = None;
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+        assert!(!bar.shortcut_availability(1).new_pane);
+        press(&mut bar, 1, "p");
+        assert!(bar.pending_management.is_empty());
+        assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
+
+        press(&mut bar, 1, "c");
+        assert!(matches!(
+            bar.intents.last(),
+            Some(Intent::Manage(_, _, SessionManagementCommand::NewTab))
+        ));
+    }
+
+    #[test]
     fn sidebar_shortcuts_respect_modes_and_require_live_identity() {
         let mut bar = manageable();
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
-        assert_eq!(bar.shortcut_availability(1), (true, true));
-        bar.clients.get_mut(&1).unwrap().mode.mode = InputMode::Tmux;
+        let actions = bar.shortcut_availability(1);
+        assert_eq!((actions.rename_or_close, actions.new_tab), (true, true));
+        bar.clients.get_mut(&1).unwrap().mode.mode = InputMode::Locked;
         press(&mut bar, 1, "r");
         press(&mut bar, 1, "c");
-        assert!(bar.pending_renames.is_empty());
+        assert!(bar.pending_prompts.is_empty());
         assert!(bar.intents.is_empty());
-        assert_eq!(bar.shortcut_availability(1), (false, false));
-        bar.clients.get_mut(&1).unwrap().mode.mode = InputMode::Normal;
+        let actions = bar.shortcut_availability(1);
+        assert_eq!((actions.rename_or_close, actions.new_tab), (false, false));
+        bar.clients.get_mut(&1).unwrap().mode.mode = InputMode::Tmux;
+        let actions = bar.shortcut_availability(1);
+        assert_eq!((actions.rename_or_close, actions.new_tab), (true, true));
         press(&mut bar, 1, "c");
         assert!(
             matches!(bar.intents.last(),Some(Intent::Manage(_,id,SessionManagementCommand::NewTab)) if id=="aaaaaaaaaaaa")
         );
-        bar.browser.sessions[0].session_id = None;
-        assert_eq!(bar.shortcut_availability(1), (false, false));
+        let mut sessions = bar.browser.sessions.clone();
+        sessions[0].session_id = None;
+        bar.apply_session_snapshot(sessions);
+        let actions = bar.shortcut_availability(1);
+        assert_eq!((actions.rename_or_close, actions.new_tab), (false, false));
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Inbox);
         press(&mut bar, 1, "r");
         assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
+    }
+    #[test]
+    fn sidebar_management_hints_distinguish_session_tab_and_pane_targets() {
+        let mut bar = manageable();
+        for (node, new_pane) in [
+            (Node::Session("alpha".into()), false),
+            (Node::Tab("alpha".into(), 42), true),
+            (Node::Pane("alpha".into(), 42, PaneId::Terminal(7)), true),
+        ] {
+            bar.clients.get_mut(&1).unwrap().cursor = Some(node);
+            let actions = bar.shortcut_availability(1);
+            assert_eq!((actions.rename_or_close, actions.new_tab), (true, true));
+            assert_eq!(actions.new_pane, new_pane);
+        }
     }
     #[test]
     fn sidebar_rename_shortcut_opens_a_targeted_prompt() {
@@ -2659,7 +3497,7 @@ mod tests {
             },
         );
         assert_eq!(
-            bar.pending_renames.len(),
+            bar.pending_prompts.len(),
             1,
             "r must open a rename prompt for the selected tab"
         );
@@ -2668,6 +3506,7 @@ mod tests {
         let mut bar = Sidebar::default();
         let session = SessionInfo {
             name: "alpha".into(),
+            runtime_id: Some("initial-runtime".into()),
             is_current_session: true,
             tabs: vec![TabInfo {
                 name: "editor".into(),
@@ -3670,6 +4509,19 @@ mod tests {
             assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 4)));
         }
     }
+    #[test]
+    fn configured_width_keys_take_precedence_over_management_shortcuts() {
+        for key in ["n", "p", "d", "Ctrl g"] {
+            let mut bar = ready();
+            let config = BTreeMap::from([("toggle_key".into(), key.into())]);
+            bar.slots.insert(1, SlotConfig::new(&config));
+
+            press(&mut bar, 1, key);
+
+            assert_eq!(bar.intents, vec![Intent::Width(1, 4)], "key={key}");
+            assert!(bar.pending_prompts.is_empty(), "key={key}");
+        }
+    }
     fn opening_width(bar: &mut Sidebar, client: ClientId, columns: usize) {
         let mut tab = bar.browser.sessions[0].tabs[0].clone();
         tab.display_area_columns = columns;
@@ -3965,6 +4817,18 @@ mod tests {
             title: "files".into(),
             ..Default::default()
         });
+        peer.plugins.insert(
+            20,
+            PluginInfo {
+                location: "tessera:strider".into(),
+                configuration: [("role".into(), "sidebar".into())].into_iter().collect(),
+            },
+        );
+        let file_browser = peer.panes.panes[&0]
+            .iter()
+            .find(|pane| pane.id == 20)
+            .unwrap();
+        assert!(bar.content_pane(&peer, file_browser));
         // Peer snapshots preserve pane URLs but omit the plugin configuration map.
         let peer = SessionInfo::from_string(&peer.to_string(), "alpha").unwrap();
         assert!(peer.plugins.is_empty());
@@ -4560,21 +5424,25 @@ mod worktree_grouping_tests {
             },
         );
         sidebar.activate_with_refresh(1, |sidebar| {
-            let child = sidebar
-                .browser
-                .sessions
+            let mut sessions = sidebar.browser.sessions.clone();
+            let child = sessions
                 .iter_mut()
                 .find(|s| s.name == "child-wt-feature")
                 .unwrap();
             let mut foreign = child.clone();
             child.name = "renamed-owned".into();
             foreign.session_id = Some("foreign123".into());
-            sidebar.browser.sessions.push(foreign);
+            sessions.push(foreign);
+            sidebar.apply_session_snapshot(sessions);
         });
-        assert!(
-            format!("{:?}", sidebar.intents).contains("child123"),
-            "known worktree activation must preserve its immutable identity: {:?}",
-            sidebar.intents
+        assert_eq!(
+            sidebar.intents.last(),
+            Some(&Intent::SwitchManaged(
+                "renamed-owned".into(),
+                "child123".into(),
+                0,
+                Some(PaneId::Terminal(7))
+            )),
         );
     }
 }

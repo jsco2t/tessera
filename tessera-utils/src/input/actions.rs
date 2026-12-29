@@ -168,6 +168,10 @@ impl FromStr for SearchOption {
 )]
 #[strum(ascii_case_insensitive)]
 #[derive(Default)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep the owned NewTab layout in the public action API"
+)]
 pub enum Action {
     /// Quit Tessera.
     Quit,

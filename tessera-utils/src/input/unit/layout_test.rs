@@ -2,17 +2,18 @@ use super::super::layout::*;
 use insta::assert_snapshot;
 use std::collections::BTreeMap;
 
-#[cfg(not(windows))]
 fn normalize_layout_debug(s: String) -> String {
-    s
-}
-
-#[cfg(windows)]
-fn normalize_layout_debug(s: String) -> String {
+    // Omit the legacy default from snapshots while preserving an explicit opt-in.
+    let normalized: String = s
+        .split_inclusive('\n')
+        .filter(|line| line.trim() != "name_follows_layout: false,")
+        .collect();
     // On Windows, PathBuf's Debug output uses `\\` (escaped backslash).
     // Replace `\\\\` (two escaped backslashes in Debug repr) with `/`
     // so that snapshots match Unix-recorded baselines.
-    s.replace("\\\\", "/")
+    #[cfg(windows)]
+    let normalized = normalized.replace("\\\\", "/");
+    normalized
 }
 
 #[test]
@@ -410,6 +411,51 @@ fn layout_with_tabs_and_floating_panes() {
     "#;
     let layout = Layout::from_kdl(kdl_layout, Some("layout_file_name".into()), None, None).unwrap();
     assert_snapshot!(normalize_layout_debug(format!("{:#?}", layout)));
+}
+
+#[test]
+fn pane_template_titles_preserve_layout_ownership() {
+    let layout = Layout::from_kdl(
+        r#"
+        layout {
+            pane_template name="shared" name_follows_layout=true
+            pane_template name="tiled" borderless=true name_follows_layout=true
+            pane_template name="floating" width="50%" name_follows_layout=true
+            tab {
+                shared
+                tiled name="Explicit"
+                shared name="Generated" name_follows_layout=true
+                shared name_follows_layout=false
+                floating_panes {
+                    floating
+                    floating name="Explicit"
+                    shared name="Generated" name_follows_layout=true
+                    shared name_follows_layout=false
+                }
+            }
+        }
+        "#,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let (_, tiled, floating) = &layout.tabs[0];
+    let expected = [
+        (None, true),
+        (Some("Explicit"), false),
+        (Some("Generated"), true),
+        (None, false),
+    ];
+    let titles = tiled
+        .children
+        .iter()
+        .map(|pane| (pane.name.as_deref(), pane.name_follows_layout));
+    assert!(titles.eq(expected));
+    let titles = floating
+        .iter()
+        .map(|pane| (pane.name.as_deref(), pane.name_follows_layout));
+    assert!(titles.eq(expected));
 }
 
 #[test]

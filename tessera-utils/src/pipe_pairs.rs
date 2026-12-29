@@ -172,22 +172,31 @@ fn client_process(stream: &Stream) -> Option<u32> {
 
 /// Whether the client still holds its end of the pipe.
 fn connected(stream: &Stream) -> bool {
+    readable_bytes(stream).is_ok()
+}
+
+pub(crate) fn readable_bytes(stream: &Stream) -> io::Result<usize> {
     use std::os::windows::io::{AsHandle, AsRawHandle};
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
     let handle = match stream {
         Stream::NamedPipe(pipe) => pipe.inner().as_handle().as_raw_handle(),
     };
+    let mut available = 0;
     let peeked = unsafe {
         PeekNamedPipe(
             handle,
             std::ptr::null_mut(),
             0,
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            &mut available,
             std::ptr::null_mut(),
         )
     };
-    peeked != 0
+    if peeked == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(available as usize)
+    }
 }
 
 #[cfg(test)]

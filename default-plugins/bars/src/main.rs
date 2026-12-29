@@ -104,6 +104,13 @@ impl State {
                 .set_sidebar_focused(client, focused, timers::now_ms());
         }
     }
+    fn refresh_sidebar_actions(&mut self, client: ClientId) -> bool {
+        if !self.contextual_help.sidebar_focused(client) {
+            return false;
+        }
+        self.contextual_help
+            .set_sidebar_actions(client, self.sidebar.shortcut_availability(client))
+    }
     fn role_has_slots(&self, role: Role) -> bool {
         match role {
             Role::Sidebar => self.sidebar.has_slots(),
@@ -359,6 +366,20 @@ impl TesseraSharedPlugin for State {
             }
         }
         self.store_keybinds(&mut event, context.client_id);
+        if let (Event::Key(key), Some(client), Some(slot)) =
+            (&event, context.client_id, context.slot_id)
+        {
+            if self.slots.get(&slot) == Some(&Role::Sidebar)
+                && sidebar_keys::local_shortcut(key) == Some(sidebar_keys::LocalShortcut::ShowHelp)
+                && self.sidebar.supports_management_shortcuts(client)
+                && !self.sidebar.is_width_toggle(client, slot, key)
+                && self.sidebar.focused_for_client(client) == Some(true)
+            {
+                self.sidebar.refresh_management_snapshot(client);
+                self.refresh_sidebar_actions(client);
+                self.contextual_help.show(client, timers::now_ms());
+            }
+        }
         let contextual = self
             .contextual_help
             .update(&event, context, timers::now_ms());
@@ -381,10 +402,7 @@ impl TesseraSharedPlugin for State {
                 .map(|client| vec![client])
                 .unwrap_or_else(|| self.sidebar.client_ids());
             for client in clients {
-                if self
-                    .contextual_help
-                    .set_sidebar_actions(client, self.sidebar.shortcut_availability(client))
-                {
+                if self.refresh_sidebar_actions(client) {
                     render = render.merge(RenderResponse::Client(client));
                 }
             }
@@ -403,8 +421,7 @@ impl TesseraSharedPlugin for State {
             {
                 self.sidebar.refresh_management_snapshot(client);
             }
-            self.contextual_help
-                .set_sidebar_actions(client, self.sidebar.shortcut_availability(client));
+            self.refresh_sidebar_actions(client);
         }
         let sidebar_render = self.sidebar.pipe(&pipe_message);
         if pipe_message.name == sidebar::TOGGLE_PIPE {

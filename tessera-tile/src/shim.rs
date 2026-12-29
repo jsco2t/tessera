@@ -883,6 +883,24 @@ pub fn manage_session(
     request_id
 }
 
+/// Manage a selected item only while the runtime from its live manifest owns the endpoint.
+pub fn manage_session_in_runtime(
+    session_name: &str,
+    session_id: &str,
+    runtime_id: &str,
+    command: SessionManagementCommand,
+) -> String {
+    let request_id = new_session_management_request_id();
+    run_plugin_command(PluginCommand::ManageSessionInRuntime {
+        request_id: request_id.clone(),
+        session_name: session_name.to_owned(),
+        session_id: session_id.to_owned(),
+        runtime_id: runtime_id.to_owned(),
+        command,
+    });
+    request_id
+}
+
 pub fn set_live_view(view: Option<LiveView>) {
     run_plugin_command(PluginCommand::SetLiveView(view));
 }
@@ -1493,6 +1511,11 @@ pub fn switch_session(name: Option<&str>) {
     let _ = native::command(plugin_command);
 }
 
+/// Start an unnamed session in the hosting session's startup directory.
+pub fn start_session_in_host_directory() {
+    run_plugin_command(PluginCommand::StartSessionInHostDirectory);
+}
+
 /// Switch to a session with the given name, create one if no name is given
 pub fn switch_session_with_layout(name: Option<&str>, layout: LayoutInfo, cwd: Option<PathBuf>) {
     let plugin_command = PluginCommand::SwitchSession(ConnectToSession {
@@ -1954,6 +1977,16 @@ pub fn get_session_list() -> Result<SessionListSnapshot, String> {
         HostResponse::SessionList(value) => value,
         response => panic!("unexpected native host response: {response:?}"),
     }
+}
+
+/// Checks whether the local endpoint of a session with a stable ID is gone.
+/// Returns false when the endpoint cannot be inspected.
+pub fn is_session_endpoint_missing(session_id: &str) -> bool {
+    session_management_id_is_valid(session_id)
+        && matches!(
+            tessera_utils::consts::session_id_socket_path(session_id).try_exists(),
+            Ok(false)
+        )
 }
 
 /// Gets the current working directory for a specific pane by its ID.
@@ -2637,6 +2670,20 @@ pub fn create_worktree_session(
         response => panic!("unexpected native host response: {response:?}"),
     }
 }
+
+/// Submit an owned worktree checkout. The returned ticket reports acceptance
+/// or rejection and, for accepted jobs, a terminal result.
+pub fn create_worktree_session_in_background(
+    branch: &str,
+) -> Result<crate::native::WorktreeCreationTicket, String> {
+    match native::command(PluginCommand::CreateWorktreeSessionInBackground {
+        branch: branch.into(),
+    }) {
+        HostResponse::WorktreeCreation(result) => result,
+        _ => Err("The host did not accept the worktree checkout.".into()),
+    }
+}
+
 /// Explicitly remove a stopped session's owned checkout and associated resources.
 pub fn remove_worktree_session(session_id: &str) -> Result<(), String> {
     match native::command(PluginCommand::RemoveWorktreeSession {

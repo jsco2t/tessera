@@ -4,26 +4,26 @@ use crate::data::ClientId;
 
 use crate::{
     client_server_contract::client_server_contract::{
-        client_to_server_msg, server_to_client_msg, ActionMsg, AdoptSessionHistoryMsg,
-        AttachClientMsg, AttachWatcherClientMsg, BackgroundColorMsg, CliPipeOutputMsg,
-        ClientExitedMsg, ClientPaneMirrorMsg, ClientToServerMsg as ProtoClientToServerMsg,
-        ColorRegistersMsg, ConfigFileUpdatedMsg, ConnStatusMsg, ConnectedMsg,
-        DesktopNotificationResponseMsg, DetachSessionMsg, EmitNestedSessionFrameMsg, ExitMsg,
-        ExitReason as ProtoExitReason, FirstClientConnectedMsg, ForegroundColorMsg,
-        ForwardQueryToHostMsg, ForwardedReplyFromHostMsg,
+        client_to_server_msg, manage_session_in_runtime_msg, server_to_client_msg, ActionMsg,
+        AdoptSessionHistoryMsg, AttachClientMsg, AttachWatcherClientMsg, BackgroundColorMsg,
+        CliPipeOutputMsg, ClientExitedMsg, ClientPaneMirrorMsg,
+        ClientToServerMsg as ProtoClientToServerMsg, ColorRegistersMsg, ConfigFileUpdatedMsg,
+        ConnStatusMsg, ConnectedMsg, DesktopNotificationResponseMsg, DetachSessionMsg,
+        EmitNestedSessionFrameMsg, ExitMsg, ExitReason as ProtoExitReason, FirstClientConnectedMsg,
+        ForegroundColorMsg, ForwardQueryToHostMsg, ForwardedReplyFromHostMsg,
         HostProgramStatus as ProtoHostProgramStatus, HostProgramStatusMsg,
         HostTerminalFocusChangedMsg, HostTerminalThemeChangedMsg,
         HostTerminalThemeIndication as ProtoHostTerminalThemeIndication,
         InputMode as ProtoInputMode, KeyMsg, KillSessionMsg, KittyGraphicsSupportMsg,
         KittyZlibSupportMsg, LayoutMetadata as ProtoLayoutMetadata, LogErrorMsg, LogMsg,
-        NestedSessionFrameFromHostMsg, PaneMetadata as ProtoPaneMetadata, PaneRenderUpdateMsg,
-        PeerAttentionChangedMsg, QueryTerminalSizeMsg, RenamedSessionMsg, RenderMsg,
-        RequestSessionAttentionMsg, RequestSessionPreviewMsg, ServerPaneMirrorMsg,
-        ServerToClientMsg as ProtoServerToClientMsg, SessionAttentionMsg, SessionEventMsg,
-        SessionPreviewMsg, SixelSupportMsg, SubscribeToEventsMsg, SubscribeToPaneRendersMsg,
-        SubscribedPaneClosedMsg, SwitchSessionMsg, TabMetadata as ProtoTabMetadata,
-        TerminalPixelDimensionsMsg, TerminalResizeMsg, UnblockCliPipeInputMsg,
-        UnblockInputThreadMsg,
+        ManageSessionInRuntimeMsg, NestedSessionFrameFromHostMsg,
+        PaneMetadata as ProtoPaneMetadata, PaneRenderUpdateMsg, PeerAttentionChangedMsg,
+        QueryTerminalSizeMsg, RenamedSessionMsg, RenderMsg, RequestSessionAttentionMsg,
+        RequestSessionPreviewMsg, ServerPaneMirrorMsg, ServerToClientMsg as ProtoServerToClientMsg,
+        SessionAttentionMsg, SessionEventMsg, SessionPreviewMsg, SixelSupportMsg,
+        SubscribeToEventsMsg, SubscribeToPaneRendersMsg, SubscribedPaneClosedMsg, SwitchSessionMsg,
+        TabMetadata as ProtoTabMetadata, TerminalPixelDimensionsMsg, TerminalResizeMsg,
+        UnblockCliPipeInputMsg, UnblockInputThreadMsg,
     },
     data::{HostTerminalThemeMode, InputMode, PaneId},
     errors::prelude::*,
@@ -113,6 +113,18 @@ impl From<ClientToServerMsg> for ProtoClientToServerMsg {
             },
             ClientToServerMsg::KillSession => {
                 client_to_server_msg::Message::KillSession(KillSessionMsg {})
+            },
+            ClientToServerMsg::ManageSessionInRuntime { runtime_id, action } => {
+                let command = match action {
+                    Some(action) => {
+                        manage_session_in_runtime_msg::Command::Action(Box::new(action.into()))
+                    },
+                    None => manage_session_in_runtime_msg::Command::Stop(KillSessionMsg {}),
+                };
+                client_to_server_msg::Message::ManageSessionInRuntime(ManageSessionInRuntimeMsg {
+                    runtime_id,
+                    command: Some(command),
+                })
             },
             ClientToServerMsg::ConnStatus => {
                 client_to_server_msg::Message::ConnStatus(ConnStatusMsg {})
@@ -313,6 +325,19 @@ impl TryFrom<ProtoClientToServerMsg> for ClientToServerMsg {
             },
             Some(client_to_server_msg::Message::KillSession(_)) => {
                 Ok(ClientToServerMsg::KillSession)
+            },
+            Some(client_to_server_msg::Message::ManageSessionInRuntime(message)) => {
+                let action = match message.command {
+                    Some(manage_session_in_runtime_msg::Command::Action(action)) => {
+                        Some((*action).try_into()?)
+                    },
+                    Some(manage_session_in_runtime_msg::Command::Stop(_)) => None,
+                    None => return Err(anyhow::anyhow!("Missing command for session management")),
+                };
+                Ok(ClientToServerMsg::ManageSessionInRuntime {
+                    runtime_id: message.runtime_id,
+                    action,
+                })
             },
             Some(client_to_server_msg::Message::ConnStatus(_)) => Ok(ClientToServerMsg::ConnStatus),
             Some(client_to_server_msg::Message::SubscribeToPaneRenders(msg)) => {
@@ -910,6 +935,8 @@ impl From<crate::input::options::Options>
                 .default_shell
                 .map(|p| p.to_string_lossy().to_string()),
             default_cwd: options.default_cwd.map(|p| p.to_string_lossy().to_string()),
+            worktree_dir: options.worktree_dir,
+            default_pane_name: options.default_pane_name,
             default_layout: options
                 .default_layout
                 .map(|p| p.to_string_lossy().to_string()),
@@ -1044,6 +1071,8 @@ impl TryFrom<crate::client_server_contract::client_server_contract::Options>
                 .transpose()?,
             default_shell: options.default_shell.map(std::path::PathBuf::from),
             default_cwd: options.default_cwd.map(std::path::PathBuf::from),
+            worktree_dir: options.worktree_dir,
+            default_pane_name: options.default_pane_name,
             default_layout: options.default_layout.map(std::path::PathBuf::from),
             layout_dir: options.layout_dir.map(std::path::PathBuf::from),
             theme_dir: options.theme_dir.map(std::path::PathBuf::from),
@@ -4815,6 +4844,7 @@ impl From<crate::input::layout::TiledPaneLayout>
         Self {
             children_split_direction: split_direction_to_proto_i32(layout.children_split_direction),
             name: layout.name,
+            name_follows_layout: layout.name_follows_layout,
             children: layout.children.into_iter().map(|c| c.into()).collect(),
             split_size: layout.split_size.map(|s| s.into()),
             run: layout.run.map(|r| r.into()),
@@ -4842,6 +4872,7 @@ impl From<crate::input::layout::FloatingPaneLayout>
     fn from(layout: crate::input::layout::FloatingPaneLayout) -> Self {
         Self {
             name: layout.name,
+            name_follows_layout: layout.name_follows_layout,
             height: layout.height.map(|h| h.into()),
             width: layout.width.map(|w| w.into()),
             x: layout.x.map(|x| x.into()),
@@ -5260,6 +5291,7 @@ impl TryFrom<crate::client_server_contract::client_server_contract::TiledPaneLay
         Ok(TiledPaneLayout {
             children_split_direction,
             name: layout.name,
+            name_follows_layout: layout.name_follows_layout,
             children: children?,
             split_size,
             run,
@@ -5302,6 +5334,7 @@ impl TryFrom<crate::client_server_contract::client_server_contract::FloatingPane
 
         Ok(crate::input::layout::FloatingPaneLayout {
             name: layout.name,
+            name_follows_layout: layout.name_follows_layout,
             height,
             width,
             x,

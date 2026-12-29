@@ -801,6 +801,20 @@ fn describe_entry(key: SettingKey) -> SettingInfo {
             "current folder",
             Everyone,
         ),
+        SettingKey::WorktreeDir => info(
+            "Git worktree folder",
+            "Parent folder for newly created Git worktrees",
+            Text(TextCheck::Path),
+            "Tessera data directory",
+            OnlyYou,
+        ),
+        SettingKey::DefaultPaneName => info(
+            "Default pane name",
+            "Name template for new single-pane tabs",
+            Text(TextCheck::AnyText),
+            "automatic pane name",
+            OnlyYou,
+        ),
         SettingKey::DefaultLayout => info(
             "Default layout",
             "Layout name or path used for new sessions",
@@ -1079,7 +1093,9 @@ pub fn placement(key: SettingKey) -> (Category, &'static str) {
     match key {
         ShowStartupTips | ShowReleaseNotes | ShowSetupScreen => (C::General, "Startup"),
         OnQuit | OnForceClose | ReconnectToPreviousSession => (C::General, "Quitting"),
-        DefaultShell | DefaultCwd | DefaultLayout => (C::General, "Starting points"),
+        DefaultShell | DefaultCwd | DefaultLayout | DefaultPaneName => {
+            (C::General, "Starting points")
+        },
         NestedSessionHandling => (C::General, "Nested sessions"),
         Theme | ThemeDark | ThemeLight | ExplicitThemeHue => (C::Appearance, "Theme"),
         SimplifiedUi | VisualBell | WindowTitleHostname => (C::Appearance, "Interface"),
@@ -1147,7 +1163,7 @@ pub fn placement(key: SettingKey) -> (Category, &'static str) {
         ClientAsyncWorkerTasks => (C::Advanced, "Remote sessions"),
         PluginAliases | LoadPlugins | Env => (C::PluginsAndEnvironment, ""),
         Themes => (C::Themes, ""),
-        LayoutDir | ThemeDir | KeybindsDir => (C::Advanced, "Folders"),
+        LayoutDir | ThemeDir | KeybindsDir | WorktreeDir => (C::Advanced, "Folders"),
         SupportKittyGraphicsProtocol => (C::Advanced, "Terminal support"),
         DangerouslyEnablePasteBufferRead | RedactDiagnostics => (C::Advanced, "Security"),
     }
@@ -1403,6 +1419,11 @@ pub fn kdl_for(key: SettingKey, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_directory_describes_a_client_local_unsaved_change() {
+        assert_eq!(describe(SettingKey::WorktreeDir).scope, Scope::OnlyYou);
+    }
 
     #[test]
     fn settings_offer_host_terminal_notifications_without_native_terminal_pages() {

@@ -1305,6 +1305,30 @@ impl<'a> TiledPaneGrid<'a> {
         };
         Ok(vertical.map(|panes| (panes, SplitDirection::Vertical)))
     }
+    pub fn pane_size_after_adjacent_removal(
+        &self,
+        removed: PaneId,
+        target: PaneId,
+        split_direction: SplitDirection,
+    ) -> Option<usize> {
+        let removed_geom = self.get_pane_geom(&removed)?;
+        let target_geom = self.get_pane_geom(&target)?;
+        if removed_geom.is_stacked()
+            || target_geom.is_stacked()
+            || removed_geom.cols.is_fixed()
+            || removed_geom.rows.is_fixed()
+        {
+            return None;
+        }
+        let (target_size, freed_size) = match split_direction {
+            SplitDirection::Vertical => (target_geom.cols, removed_geom.cols),
+            SplitDirection::Horizontal => (target_geom.rows, removed_geom.rows),
+        };
+        (target_size.is_percent()
+            && matches!(self.find_panes_to_grow(removed), Ok(Some((panes, growth)))
+                if growth == !split_direction && panes == [target]))
+        .then(|| target_size.as_usize() + freed_size.as_usize())
+    }
     fn remove_pane_and_relayout(&mut self, id: PaneId) {
         self.panes.borrow_mut().remove(&id);
         let mut pane_resizer = PaneResizer::new(self.panes.clone());
@@ -1384,45 +1408,70 @@ impl<'a> TiledPaneGrid<'a> {
         &self,
         cursor_height_width_ratio: Option<usize>,
     ) -> Option<(PaneId, SplitDirection)> {
-        let panes = self.panes.borrow();
-        let pane_sequence: Vec<(&PaneId, &&mut Box<dyn Pane>)> = panes
-            .iter()
-            .filter(|(_, p)| p.selectable() && !p.current_geom().is_stacked())
-            .collect();
-        let (_largest_pane_size, pane_id_to_split) = pane_sequence.iter().fold(
-            (0, None),
-            |(current_largest_pane_size, current_pane_id_to_split), id_and_pane_to_check| {
-                let (id_of_pane_to_check, pane_to_check) = id_and_pane_to_check;
-                let pane_size = (pane_to_check.rows()
-                    * cursor_height_width_ratio.unwrap_or(DEFAULT_CURSOR_HEIGHT_WIDTH_RATIO))
-                    * pane_to_check.cols();
-                let pane_can_be_split = pane_to_check.cols() >= MIN_TERMINAL_WIDTH
-                    && pane_to_check.rows() >= MIN_TERMINAL_HEIGHT
-                    && ((pane_to_check.cols() > pane_to_check.min_width() * 2)
-                        || (pane_to_check.rows() > pane_to_check.min_height() * 2));
-                if pane_can_be_split && pane_size > current_largest_pane_size {
-                    (pane_size, Some(*id_of_pane_to_check))
-                } else {
-                    (current_largest_pane_size, current_pane_id_to_split)
-                }
-            },
-        );
-        pane_id_to_split.and_then(|t_id_to_split| {
-            let pane_to_split = panes.get(t_id_to_split)?;
-            let direction = if pane_to_split.rows()
-                * cursor_height_width_ratio.unwrap_or(DEFAULT_CURSOR_HEIGHT_WIDTH_RATIO)
-                > pane_to_split.cols()
-                && pane_to_split.rows() > pane_to_split.min_height() * 2
-            {
-                Some(SplitDirection::Horizontal)
-            } else if pane_to_split.cols() > pane_to_split.min_width() * 2 {
-                Some(SplitDirection::Vertical)
-            } else {
-                None
-            };
+        self.find_automatic_split(cursor_height_width_ratio, &[])
+    }
 
-            direction.map(|direction| (*t_id_to_split, direction))
-        })
+    pub fn has_room_after_automatic_eviction(
+        &self,
+        cursor_height_width_ratio: Option<usize>,
+        evictions: &[PaneId],
+    ) -> bool {
+        self.panes.borrow().keys().all(|id| evictions.contains(id))
+            || self
+                .find_automatic_split(cursor_height_width_ratio, evictions)
+                .is_some()
+            || StackedPanes::new(self.panes.clone())
+                .has_room_for_new_pane_excluding(evictions)
+                .unwrap_or(false)
+    }
+
+    fn find_automatic_split(
+        &self,
+        cursor_height_width_ratio: Option<usize>,
+        evictions: &[PaneId],
+    ) -> Option<(PaneId, SplitDirection)> {
+        let ratio = cursor_height_width_ratio.unwrap_or(DEFAULT_CURSOR_HEIGHT_WIDTH_RATIO);
+        let panes = self.panes.borrow();
+        panes
+            .iter()
+            .filter(|(id, pane)| {
+                !evictions.contains(id)
+                    && pane.selectable()
+                    && !pane.current_geom().is_stacked()
+                    && !pane.is_sidebar()
+            })
+            .filter_map(|(&id, pane)| {
+                let mut geom = pane.current_geom();
+                if let [removed] = evictions {
+                    for (direction, dimension) in [
+                        (SplitDirection::Horizontal, &mut geom.rows),
+                        (SplitDirection::Vertical, &mut geom.cols),
+                    ] {
+                        if let Some(size) =
+                            self.pane_size_after_adjacent_removal(*removed, id, direction)
+                        {
+                            dimension.set_inner(size);
+                        }
+                    }
+                }
+                let (rows, cols) = (geom.rows.as_usize(), geom.cols.as_usize());
+                if cols < MIN_TERMINAL_WIDTH || rows < MIN_TERMINAL_HEIGHT {
+                    return None;
+                }
+                let direction = if rows * ratio > cols
+                    && rows > 2 * pane.min_height()
+                    && geom.rows.is_percent()
+                {
+                    SplitDirection::Horizontal
+                } else if cols > 2 * pane.min_width() && geom.cols.is_percent() {
+                    SplitDirection::Vertical
+                } else {
+                    return None;
+                };
+                Some((rows * ratio * cols, id, direction))
+            })
+            .max_by_key(|(area, id, _)| (*area, std::cmp::Reverse(*id)))
+            .map(|(_, id, direction)| (id, direction))
     }
     pub fn split_pane(
         &self,
@@ -1449,16 +1498,9 @@ impl<'a> TiledPaneGrid<'a> {
         direction.map(|direction| (*active_pane_id, direction))
     }
     pub fn has_room_for_new_stacked_pane(&self) -> bool {
-        let panes = self.panes.borrow();
-        let flexible_pane_in_stack: Vec<(&PaneId, &&mut Box<dyn Pane>)> = panes
-            .iter()
-            .filter(|(_, p)| {
-                p.selectable() && p.current_geom().is_stacked() && !p.current_geom().rows.is_fixed()
-            })
-            .collect();
-        flexible_pane_in_stack
-            .iter()
-            .any(|(_p_id, p)| p.current_geom().rows.as_usize() > MIN_TERMINAL_HEIGHT)
+        StackedPanes::new(self.panes.clone())
+            .has_room_for_new_pane()
+            .unwrap_or(false)
     }
     pub fn room_left_in_stack_of_pane_id(&mut self, pane_id: &PaneId) -> Option<usize> {
         StackedPanes::new(self.panes.clone()).room_left_in_stack_of_pane_id(pane_id)

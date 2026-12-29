@@ -10,10 +10,12 @@ Some(
             TiledPaneLayout {
                 children_split_direction: Vertical,
                 name: None,
+                name_follows_layout: false,
                 children: [
                     TiledPaneLayout {
                         children_split_direction: Horizontal,
                         name: None,
+                        name_follows_layout: false,
                         children: [],
                         split_size: None,
                         run: None,
@@ -36,6 +38,7 @@ Some(
                     TiledPaneLayout {
                         children_split_direction: Horizontal,
                         name: None,
+                        name_follows_layout: false,
                         children: [],
                         split_size: None,
                         run: None,

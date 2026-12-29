@@ -20,14 +20,15 @@ use tessera_utils::{
     channels::SenderWithContext,
     data::{
         BareKey, ConnectToSession, Direction, Event, GetFocusedPaneInfoResponse, InputMode,
-        KeyModifier, ListPanesResponse, ListTabsResponse, NewPanePlacement, PaneListEntry,
-        ResizeStrategy, TabInfo, UnblockCondition,
+        KeyModifier, KeyWithModifier, ListPanesResponse, ListTabsResponse, NewPanePlacement,
+        PaneListEntry, ResizeStrategy, TabInfo, UnblockCondition,
     },
     envs,
     errors::{prelude::*, ErrorContext},
     input::{
         actions::{Action, SearchDirection, SearchOption},
         command::{RunCommandAction, TerminalAction},
+        sidebar_keys,
     },
     ipc::{
         ClientToServerMsg, ExitReason, IpcReceiveError, IpcReceiverWithContext, ServerToClientMsg,
@@ -368,6 +369,32 @@ fn page_contextual_help(
             claimed_or_cancelled.swap(true, Ordering::Relaxed)
         },
     }
+}
+
+fn filter_sidebar_key(
+    senders: &ThreadSenders,
+    client_id: ClientId,
+    key: Option<KeyWithModifier>,
+    sidebar_focused: bool,
+) -> bool {
+    if !sidebar_focused {
+        return false;
+    }
+    let (response, receiver) = crossbeam::channel::bounded(1);
+    if senders
+        .send_to_screen(ScreenInstruction::FilterSidebarKey {
+            client_id,
+            key,
+            response,
+        })
+        .is_err()
+    {
+        return false;
+    }
+    // Do not dispatch an unverified binding if the screen missed the deadline.
+    receiver
+        .recv_timeout(ACTION_COMPLETION_TIMEOUT)
+        .unwrap_or(true)
 }
 
 fn action_submits_input(action: &Action) -> bool {
@@ -1372,6 +1399,7 @@ pub(crate) fn route_action(
                     initial_panes,
                     block_on_first_terminal,
                     should_change_focus_to_new_tab,
+                    false, // restored_tab
                     client_id,
                     Some(completion_tx),
                 ))
@@ -3076,6 +3104,29 @@ pub(crate) fn route_thread_main(
                                     let key_actions = popup_keys::key_dispatch(
                                         kb, im, dim, &key, raw_bytes, is_kitty_keyboard_protocol, crate::route::popup_keys::PopupKeyState { in_key_passthrough, has_focused_popup, popup_takes_all_keys },
                                     );
+                                    let sidebar_override = if !in_key_passthrough
+                                        && !has_focused_popup && !live_view_capture
+                                    {
+                                        let local = sidebar_keys::local_shortcut(&key);
+                                        let routed = key_actions.iter().filter_map(|action| match action {
+                                            PopupKeyAction::Route(action) => Some(action.as_ref()),
+                                            _ => None,
+                                        });
+                                        let sidebar_key = match im {
+                                            InputMode::Normal if sidebar_keys::overrides_normal_binding(&key) => Some(true),
+                                            // A focused sidebar still owns its local keys when the
+                                            // unbound terminal fallback for Normal would be NoOp.
+                                            InputMode::Normal if *im != dim
+                                                && kb.get_actions_for_key_in_mode(im, &key).is_none() => Some(true),
+                                            InputMode::Tmux if sidebar_keys::tmux_binding_label(&key, routed).is_none() => Some(local.is_some()),
+                                            _ => None,
+                                        };
+                                        sidebar_key.map(|forward_key| {
+                                            (forward_key, s.sidebar_focus.read().unwrap().contains(&client_id))
+                                        })
+                                    } else {
+                                        None
+                                    };
                                     Some((
                                         s.senders.clone(),
                                         s.default_shell.clone(),
@@ -3083,13 +3134,20 @@ pub(crate) fn route_thread_main(
                                             .get_client_default_input_mode(&client_id),
                                         key_actions,
                                         page_help,
+                                        sidebar_override,
                                     ))
                                 });
-                            if let Some((senders, default_shell, client_input_mode, key_actions, page_help)) =
+                            if let Some((senders, default_shell, client_input_mode, key_actions, page_help, sidebar_override)) =
                                 dispatch_inputs
                             {
                                 if page_help && page_contextual_help(&senders, client_id, key.clone()) {
                                     return Ok(should_break);
+                                }
+                                if let Some((forward_key, sidebar_focused)) = sidebar_override {
+                                    let sidebar_key = forward_key.then(|| key.clone());
+                                    if filter_sidebar_key(&senders, client_id, sidebar_key, sidebar_focused) {
+                                        return Ok(should_break);
+                                    }
                                 }
                                 for key_action in key_actions {
                                     let action = match key_action {
@@ -3636,6 +3694,9 @@ pub(crate) fn route_thread_main(
                         ClientToServerMsg::PaneMirror { .. } => {
                             log::warn!("Ignoring a pane mirror message on a client connection");
                         },
+                        ClientToServerMsg::ManageSessionInRuntime { .. } => {
+                            log::warn!("Ignoring a session management request after the first message");
+                        },
                     }
                     Ok(should_break)
                 };
@@ -3770,7 +3831,7 @@ fn request_panes_from_screen(
     }
 }
 
-fn request_tabs_from_screen(
+pub(crate) fn request_tabs_from_screen(
     senders: &ThreadSenders,
     client_id: ClientId,
 ) -> Result<Option<ListTabsResponse>> {
@@ -4523,6 +4584,17 @@ mod tests {
     fn non_cli_actions_on_their_own_connection_are_not_ephemeral() {
         assert!(!is_attributed_to_ephemeral_cli_client(3, Some(3), false));
         assert!(!is_attributed_to_ephemeral_cli_client(3, None, false));
+    }
+
+    #[test]
+    fn content_keys_do_not_wait_for_screen_sidebar_filtering() {
+        let (sender, receiver) = tessera_utils::channels::unbounded();
+        let senders = ThreadSenders {
+            to_screen: Some(SenderWithContext::new(sender)),
+            ..Default::default()
+        };
+        assert!(!filter_sidebar_key(&senders, 1, None, false));
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]

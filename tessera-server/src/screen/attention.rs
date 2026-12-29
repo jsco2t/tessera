@@ -556,6 +556,7 @@ impl Screen {
                     Some(vec![tessera_utils::data::CommandOrPlugin::Command(run)]),
                     false,
                     true,
+                    false, // restored_tab
                     client_id,
                     None,
                 ))

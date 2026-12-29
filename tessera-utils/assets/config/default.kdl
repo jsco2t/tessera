@@ -204,6 +204,18 @@ context_menu {
 //
 // default_cwd ""
 
+// Parent directory for new Git worktree checkouts. Use a literal path,
+// an environment variable such as $HOME, or a leading ~ for your home folder.
+// Default: Tessera data directory
+//
+// worktree_dir "~/worktrees"
+
+// Default name of the only content pane in a new tab.
+// Use {n} for the session's next number, {n:02} to pad to two digits, and
+// {date} for the UTC date in YYYY-MM-DD format.
+//
+// default_pane_name "shell{n:02}"
+
 // Toggle between having pane frames around the panes
 // Options:
 //   - true (default)
