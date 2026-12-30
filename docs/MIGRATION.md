@@ -7,7 +7,7 @@ configuration, environment variables, native component API, and releases.
 Tessera started its own application version sequence at **0.1.0**. Earlier fork
 builds used the upstream **0.47.0** version; the lower number starts independent
 Tessera releases. Replace those early builds explicitly: automatic upgrade checks
-compare version numbers and will not offer 0.3.5 over 0.47.0.
+compare version numbers and will not offer 0.3.6 over 0.47.0.
 
 ## Install and switch commands
 
@@ -275,7 +275,7 @@ names `DCS` and `CSI` and the same terminal escape sequences.
 
 ### Worktree reconnect contract
 
-Tessera 0.2.0, 0.3.0, and 0.3.5 use local client/server contract version 2.
+Tessera 0.2.0, 0.3.0, 0.3.5, and 0.3.6 use local client/server contract version 2.
 Managed worktree switches carry an exact immutable session ID, which must
 never degrade to ordinary name-based session creation. Contract1 clients could
 ignore that new intent, so their socket namespace remains separate. Existing

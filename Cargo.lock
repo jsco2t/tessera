@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "tessera"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -2753,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-client"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -2777,7 +2777,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-integration-tests"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-server"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "about",
  "anyhow",
@@ -2861,14 +2861,14 @@ dependencies = [
 
 [[package]]
 name = "tessera-tile"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "tessera-utils",
 ]
 
 [[package]]
 name = "tessera-utils"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "anyhow",
  "backtrace",
