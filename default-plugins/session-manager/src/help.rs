@@ -21,7 +21,11 @@ pub fn hint(key: impl Into<String>, label: impl Into<String>) -> Hint {
 
 impl Hint {
     fn text(&self) -> String {
-        format!("{} {}", self.key, self.label)
+        if self.key.is_empty() {
+            self.label.clone()
+        } else {
+            format!("{} {}", self.key, self.label)
+        }
     }
 }
 
@@ -204,9 +208,29 @@ pub const ALL_KEYS_CLOSE: &str = "Press any key to go back";
 pub const ALL_KEYS_SCROLL: &str = "<↓↑> more  any other key: back";
 
 pub fn render_all_keys(title: &str, hints: &[Hint], rows: usize, cols: usize, scroll: &mut usize) {
-    let inner = cols.saturating_sub(2).max(10);
+    render_all_keys_with_controls(title, hints, rows, cols, scroll, None);
+}
+
+pub fn render_all_keys_with_controls(
+    title: &str,
+    hints: &[Hint],
+    rows: usize,
+    cols: usize,
+    scroll: &mut usize,
+    controls: Option<[&str; 2]>,
+) {
+    if rows == 0 || cols == 0 {
+        return;
+    }
+    let inner = cols.saturating_sub(2).max(cols.min(10));
+    let title_lines: Vec<_> = title.split('\n').map(Text::from).collect();
+    // Spend the blank rows on worktree shortcuts when the list needs the space.
+    let gap = usize::from(controls.is_none() || title_lines.len() + hints.len() + 3 <= rows);
+    let [close, scroll_and_close] = controls.unwrap_or([ALL_KEYS_CLOSE, ALL_KEYS_SCROLL]);
+    let hints_start = title_lines.len() + gap;
+    let reserved_rows = hints_start + gap + 1;
     let mut lines = all_keys_lines(hints, inner);
-    let room = rows.saturating_sub(4).max(1);
+    let room = rows.saturating_sub(reserved_rows).max(1);
     let widest = lines.iter().map(|l| l.width()).max().unwrap_or(0);
     let two_columns =
         lines.len() > room && widest * 2 + 4 <= inner && lines.len().div_ceil(2) <= room;
@@ -214,14 +238,14 @@ pub fn render_all_keys(title: &str, hints: &[Hint], rows: usize, cols: usize, sc
         let half = lines.len().div_ceil(2);
         let right = lines.split_off(half);
         *scroll = 0;
-        (vec![lines, right], ALL_KEYS_CLOSE)
+        (vec![lines, right], close)
     } else if lines.len() > room {
         *scroll = (*scroll).min(lines.len() - room);
         let shown = lines[*scroll..*scroll + room].to_vec();
-        (vec![shown], ALL_KEYS_SCROLL)
+        (vec![shown], scroll_and_close)
     } else {
         *scroll = 0;
-        (vec![lines], ALL_KEYS_CLOSE)
+        (vec![lines], close)
     };
     let height = columns.iter().map(|c| c.len()).max().unwrap_or(0);
     let column_width = columns
@@ -229,38 +253,42 @@ pub fn render_all_keys(title: &str, hints: &[Hint], rows: usize, cols: usize, sc
         .flat_map(|c| c.iter().map(|l| l.width()))
         .max()
         .unwrap_or(0);
+    let title_width = title_lines.iter().map(Text::width).max().unwrap_or(0);
     let block_width = (column_width * columns.len() + 4 * columns.len().saturating_sub(1))
-        .max(title.width())
+        .max(title_width)
         .max(closing.width())
         .min(cols);
     let x = cols.saturating_sub(block_width) / 2;
-    let y = rows.saturating_sub(height + 4) / 2;
-    print_text_with_coordinates(
-        Text::from(title).color_range(2, ..),
-        x,
-        y,
-        Some(block_width),
-        None,
-    );
+    let y = rows.saturating_sub(height + reserved_rows) / 2;
+    for (row, line) in title_lines.into_iter().take(rows).enumerate() {
+        print_text_with_coordinates(line.color_range(2, ..), x, y + row, Some(block_width), None);
+    }
     for (index, column) in columns.iter().enumerate() {
         let column_x = x + index * (column_width + 4);
-        for (row, line) in column.iter().enumerate() {
+        for (row, line) in column
+            .iter()
+            .take(rows.saturating_sub(y + hints_start))
+            .enumerate()
+        {
             print_text_with_coordinates(
                 key_hint_text(line),
                 column_x,
-                y + 2 + row,
+                y + hints_start + row,
                 Some(column_width),
                 None,
             );
         }
     }
-    print_text_with_coordinates(
-        key_hint_text(closing).dim_all(),
-        x,
-        y + 3 + height,
-        Some(block_width),
-        None,
-    );
+    let closing_y = y + hints_start + height + gap;
+    if closing_y < rows {
+        print_text_with_coordinates(
+            key_hint_text(&truncate_plain(closing, block_width)).dim_all(),
+            x,
+            closing_y,
+            Some(block_width),
+            None,
+        );
+    }
 }
 
 #[cfg(test)]

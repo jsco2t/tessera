@@ -49,6 +49,14 @@ fn main() {
         })) if args.remote_url().is_some() => {
             ssh_peer::attach(args, *create_background);
         },
+        Some(Command::Sessions(Sessions::Attach { args, .. }))
+            if args.remote_pane.is_some()
+                || args.remote_registry.is_some()
+                || args.remote_session_id.is_some() =>
+        {
+            eprintln!("Remote attach options require an SSH target.");
+            std::process::exit(2);
+        },
         _ => {},
     }
 
@@ -325,7 +333,7 @@ fn main() {
     {
         commands::delete_session(target_session, force);
     } else if let Some(path) = opts.server {
-        commands::start_server(path, opts.debug);
+        commands::start_server(path, opts.debug, opts.managed_startup_cutoff_ms);
     } else if opts.layout.is_some() || opts.layout_string.is_some() {
         if let Some(session_name) = opts
             .session

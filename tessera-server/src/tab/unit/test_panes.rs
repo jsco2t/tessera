@@ -185,8 +185,8 @@ impl Pane for FailingRenderPane {
     fn invoked_with(&self) -> &Option<Run> {
         self.inner.invoked_with()
     }
-    fn set_title(&mut self, title: String) {
-        self.inner.set_title(title)
+    fn set_title(&mut self, title: String, name_follows_layout: bool) {
+        self.inner.set_title(title, name_follows_layout)
     }
     fn current_title(&self) -> String {
         self.inner.current_title()
@@ -381,8 +381,8 @@ impl Pane for FocusReportingPane {
     fn invoked_with(&self) -> &Option<Run> {
         self.inner.invoked_with()
     }
-    fn set_title(&mut self, title: String) {
-        self.inner.set_title(title)
+    fn set_title(&mut self, title: String, name_follows_layout: bool) {
+        self.inner.set_title(title, name_follows_layout)
     }
     fn current_title(&self) -> String {
         self.inner.current_title()

@@ -443,6 +443,8 @@ pub enum ScreenContext {
     ConfirmQuit,
     SetOnQuit,
     CloseDialogueAnswer,
+    RenameDialogueAnswer,
+    RenameDialogueAttached,
     ForwardedReplyFromHost,
     ResumePaneAfterForward,
     HostTerminalThemeChanged,
@@ -558,8 +560,8 @@ pub enum ScreenContext {
     EmbedMultiplePanes,
     TogglePaneInGroup,
     TogglePaneIdInGroup,
-    StartRenamePaneWithPaneId,
-    StartRenameTabWithTabId,
+    StartRenamePane,
+    StartRenameTab,
     OpenContextMenu,
     OpenContextMenuFromPlugin,
     OpenPluginPopup,
@@ -842,6 +844,7 @@ pub enum ServerContext {
     ResetMousebinds,
     ReadConfig,
     CreateWorktreeInBackground,
+    RunWorktreeOperationInBackground,
     RevertConfig,
     UnsetConfigSetting,
     SaveConfig,
@@ -901,6 +904,7 @@ pub enum BackgroundJobContext {
     AttentionIdleCheck,
     ReportHostProgramStatus,
     Exit,
+    LiveInventory,
 }
 
 use thiserror::Error;

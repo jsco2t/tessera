@@ -776,13 +776,7 @@ impl SessionIndex {
 
     /// Names whose immutable identities are explicitly registered in this index.
     pub fn registered_names_by_id(&self) -> Result<HashMap<String, String>> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT id, name FROM sessions WHERE id IS NOT NULL")?;
-        let names = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(names)
+        Ok(query_registered_names_by_id(&self.conn)?)
     }
 
     fn files_named(&self, name: &str) -> bool {
@@ -1164,6 +1158,14 @@ fn query_names_by_id(conn: &Connection) -> Result<HashMap<String, String>> {
     Ok(names)
 }
 
+fn query_registered_names_by_id(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+    let mut statement = conn.prepare("SELECT id, name FROM sessions WHERE id IS NOT NULL")?;
+    let names = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect();
+    names
+}
+
 // Lookups for callers that only map between session names and ids (listings, attaching). They
 // skip `open`'s setup and integrity check and never create the index: a missing, unreadable or
 // pre-id index knows no session, which callers take to mean "the id is the name".
@@ -1274,6 +1276,12 @@ pub fn registered_session_name_for_id(id: &str) -> Option<String> {
 pub fn session_names_by_id() -> HashMap<String, String> {
     open_existing_default_index()
         .and_then(|conn| query_names_by_id(&conn).ok())
+        .unwrap_or_default()
+}
+
+pub fn registered_session_names_by_id() -> HashMap<String, String> {
+    open_existing_default_index()
+        .and_then(|conn| query_registered_names_by_id(&conn).ok())
         .unwrap_or_default()
 }
 

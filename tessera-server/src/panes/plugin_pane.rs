@@ -88,6 +88,7 @@ pub(crate) struct PluginPane {
     pub send_plugin_instructions: SenderWithContext<PluginInstruction>,
     pub active_at: Instant,
     pub pane_title: String,
+    pub(crate) is_automatic_onboarding: bool,
     pane_name: PaneName,
     pub style: Style,
     sixel_image_store: Rc<RefCell<SixelImageStore>>,
@@ -160,6 +161,7 @@ impl PluginPane {
             frame: HashMap::new(),
             content_offset: Offset::default(),
             pane_title: title,
+            is_automatic_onboarding: false,
             borderless: false,
             border_style_override: BorderStyleOverride::default(),
             pane_name: PaneName::explicit(pane_name.clone()),
@@ -803,8 +805,14 @@ impl Pane for PluginPane {
     fn invoked_with(&self) -> &Option<Run> {
         &self.invoked_with
     }
-    fn set_title(&mut self, title: String) {
-        if self.pane_name.update_from_layout(&title) {
+    fn is_automatic_onboarding(&self) -> bool {
+        self.is_automatic_onboarding
+    }
+    fn set_title(&mut self, title: String, name_follows_layout: bool) {
+        if self
+            .pane_name
+            .update_from_layout(&title, name_follows_layout)
+        {
             self.set_should_render(true);
         }
         self.pane_title = title;

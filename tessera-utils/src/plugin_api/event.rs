@@ -47,7 +47,7 @@ pub use super::generated_api::api::{
         PaneRenderReportPayload as ProtobufPaneRenderReportPayload,
         PaneScrollbackResponse as ProtobufPaneScrollbackResponse, PaneType as ProtobufPaneType,
         PluginConfigurationChangedPayload as ProtobufPluginConfigurationChangedPayload,
-        PluginInfo as ProtobufPluginInfo,
+        PluginInfo as ProtobufPluginInfo, PluginKeyRouting as ProtobufPluginKeyRouting,
         PluginSettingsEntriesPayload as ProtobufPluginSettingsEntriesPayload,
         PluginSettingsEntry as ProtobufPluginSettingsEntry,
         PromptResultPayload as ProtobufPromptResultPayload,
@@ -72,8 +72,8 @@ use crate::data::{
     LayoutInfo, LayoutMetadata, ModeInfo, Mouse, NestedSessionEndReason, NestedSessionKeybinds,
     NestedSessionKeybindsError, NestedSessionKeybindsResponse, PaneContents, PaneId, PaneInfo,
     PaneManifest, PaneMetadata, PaneScrollbackResponse, PermissionStatus, PluginCapabilities,
-    PluginInfo, PluginSettingsEntry, SelectedText, SessionInfo, SettingKey, Style, StyledText,
-    TabInfo, TabMetadata,
+    PluginInfo, PluginKeyRouting, PluginSettingsEntry, SelectedText, SessionInfo, SettingKey,
+    Style, StyledText, TabInfo, TabMetadata,
 };
 #[allow(hidden_glob_reexports)]
 use crate::data::{HostId, LiveViewRelease, MirrorClosedReason, MirrorState, PaneAddress};
@@ -715,6 +715,14 @@ impl TryFrom<ProtobufEvent> for Event {
                 },
                 _ => Err("Malformed payload for the RemoteConnectionsUpdate Event"),
             },
+            Some(ProtobufEventType::RemoteOperationResult) => match protobuf_event.payload {
+                Some(ProtobufEventPayload::RemoteOperationResultPayload(payload)) => {
+                    crate::remote::RemoteOperationResult::from_json(&payload)
+                        .map(Event::RemoteOperationResult)
+                        .ok_or("Malformed payload for the RemoteOperationResult Event")
+                },
+                _ => Err("Malformed payload for the RemoteOperationResult Event"),
+            },
             Some(ProtobufEventType::PluginSettingsEntries) => match protobuf_event.payload {
                 Some(ProtobufEventPayload::PluginSettingsEntriesPayload(payload)) => {
                     Ok(Event::PluginSettingsEntries(
@@ -1031,6 +1039,20 @@ impl TryFrom<ProtobufEvent> for Event {
                     _ => None,
                 };
                 Ok(Event::ResolvedKeybinds(keybinds))
+            },
+            Some(ProtobufEventType::PluginKeyRoutingChanged) => match protobuf_event.payload {
+                Some(event::Payload::PluginKeyRoutingPayload(routing)) => {
+                    let routing = match ProtobufPluginKeyRouting::try_from(routing) {
+                        Ok(ProtobufPluginKeyRouting::Pane) => PluginKeyRouting::Pane,
+                        Ok(ProtobufPluginKeyRouting::Popup) => PluginKeyRouting::Popup,
+                        Ok(ProtobufPluginKeyRouting::CapturingPopup) => {
+                            PluginKeyRouting::CapturingPopup
+                        },
+                        Err(_) => return Err("Unknown PluginKeyRouting"),
+                    };
+                    Ok(Event::PluginKeyRouting(routing))
+                },
+                _ => Err("Malformed payload for PluginKeyRouting Event"),
             },
             Some(ProtobufEventType::InitialKeybinds) => match protobuf_event.payload {
                 Some(ProtobufEventPayload::InitialKeybindsPayload(p)) => {
@@ -1571,6 +1593,12 @@ impl TryFrom<Event> for ProtobufEvent {
                     connections.to_json(),
                 )),
             }),
+            Event::RemoteOperationResult(result) => Ok(ProtobufEvent {
+                name: ProtobufEventType::RemoteOperationResult as i32,
+                payload: Some(event::Payload::RemoteOperationResultPayload(
+                    result.to_json(),
+                )),
+            }),
             Event::PluginSettingsEntries(entries) => Ok(ProtobufEvent {
                 name: ProtobufEventType::PluginSettingsEntries as i32,
                 payload: Some(event::Payload::PluginSettingsEntriesPayload(
@@ -1921,6 +1949,17 @@ impl TryFrom<Event> for ProtobufEvent {
                     .and_then(super::keybinding_metadata::encode)
                     .map(event::Payload::ResolvedKeybindsPayload),
             }),
+            Event::PluginKeyRouting(routing) => {
+                let routing = match routing {
+                    PluginKeyRouting::Pane => ProtobufPluginKeyRouting::Pane,
+                    PluginKeyRouting::Popup => ProtobufPluginKeyRouting::Popup,
+                    PluginKeyRouting::CapturingPopup => ProtobufPluginKeyRouting::CapturingPopup,
+                };
+                Ok(ProtobufEvent {
+                    name: ProtobufEventType::PluginKeyRoutingChanged as i32,
+                    payload: Some(event::Payload::PluginKeyRoutingPayload(routing as i32)),
+                })
+            },
             Event::InitialKeybinds(keybinds) => {
                 let protobuf_keybinds = keybinds_to_protobuf(keybinds);
                 Ok(ProtobufEvent {
@@ -2929,6 +2968,7 @@ impl TryFrom<ProtobufEventType> for EventType {
             ProtobufEventType::GlobalAttentionUpdate => EventType::GlobalAttentionUpdate,
             ProtobufEventType::SessionHistoryUpdate => EventType::SessionHistoryUpdate,
             ProtobufEventType::RemoteConnectionsUpdate => EventType::RemoteConnectionsUpdate,
+            ProtobufEventType::RemoteOperationResult => EventType::RemoteOperationResult,
             ProtobufEventType::PluginSettingsEntries => EventType::PluginSettingsEntries,
             ProtobufEventType::Diagnostics => EventType::Diagnostics,
             ProtobufEventType::PluginApiTrace => EventType::PluginApiTrace,
@@ -2939,6 +2979,7 @@ impl TryFrom<ProtobufEventType> for EventType {
             ProtobufEventType::HighlightClicked => EventType::HighlightClicked,
             ProtobufEventType::InitialKeybinds => EventType::InitialKeybinds,
             ProtobufEventType::ResolvedKeybinds => EventType::ResolvedKeybinds,
+            ProtobufEventType::PluginKeyRoutingChanged => EventType::PluginKeyRouting,
             ProtobufEventType::HostTerminalThemeChanged => EventType::HostTerminalThemeChanged,
             ProtobufEventType::HintText => EventType::HintText,
             ProtobufEventType::ActivePaneScroll => EventType::ActivePaneScroll,
@@ -3008,6 +3049,7 @@ impl TryFrom<EventType> for ProtobufEventType {
             EventType::GlobalAttentionUpdate => ProtobufEventType::GlobalAttentionUpdate,
             EventType::SessionHistoryUpdate => ProtobufEventType::SessionHistoryUpdate,
             EventType::RemoteConnectionsUpdate => ProtobufEventType::RemoteConnectionsUpdate,
+            EventType::RemoteOperationResult => ProtobufEventType::RemoteOperationResult,
             EventType::PluginSettingsEntries => ProtobufEventType::PluginSettingsEntries,
             EventType::Diagnostics => ProtobufEventType::Diagnostics,
             EventType::PluginApiTrace => ProtobufEventType::PluginApiTrace,
@@ -3018,6 +3060,7 @@ impl TryFrom<EventType> for ProtobufEventType {
             EventType::HighlightClicked => ProtobufEventType::HighlightClicked,
             EventType::InitialKeybinds => ProtobufEventType::InitialKeybinds,
             EventType::ResolvedKeybinds => ProtobufEventType::ResolvedKeybinds,
+            EventType::PluginKeyRouting => ProtobufEventType::PluginKeyRoutingChanged,
             EventType::HostTerminalThemeChanged => ProtobufEventType::HostTerminalThemeChanged,
             EventType::HintText => ProtobufEventType::HintText,
             EventType::ActivePaneScroll => ProtobufEventType::ActivePaneScroll,
@@ -5597,6 +5640,23 @@ fn contextual_resolved_keybinds_preserve_the_target_parsers_complete_actions_and
 }
 
 #[test]
+fn plugin_key_routing_survives_the_wire_path() {
+    use prost::Message;
+    for routing in [
+        PluginKeyRouting::Pane,
+        PluginKeyRouting::Popup,
+        PluginKeyRouting::CapturingPopup,
+    ] {
+        let original = Event::PluginKeyRouting(routing);
+        let protobuf: ProtobufEvent = original.clone().try_into().unwrap();
+        assert_eq!(
+            event_from_protobuf_bytes(&protobuf.encode_to_vec()).unwrap(),
+            original
+        );
+    }
+}
+
+#[test]
 fn contextual_resolved_keybinds_distinguish_empty_unavailable_and_malformed_metadata() {
     use prost::Message;
     for original in [
@@ -5736,6 +5796,39 @@ fn contextual_client_timer_wire_preserves_precision_and_is_distinct_from_legacy_
         legacy.payload,
         Some(event::Payload::TimerPayload(_))
     ));
+}
+
+#[test]
+fn remote_operation_result_wire_preserves_the_request_id() {
+    use crate::remote::RemoteOperationResult;
+    use prost::Message;
+
+    let payload = br#"{"request_id":"00000000-0000-4000-8000-000000000123","ok":false,"message":"SSH fixture failed"}"#;
+    // Event type 78 and a length-delimited payload at field 70.
+    let mut bytes = vec![0x08, 78, 0xb2, 0x04, payload.len().try_into().unwrap()];
+    bytes.extend_from_slice(payload);
+    let result = RemoteOperationResult {
+        request_id: "00000000-0000-4000-8000-000000000123".parse().unwrap(),
+        ok: false,
+        message: "SSH fixture failed".to_owned(),
+    };
+    let decoded = ProtobufEvent::decode(bytes.as_slice()).unwrap();
+    assert_eq!(
+        Event::try_from(decoded).unwrap(),
+        Event::RemoteOperationResult(result.clone())
+    );
+    let encoded = ProtobufEvent::try_from(Event::RemoteOperationResult(result)).unwrap();
+    assert_eq!(encoded.encode_to_vec(), bytes);
+
+    let event_type = EventType::RemoteOperationResult;
+    assert_eq!(
+        ProtobufEventType::try_from(event_type).unwrap(),
+        ProtobufEventType::RemoteOperationResult
+    );
+    assert_eq!(
+        EventType::try_from(ProtobufEventType::RemoteOperationResult).unwrap(),
+        event_type
+    );
 }
 
 #[cfg(test)]

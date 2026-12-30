@@ -1,6 +1,7 @@
-use tessera_utils::data::{BareKey, InputMode, KeyWithModifier};
+use tessera_utils::data::{InputMode, KeyWithModifier, PluginKeyRouting};
 use tessera_utils::input::actions::Action;
-use tessera_utils::input::keybinds::Keybinds;
+use tessera_utils::input::keybinds::{popup_ignores_action, writes_to_popup, Keybinds};
+use tessera_utils::input::sidebar_keys;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupScroll {
@@ -33,20 +34,10 @@ const POPUP_HALF_PAGE_LINES: usize = 5;
 const POPUP_PAGE_LINES: usize = 10;
 const POPUP_EDGE_LINES: usize = 1000;
 
-fn is_text_entry_mode(input_mode: &InputMode) -> bool {
-    matches!(
-        input_mode,
-        InputMode::RenamePane
-            | InputMode::RenameTab
-            | InputMode::RenameSession
-            | InputMode::EnterSearch
-    )
-}
-
 pub(crate) fn popup_action_rule(action: &Action) -> PopupActionRule {
     use PopupActionRule::*;
     match action {
-        Action::Write { .. } | Action::WriteChars { .. } => ToPopup,
+        action if writes_to_popup(action) => ToPopup,
         Action::ScrollUp | Action::ScrollUpAt { .. } => ScrollPopup(PopupScroll::Up(1)),
         Action::ScrollDown | Action::ScrollDownAt { .. } => ScrollPopup(PopupScroll::Down(1)),
         Action::HalfPageScrollUp => ScrollPopup(PopupScroll::Up(POPUP_HALF_PAGE_LINES)),
@@ -56,43 +47,7 @@ pub(crate) fn popup_action_rule(action: &Action) -> PopupActionRule {
         Action::ScrollToTop => ScrollPopup(PopupScroll::Up(POPUP_EDGE_LINES)),
         Action::ScrollToBottom => ScrollPopup(PopupScroll::Down(POPUP_EDGE_LINES)),
         Action::CloseFocus => ClosePopup,
-        Action::SearchInput { .. }
-        | Action::Search { .. }
-        | Action::SearchToggleOption { .. }
-        | Action::EditScrollback { .. }
-        | Action::ScrollToPreviousPrompt
-        | Action::ScrollToNextPrompt
-        | Action::SelectCommandAtScrollPosition
-        | Action::CopyLastCommandOutput
-        | Action::ClearScreen
-        | Action::Copy
-        | Action::Paste { pane_id: None, .. }
-        | Action::DumpScreen { pane_id: None, .. }
-        | Action::ToggleFocusFullscreen
-        | Action::ToggleFocusNoUiFullscreen
-        | Action::TogglePaneEmbedOrFloating
-        | Action::TogglePanePinned
-        | Action::ToggleMirrorResize
-        | Action::Resize { .. }
-        | Action::MovePane { .. }
-        | Action::MovePaneBackwards
-        | Action::MoveTab { .. }
-        | Action::BreakPane
-        | Action::BreakPaneRight
-        | Action::BreakPaneLeft
-        | Action::PaneNameInput { .. }
-        | Action::UndoRenamePane
-        | Action::TabNameInput { .. }
-        | Action::UndoRenameTab
-        | Action::SessionNameInput { .. }
-        | Action::UndoRenameSession
-        | Action::TogglePaneInGroup
-        | Action::ToggleGroupMarking => Ignore,
-        Action::SwitchToMode { input_mode } | Action::SwitchModeForAllClients { input_mode }
-            if is_text_entry_mode(input_mode) =>
-        {
-            Ignore
-        },
+        action if popup_ignores_action(action) => Ignore,
         Action::SkipConfirm { action } => popup_action_rule(action),
         _ => Underneath,
     }
@@ -108,10 +63,6 @@ fn key_to_popup(
         raw_bytes,
         is_kitty_keyboard_protocol,
     }
-}
-
-fn always_reaches_popup(key: &KeyWithModifier) -> bool {
-    key.has_no_modifiers() && matches!(key.bare_key, BareKey::Esc | BareKey::Enter)
 }
 
 pub(crate) fn key_actions_with_popup_open(
@@ -183,9 +134,12 @@ pub(crate) fn key_dispatch(
         has_focused_popup,
         popup_takes_all_keys,
     } = state;
-    if has_focused_popup
-        && (in_key_passthrough || popup_takes_all_keys || always_reaches_popup(key))
-    {
+    let routing = if popup_takes_all_keys {
+        PluginKeyRouting::CapturingPopup
+    } else {
+        PluginKeyRouting::Popup
+    };
+    if has_focused_popup && (in_key_passthrough || routing.captures_key(key)) {
         return vec![key_to_popup(key, raw_bytes, is_kitty_keyboard_protocol)];
     }
     let actions = actions_for_key(
@@ -225,15 +179,14 @@ pub(crate) fn contextual_help_paging_key(
         && !has_focused_popup
         && !live_view_capture
         && keybinds.get_actions_for_key_in_mode(mode, key).is_none()
-        && [BareKey::PageDown, BareKey::PageUp]
-            .iter()
-            .any(|bare| *key == KeyWithModifier::new(*bare).with_alt_modifier())
+        && sidebar_keys::is_help_paging_key(key)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use tessera_utils::data::BareKey;
 
     fn key(c: char) -> KeyWithModifier {
         KeyWithModifier::new(BareKey::Char(c))

@@ -724,10 +724,8 @@ impl Pane for TerminalPane {
     fn render_terminal_title(&mut self, input_mode: InputMode, hostname: Option<&str>) -> String {
         let pane_title = if self.pane_name.is_empty() && input_mode == InputMode::RenamePane {
             "Enter name..."
-        } else if self.pane_name.is_empty() {
-            self.grid.title.as_deref().unwrap_or("")
         } else {
-            self.pane_name.as_str()
+            self.display_name().unwrap_or_default()
         };
         make_terminal_title(pane_title, hostname)
     }
@@ -1291,8 +1289,11 @@ impl Pane for TerminalPane {
         self.notification_end = Some(waiter);
         None
     }
-    fn set_title(&mut self, title: String) {
-        if self.pane_name.update_from_layout(&title) {
+    fn set_title(&mut self, title: String, name_follows_layout: bool) {
+        if self
+            .pane_name
+            .update_from_layout(&title, name_follows_layout)
+        {
             self.set_should_render(true);
         }
         self.pane_title = title;
@@ -1302,15 +1303,7 @@ impl Pane for TerminalPane {
         self.set_should_render(true);
     }
     fn current_title(&self) -> String {
-        if self.pane_name.is_empty() {
-            self.grid
-                .title
-                .as_deref()
-                .unwrap_or(&self.pane_title)
-                .into()
-        } else {
-            self.pane_name.as_str().to_owned()
-        }
+        self.display_name().unwrap_or(&self.pane_title).to_owned()
     }
     fn stack_list_entry_label(&self) -> String {
         match self.attention_marker_text() {
@@ -1573,6 +1566,16 @@ impl Pane for TerminalPane {
 }
 
 impl TerminalPane {
+    fn display_name(&self) -> Option<&str> {
+        let name = (!self.pane_name.is_empty()).then(|| self.pane_name.as_str());
+        let application_title = self.grid.title.as_deref();
+        if self.pane_name.is_generated() {
+            application_title.or(name)
+        } else {
+            name.or(application_title)
+        }
+    }
+
     fn title_with_bell_indicator(&self, title: String) -> String {
         if self.has_bell_notification && !self.attention_markers_enabled {
             format!("{} [!]", title)

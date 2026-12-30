@@ -1,10 +1,15 @@
 use crate::attention::sanitize_display_text;
 use crate::data::PaneId;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 pub const MAX_REMOTE_TEXT_CHARS: usize = 512;
 pub const MAX_REMOTE_SESSIONS: usize = 256;
 pub const MAX_REMOTE_ITEMS_PER_SESSION: usize = 512;
+pub const STALE_SSH_SELECTION: &str =
+    "SSH selection is stale. Open Remote machines to refresh, then select the workspace again.";
+pub const SSH_DISCOVERY_REQUIRES_UPGRADE: &str =
+    "Sessions attach requires an updated Tessera on both machines. Use Remote machines to attach by exact name.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
 pub struct RemoteHost {
@@ -129,6 +134,8 @@ impl RemoteSessionSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub struct RemoteSessionSummary {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub tab_count: usize,
     pub pane_count: usize,
     pub connected_clients: usize,
@@ -162,18 +169,23 @@ pub struct RemoteServerInfo {
 pub struct RemoteConnections {
     pub servers: Vec<RemoteServerInfo>,
     pub notice: Option<String>,
-    #[serde(default)]
-    pub outcome: Option<RemoteOutcome>,
-    #[serde(default)]
-    pub test_result: Option<RemoteOutcome>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub struct RemoteOutcome {
-    pub id: u64,
-    pub url: String,
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RemoteOperationResult {
+    pub request_id: Uuid,
     pub ok: bool,
     pub message: String,
+}
+
+impl RemoteOperationResult {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn from_json(json: &str) -> Option<Self> {
+        serde_json::from_str(json).ok()
+    }
 }
 
 impl RemoteConnections {
@@ -222,9 +234,11 @@ pub enum RemoteCommand {
     Refresh,
     AddServer {
         alias: String,
+        request_id: Uuid,
     },
     TestServer {
         url: String,
+        request_id: Uuid,
     },
     ForgetServer {
         url: String,
@@ -247,6 +261,22 @@ impl RemoteCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_form_commands_preserve_request_ids_in_json() {
+        for command in [
+            RemoteCommand::AddServer {
+                alias: "fixture".to_owned(),
+                request_id: Uuid::new_v4(),
+            },
+            RemoteCommand::TestServer {
+                url: "ssh://fixture".to_owned(),
+                request_id: Uuid::new_v4(),
+            },
+        ] {
+            assert_eq!(RemoteCommand::from_json(&command.to_json()), Some(command));
+        }
+    }
 
     #[test]
     fn session_urls_escape_the_session_name() {

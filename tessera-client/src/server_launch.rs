@@ -3,7 +3,9 @@ use std::env::current_exe;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use tessera_utils::worktrees::WorktreeHandoffDeadline;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchStyle {
@@ -81,6 +83,80 @@ pub fn spawn_server(socket_path: &Path, debug: bool) -> io::Result<()> {
     let mut launch = ServerLaunch::new(current_exe()?.into_os_string(), socket_path);
     launch.debug = debug;
     spawn_server_with(&launch)
+}
+
+pub(crate) fn spawn_worktree_server(
+    socket_path: &Path,
+    debug: bool,
+    deadline: WorktreeHandoffDeadline,
+) -> io::Result<Child> {
+    // Do not start a server when there is no longer time for Git cleanup.
+    deadline.git_deadline()?;
+    let mut launch = ServerLaunch::new(current_exe()?.into_os_string(), socket_path);
+    launch.debug = debug;
+    let mut cmd = launch.command();
+    cmd.arg("--managed-startup-cutoff-ms")
+        .arg(deadline.0.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe and this does not access parent state.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    }
+    #[cfg(windows)]
+    let _withheld = WithheldStdio::new();
+    cmd.spawn()
+}
+
+pub(crate) fn stop_worktree_server(mut child: Child, _deadline: WorktreeHandoffDeadline) {
+    #[cfg(unix)]
+    {
+        // SAFETY: setsid assigned this group to the owned, unreaped child.
+        // Git startup queries join the same group, including if the server is paused.
+        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    }
+    #[cfg(windows)]
+    {
+        // Give the server's Git job time to finish after an early IPC failure.
+        if wait_for_worktree_server(&mut child, _deadline.remaining().unwrap_or_default()) {
+            return;
+        }
+    }
+    let _ = child.kill();
+    if !wait_for_worktree_server(&mut child, Duration::from_millis(250)) {
+        reap_worktree_server(child);
+    }
+}
+
+pub(crate) fn reap_worktree_server(mut child: Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
+fn wait_for_worktree_server(child: &mut Child, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    loop {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(20)));
+    }
 }
 
 pub fn spawn_server_with(launch: &ServerLaunch) -> io::Result<()> {

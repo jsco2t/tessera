@@ -3,7 +3,8 @@ use std::{path::PathBuf, process, time::Duration};
 
 use tessera_client::session_resolution::{self, AttachTarget, Resolved};
 use tessera_client::{
-    os_input_output::get_client_os_input, start_client as start_client_impl, ClientInfo,
+    exit_after_worktree_handoff_error, os_input_output::get_client_os_input,
+    run_worktree_handoff_step, start_client as start_client_impl, ClientInfo,
 };
 
 use tessera_utils::sessions::{
@@ -24,6 +25,7 @@ use tessera_utils::{
         options::Options,
     },
     setup::Setup,
+    worktrees::WorktreeHandoffDeadline,
 };
 
 pub(crate) use tessera_utils::sessions::list_sessions;
@@ -143,11 +145,18 @@ fn get_os_input<OsInputOutput>(
     }
 }
 
-pub(crate) fn start_server(path: PathBuf, debug: bool) {
+pub(crate) fn start_server(path: PathBuf, debug: bool, managed_cutoff_ms: Option<u64>) {
     // Set instance-wide debug mode
     tessera_utils::consts::DEBUG_MODE.set(debug).unwrap();
     let os_input = get_os_input(get_server_os_input);
-    start_server_impl(Box::new(os_input), path);
+    match managed_cutoff_ms {
+        Some(cutoff) => tessera_server::start_managed_server(
+            Box::new(os_input),
+            path,
+            tessera_utils::worktrees::WorktreeHandoffDeadline(cutoff),
+        ),
+        None => start_server_impl(Box::new(os_input), path),
+    }
 }
 
 pub(crate) fn set_keybinding_preset(opts: &CliArgs, preset: &str) -> Result<String, String> {
@@ -503,16 +512,33 @@ fn run_client(opts: CliArgs, mut ssh_attach: Option<(String, Option<PaneId>)>) {
         opts.managed_worktree_id = reconnect_to_session
             .as_ref()
             .and_then(|target| target.managed_worktree_id.clone());
+        let handoff_deadline = opts.managed_worktree_id.as_ref().map(|_| {
+            WorktreeHandoffDeadline::start().unwrap_or_else(|error| {
+                exit_after_worktree_handoff_error(&os_input, &config_options, error.to_string())
+            })
+        });
         if let Some(reconnect_to_session) = &reconnect_to_session {
             // this is integration code to make session reconnects work with this existing,
             // untested and pretty involved function
             //
             // ideally, we should write tests for this whole function and refctor it
-            reload_config_from_disk(
-                &mut config_without_layout,
-                &mut config_options_without_layout,
-                &opts,
-            );
+            let reloaded = if let Some(deadline) = handoff_deadline {
+                let reload_args = opts.clone();
+                run_worktree_handoff_step(deadline, move || reload_config_from_disk(&reload_args))
+                    .unwrap_or_else(|error| {
+                        exit_after_worktree_handoff_error(
+                            &os_input,
+                            &config_options,
+                            format!("Could not reload the configuration: {error}"),
+                        )
+                    })
+            } else {
+                reload_config_from_disk(&opts)
+            };
+            if let Some((reloaded_config, reloaded_options)) = reloaded {
+                config_without_layout = reloaded_config;
+                config_options_without_layout = reloaded_options;
+            }
             if reconnect_to_session.name.is_some() {
                 opts.command = Some(Command::Sessions(Sessions::Attach {
                     args: AttachArgs {
@@ -542,17 +568,14 @@ fn run_client(opts: CliArgs, mut ssh_attach: Option<(String, Option<PaneId>)>) {
             .as_ref()
             .and_then(|r| r.switch_context.clone());
 
-        if let Some(target) = reconnect_to_session
-            .as_ref()
-            .filter(|target| target.managed_worktree_id.is_some())
-        {
+        if let (Some(target), Some(deadline)) = (&reconnect_to_session, handoff_deadline) {
             let client = ClientInfo::New(
                 target.name.clone().unwrap_or_default(),
                 target.layout.clone(),
                 target.cwd.clone(),
                 None,
             );
-            reconnect_to_session = tessera_client::start_client_with_history(
+            reconnect_to_session = tessera_client::start_client_with_history_and_deadline(
                 Box::new(os_input),
                 opts,
                 config,
@@ -567,7 +590,7 @@ fn run_client(opts: CliArgs, mut ssh_attach: Option<(String, Option<PaneId>)>) {
                     is_a_reconnect: true,
                     start_detached_and_exit: false,
                 },
-                &mut previous_sessions,
+                (&mut previous_sessions, Some(deadline)),
             );
             if reconnect_to_session.is_none() {
                 break;
@@ -584,10 +607,6 @@ fn run_client(opts: CliArgs, mut ssh_attach: Option<(String, Option<PaneId>)>) {
             create_background,
         })) = opts.command.clone()
         {
-            if args.remote_pane.is_some() || args.remote_registry.is_some() {
-                eprintln!("Remote attach options require an SSH target.");
-                process::exit(2);
-            }
             should_create_detached = create_background;
 
             let Resolved {
@@ -852,20 +871,19 @@ pub(crate) fn watch_session(session_name: Option<String>, opts: CliArgs) {
     );
 }
 
-fn reload_config_from_disk(
-    config_without_layout: &mut Config,
-    config_options_without_layout: &mut Options,
-    opts: &CliArgs,
-) {
+fn reload_config_from_disk(opts: &CliArgs) -> Option<(Config, Options)> {
     match Setup::from_cli_args(opts) {
         Ok((_, _, _, reloaded_config_without_layout, reloaded_config_options_without_layout)) => {
-            *config_without_layout = reloaded_config_without_layout;
-            *config_options_without_layout = reloaded_config_options_without_layout;
+            Some((
+                reloaded_config_without_layout,
+                reloaded_config_options_without_layout,
+            ))
         },
         Err(e) => {
             log::error!("Failed to reload config: {}", e);
+            None
         },
-    };
+    }
 }
 
 pub fn get_config_options_from_cli_args(opts: &CliArgs) -> Result<Options, String> {

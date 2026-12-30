@@ -820,7 +820,7 @@ impl MockScreen {
             plugin_thread: None,
             pty_writer_thread: None,
             background_jobs_thread: None,
-            checkout_worker: None,
+            worktree_worker: None,
             session_configuration: self.session_metadata.session_configuration.clone(),
             current_input_modes: self.session_metadata.current_input_modes.clone(),
 
@@ -886,7 +886,7 @@ impl MockScreen {
             plugin_thread: None,
             pty_writer_thread: None,
             background_jobs_thread: None,
-            checkout_worker: None,
+            worktree_worker: None,
             session_configuration: Default::default(),
             current_input_modes: HashMap::new(),
 
@@ -11542,6 +11542,297 @@ fn detaching_client_grows_vacated_tab_back() {
 }
 
 #[test]
+fn closing_empty_tab_waits_for_pending_layout_focus() {
+    let mut mock = MockScreen::new(Size { cols: 80, rows: 20 });
+    let screen_thread = mock.run(None, vec![]);
+    let client_id = mock.main_client_id;
+    let send = |instruction| mock.to_screen.send(instruction).unwrap();
+    let tabs = || {
+        let (response_channel, response) = crossbeam::channel::bounded(1);
+        send(ScreenInstruction::ListTabs {
+            client_id,
+            response_channel,
+        });
+        response.recv_timeout(Duration::from_secs(5)).unwrap()
+    };
+    for name in ["Still pending", "Focus target"] {
+        send(ScreenInstruction::NewTab(
+            None,
+            None,
+            Some(TiledPaneLayout::default()),
+            vec![],
+            Some(name.to_owned()),
+            (Some(vec![]), Some(vec![])),
+            None,
+            false,
+            false,
+            false,
+            client_id,
+            None,
+        ));
+    }
+    let apply_layout = |id, focus| {
+        send(ScreenInstruction::ApplyLayout(
+            TiledPaneLayout::default(),
+            vec![],
+            vec![(id as u32, None)],
+            vec![],
+            HashMap::new(),
+            id,
+            focus,
+            client_id,
+            None,
+            None,
+        ));
+    };
+    apply_layout(2, true);
+    send(ScreenInstruction::ClosePane(
+        PaneId::Terminal(0),
+        None,
+        None,
+        Some(0),
+    ));
+    send(ScreenInstruction::RenderToClients);
+    let before = tabs();
+
+    apply_layout(1, false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let after = loop {
+        let current = tabs();
+        if current.len() == 2 || std::time::Instant::now() >= deadline {
+            break current;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    mock.teardown(vec![screen_thread]);
+
+    assert_eq!(
+        before.len(),
+        3,
+        "tab positions remain stable while focus is queued"
+    );
+    assert_eq!(
+        after.len(),
+        2,
+        "applying the final layout closes the empty tab"
+    );
+    assert!(
+        after
+            .iter()
+            .any(|tab| tab.name == "Focus target" && tab.active),
+        "deferred focus reaches its original destination: {after:?}",
+    );
+}
+
+#[test]
+fn closing_last_pane_does_not_discard_an_in_flight_layout_override() {
+    let mut mock = MockScreen::new(Size { cols: 80, rows: 20 });
+    let plugin = mock.plugin_receiver.take().unwrap();
+    let screen_thread = mock.run(None, vec![]);
+    let client_id = mock.main_client_id;
+    let send = |instruction| mock.to_screen.send(instruction).unwrap();
+
+    send(ScreenInstruction::OverrideLayout(
+        None,
+        None,
+        vec![tessera_utils::input::layout::TabLayoutInfo {
+            tab_index: 0,
+            tab_name: None,
+            tiled_layout: TiledPaneLayout::default(),
+            floating_layouts: vec![],
+            swap_tiled_layouts: None,
+            swap_floating_layouts: None,
+        }],
+        false,
+        false,
+        true,
+        client_id,
+        None,
+    ));
+    let (targets, settings) = loop {
+        let (instruction, _) = plugin.recv_timeout(Duration::from_secs(5)).unwrap();
+        if let PluginInstruction::OverrideLayout(_, _, targets, settings, _, _) = instruction {
+            break (targets, settings);
+        }
+    };
+    let target = &targets[0];
+    send(ScreenInstruction::ClosePane(
+        PaneId::Terminal(0),
+        None,
+        None,
+        Some(0),
+    ));
+    send(ScreenInstruction::RenderToClients);
+    let (response_channel, response) = crossbeam::channel::bounded(1);
+    send(ScreenInstruction::ListTabs {
+        client_id,
+        response_channel,
+    });
+    let before = response.recv_timeout(Duration::from_secs(5)).unwrap();
+    send(ScreenInstruction::OverrideLayoutComplete(
+        vec![crate::screen::TabOverrideResult {
+            tab_id: target.tab_id,
+            tab_name: None,
+            tiled_layout: target.layout.tiled_layout.clone(),
+            floating_layouts: vec![],
+            swap_tiled_layouts: None,
+            swap_floating_layouts: None,
+            new_terminal_pids: vec![(7, None)],
+            new_floating_pane_pids: vec![],
+            plugin_ids: HashMap::new(),
+        }],
+        settings,
+        client_id,
+        None,
+    ));
+    let (response_channel, response) = crossbeam::channel::bounded(1);
+    send(ScreenInstruction::ListPanes {
+        show_all: true,
+        response_channel,
+    });
+    let panes = response.recv_timeout(Duration::from_secs(5)).unwrap();
+    mock.teardown(vec![screen_thread]);
+
+    assert_eq!(before.len(), 1, "the override still owns its tab");
+    assert_eq!(panes.len(), 1, "the replacement pane keeps the tab alive");
+    assert_eq!(panes[0].tab_id, target.tab_id);
+    assert_eq!(panes[0].pane_info.id, 7);
+}
+
+#[test]
+fn final_tab_shutdown_waits_for_notifications_from_buffered_exits() {
+    assert_buffered_exits_notify_before_shutdown(
+        ScreenInstruction::ClosePane(PaneId::Terminal(7), None, None, Some(0)),
+        false,
+    );
+}
+
+#[test]
+fn final_tab_shutdown_waits_for_a_buffered_targeted_close() {
+    assert_buffered_exits_notify_before_shutdown(
+        ScreenInstruction::CloseFocusWithPaneId(PaneId::Terminal(7), None),
+        false,
+    );
+}
+
+#[test]
+fn final_tab_shutdown_waits_for_a_buffered_held_pane_close() {
+    assert_buffered_exits_notify_before_shutdown(
+        ScreenInstruction::WriteToPaneId(vec![3], PaneId::Terminal(7), None),
+        true,
+    );
+}
+
+fn assert_buffered_exits_notify_before_shutdown(second_close: ScreenInstruction, held: bool) {
+    let mut mock = MockScreen::new(Size { cols: 80, rows: 20 });
+    let server = mock.server_receiver.take().unwrap();
+    let screen_thread = mock.run(None, vec![]);
+    let client_id = mock.main_client_id;
+    let send = |instruction| mock.to_screen.send(instruction).unwrap();
+    send(ScreenInstruction::NewTab(
+        None,
+        None,
+        Some(TiledPaneLayout::default()),
+        vec![],
+        None,
+        (Some(vec![]), Some(vec![])),
+        None,
+        false,
+        false,
+        false,
+        client_id,
+        None,
+    ));
+    send(ScreenInstruction::ApplyLayout(
+        TiledPaneLayout::default(),
+        vec![],
+        vec![(7, None)],
+        vec![],
+        HashMap::new(),
+        1,
+        false,
+        client_id,
+        None,
+        None,
+    ));
+    if held {
+        send(ScreenInstruction::HoldPane(
+            PaneId::Terminal(7),
+            Some(1),
+            RunCommand::default(),
+        ));
+    }
+    let subscriber = 100;
+    let final_pane = tessera_utils::data::PaneId::Terminal(7);
+    send(ScreenInstruction::SubscribeToPaneRenders {
+        client_id: subscriber,
+        pane_ids: vec![final_pane],
+        scrollback: None,
+        ansi: false,
+    });
+    let (response_channel, response) = crossbeam::channel::bounded(1);
+    send(ScreenInstruction::ListPanes {
+        show_all: true,
+        response_channel,
+    });
+    response.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let (response_channel, response) = crossbeam::channel::bounded(0);
+    send(ScreenInstruction::ListPanes {
+        show_all: true,
+        response_channel,
+    });
+    send(ScreenInstruction::ClosePane(
+        PaneId::Terminal(0),
+        None,
+        None,
+        Some(0),
+    ));
+    send(second_close);
+    let (response_channel, after_exits) = crossbeam::channel::bounded(1);
+    send(ScreenInstruction::ListPanes {
+        show_all: true,
+        response_channel,
+    });
+
+    // Both exits are already queued when Screen handles the first. Keep the
+    // subscriber's output blocked so a shutdown that overtakes it is observable.
+    let messages = mock.os_input.server_to_client_messages.lock().unwrap();
+    response.recv_timeout(Duration::from_secs(5)).unwrap();
+    let panes = after_exits.recv_timeout(Duration::from_secs(5)).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_millis(250);
+    let shut_down_before_notification = std::iter::from_fn(|| {
+        server
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .ok()
+    })
+    .any(|(instruction, _)| matches!(instruction, ServerInstruction::Render(None)));
+    drop(messages);
+    mock.teardown(vec![screen_thread]);
+
+    assert!(panes.is_empty(), "both last panes were removed");
+    assert!(
+        !shut_down_before_notification,
+        "shutdown overtook the later pane notification"
+    );
+    assert!(
+        server
+            .try_iter()
+            .any(|(instruction, _)| matches!(instruction, ServerInstruction::Render(None))),
+        "closure still shuts down the empty session"
+    );
+    assert!(
+        mock.os_input.server_to_client_messages.lock().unwrap()[&subscriber]
+            .iter()
+            .any(|message| matches!(
+                message,
+                ServerToClientMsg::SubscribedPaneClosed { pane_id } if *pane_id == final_pane
+            )),
+        "the last pane's subscriber receives its closure",
+    );
+}
+
+#[test]
 fn closing_a_tab_resizes_the_tab_it_returns_to() {
     let initial_size = Size {
         cols: 200,
@@ -14821,6 +15112,27 @@ fn completion_and_receiver() -> (
     (crate::route::NotificationEnd::new(sender), receiver)
 }
 
+#[test]
+fn rename_by_id_reports_when_the_selected_tab_is_gone() {
+    let mut mock = MockScreen::new(Size { cols: 80, rows: 24 });
+    let screen_thread = mock.run(None, vec![]);
+    let (completion, receiver) = completion_and_receiver();
+    mock.to_screen
+        .send(ScreenInstruction::RenameTabWithId(
+            42,
+            b"stale rename".to_vec(),
+            Some(completion),
+        ))
+        .unwrap();
+    let result = crate::route::wait_for_action_completion(receiver, "RenameTabWithId", false);
+    mock.teardown(vec![screen_thread]);
+
+    assert_eq!(result.exit_status, Some(1));
+    assert!(result
+        .error_message
+        .is_some_and(|message| message.contains("42")));
+}
+
 fn send_new_pane_and_collect_result(
     size: Size,
     pid: u32,
@@ -16635,7 +16947,7 @@ impl MockScreenWithPrompt {
             .any(|instruction| {
                 matches!(
                     instruction,
-                    ServerInstruction::PopupStateChanged(1, true, _)
+                    ServerInstruction::PopupStateChanged(1, true, _, _)
                 )
             });
         assert!(popup_was_open, "the prompt popup was opened for the client");
@@ -16838,6 +17150,109 @@ fn a_delayed_clipboard_popup_cannot_open_for_a_newer_copy() {
     assert!(screen.tabs[&1].has_popup_plugin(78));
 }
 
+#[test]
+fn an_expired_clipboard_notice_is_rejected_at_each_popup_boundary() {
+    let (mut screen, plugin_receiver) = screen_capturing_plugin_instructions();
+    screen.start_clipboard_copy_notice(1, crate::tab::ClipboardCopyCompletion::Dispatched);
+    let (caller, tab_id, deadline) = screen.clipboard_notice_requests.get_mut(&1).unwrap();
+    let (caller, tab_id) = (*caller, *tab_id);
+    // Simulate time passing after a command notice was admitted but before
+    // its completion, prompt open, or popup attachment is handled.
+    *deadline = Some(std::time::Instant::now() - Duration::from_millis(1));
+    plugin_receiver.try_iter().for_each(drop);
+
+    screen.show_clipboard_copy_notice(caller, "Copied to clipboard");
+    let location = RunPluginOrAlias::from_url("tessera:prompt", &None, None, None).unwrap();
+    screen.open_prompt_popup(
+        caller,
+        1,
+        None,
+        location.clone(),
+        None,
+        crate::tab::PopupBehavior::info(),
+    );
+    screen
+        .add_popup(
+            77,
+            crate::screen::popups::PopupTarget {
+                client_id: 1,
+                tab_id,
+                anchor_pane: None,
+            },
+            location,
+            crate::tab::PopupGeometry {
+                placement: crate::tab::PopupPlacement::Corner(
+                    tessera_utils::data::PopupCorner::TopRight,
+                ),
+                size: Size { rows: 3, cols: 24 },
+            },
+            crate::tab::PopupBehavior {
+                clipboard_notice: Some(caller),
+                ..crate::tab::PopupBehavior::info()
+            },
+        )
+        .unwrap();
+    let instructions: Vec<_> = plugin_receiver
+        .try_iter()
+        .map(|(instruction, _)| instruction)
+        .collect();
+    assert!(!instructions.iter().any(|instruction| matches!(
+        instruction,
+        PluginInstruction::PromptRequest { .. } | PluginInstruction::LoadPopup { .. }
+    )));
+    assert!(instructions
+        .iter()
+        .any(|instruction| matches!(instruction, PluginInstruction::Unload(77))));
+    assert!(!screen.tabs[&tab_id].has_popup_plugin(77));
+}
+
+#[test]
+fn an_attached_clipboard_notice_cannot_first_appear_after_expiry() {
+    let mut expired_popups = vec![];
+    for from_content in [true, false] {
+        let (mut screen, _) = screen_capturing_plugin_instructions();
+        screen.start_clipboard_copy_notice(1, crate::tab::ClipboardCopyCompletion::Dispatched);
+        let (caller, tab_id, _) = screen.clipboard_notice_requests[&1];
+        screen
+            .add_popup(
+                77,
+                crate::screen::popups::PopupTarget {
+                    client_id: 1,
+                    tab_id,
+                    anchor_pane: None,
+                },
+                RunPluginOrAlias::from_url("tessera:prompt", &None, None, None).unwrap(),
+                crate::tab::PopupGeometry {
+                    placement: crate::tab::PopupPlacement::Corner(
+                        tessera_utils::data::PopupCorner::TopRight,
+                    ),
+                    size: Size { rows: 3, cols: 24 },
+                },
+                crate::tab::PopupBehavior {
+                    clipboard_notice: Some(caller),
+                    ..crate::tab::PopupBehavior::info()
+                },
+            )
+            .unwrap();
+        let tab = screen.tabs.get_mut(&tab_id).unwrap();
+        assert!(tab.has_popup_plugin(77));
+        // The popup attached in time, but its first content or fallback
+        // reveal arrived after the notification window.
+        tab.hold_back_popup(
+            77,
+            Some(std::time::Instant::now() - Duration::from_millis(1)),
+        );
+        if from_content {
+            tab.handle_plugin_bytes(77, 1, b"Copied to clipboard".to_vec())
+                .unwrap();
+        } else {
+            screen.reveal_popup(77).unwrap();
+        }
+        expired_popups.push(screen.tabs[&tab_id].has_popup_plugin(77));
+    }
+    assert_eq!(expired_popups, vec![false, false]);
+}
+
 fn loaded_prompt_popup(
     plugin_receiver: &Receiver<(PluginInstruction, ErrorContext)>,
 ) -> (
@@ -16941,6 +17356,8 @@ fn a_plugin_prompt_honours_an_explicit_pane_and_a_notice_takes_no_anchor() {
 
 #[test]
 fn a_popup_asking_for_permissions_reports_its_focus_to_the_server() {
+    use crate::panes::terminal_pane::{BRACKETED_PASTE_BEGIN, BRACKETED_PASTE_END};
+
     let client_id = 1;
     let (mut screen, _plugin_receiver) = screen_capturing_plugin_instructions();
     let (to_server, server_receiver): ChannelWithContext<ServerInstruction> = channels::unbounded();
@@ -16970,7 +17387,7 @@ fn a_popup_asking_for_permissions_reports_its_focus_to_the_server() {
         server_receiver
             .try_iter()
             .filter_map(|(instruction, _)| match instruction {
-                ServerInstruction::PopupStateChanged(1, has_focused_popup, _) => {
+                ServerInstruction::PopupStateChanged(1, has_focused_popup, _, _) => {
                     Some(has_focused_popup)
                 },
                 _ => None,
@@ -16990,6 +17407,18 @@ fn a_popup_asking_for_permissions_reports_its_focus_to_the_server() {
         );
     screen.report_popup_state_for_plugin(42);
     assert_eq!(focus_reports(), vec![true]);
+    for fragment in [BRACKETED_PASTE_BEGIN, b"y", BRACKETED_PASTE_END] {
+        screen
+            .write_client_input(client_id, None, fragment.to_vec(), false, false)
+            .unwrap();
+    }
+    assert!(
+        screen
+            .get_active_tab(client_id)
+            .unwrap()
+            .has_focused_popup_for_client(client_id),
+        "pasted text must leave the permission prompt open"
+    );
     let key = tessera_utils::data::KeyWithModifier::new(tessera_utils::data::BareKey::Char('y'));
     assert!(screen.send_key_to_popup(client_id, key, vec![b'y'], false));
     assert_eq!(focus_reports(), vec![false]);
@@ -18856,6 +19285,117 @@ fn events_mode_change_is_reported_without_a_full_snapshot() {
     assert_eq!(session_events_for(&messages, 100).len(), 1);
 }
 
+#[test]
+fn passive_peer_inventory_reaches_plugins_without_local_activity() {
+    use tessera_utils::data::SessionInfo;
+
+    let (mut screen, _, _) =
+        create_new_screen_with_capture(Size { cols: 80, rows: 20 }, true, true, true, true);
+    let (to_plugin, from_plugin): ChannelWithContext<PluginInstruction> = channels::unbounded();
+    screen
+        .bus
+        .senders
+        .replace_to_plugin(SenderWithContext::new(to_plugin));
+    new_tab(&mut screen, 1, 0);
+    let local = screen.current_session_info().expect("local inventory");
+    let saved = vec![("saved".to_owned(), Duration::from_secs(30))];
+    screen.resurrectable_sessions_cache = saved.iter().cloned().collect();
+    while from_plugin.try_recv().is_ok() {}
+    let peer = SessionInfo::new("peer".to_owned());
+
+    let scan_started = std::time::Instant::now();
+    screen
+        .update_session_infos(
+            BTreeMap::from([(peer.name.clone(), peer.clone())]),
+            BTreeMap::new(),
+            None,
+            scan_started,
+        )
+        .unwrap();
+    let (instruction, _) = from_plugin.try_recv().expect("unsolicited inventory event");
+    let PluginInstruction::Update(events) = instruction else {
+        panic!("expected plugin update, got {instruction:?}");
+    };
+    let [(None, None, Event::SessionUpdate(sessions, resurrectable))] = events.as_slice() else {
+        panic!("expected broadcast session inventory, got {events:?}");
+    };
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions.contains(&local));
+    assert!(sessions.contains(&peer));
+    assert_eq!(resurrectable, &saved);
+
+    let mut older_peer = peer.clone();
+    older_peer.creation_time = Duration::from_secs(10);
+    screen
+        .update_session_infos(
+            BTreeMap::from([(peer.name.clone(), older_peer.clone())]),
+            BTreeMap::new(),
+            None,
+            scan_started + Duration::from_secs(1),
+        )
+        .unwrap();
+    assert!(
+        from_plugin.try_recv().is_err(),
+        "age alone must not cause a repaint"
+    );
+    assert_eq!(screen.peer_sessions_cache.get("peer"), Some(&older_peer));
+
+    screen
+        .update_session_infos(BTreeMap::new(), BTreeMap::new(), None, scan_started)
+        .unwrap();
+    assert!(
+        from_plugin.try_recv().is_err(),
+        "earlier scan must not replace newer inventory"
+    );
+    assert_eq!(screen.peer_sessions_cache.get("peer"), Some(&older_peer));
+
+    let updated = SessionInfo {
+        runtime_id: Some("updated".to_owned()),
+        ..older_peer
+    };
+    screen
+        .update_session_infos(
+            BTreeMap::from([(peer.name, updated.clone())]),
+            BTreeMap::from([("new-saved".to_owned(), Duration::from_secs(7))]),
+            Some((17, 1)),
+            scan_started + Duration::from_secs(2),
+        )
+        .unwrap();
+    let (instruction, _) = from_plugin.try_recv().unwrap();
+    let PluginInstruction::Update(events) = instruction else {
+        panic!("expected plugin update, got {instruction:?}");
+    };
+    let [(None, None, Event::SessionUpdate(sessions, _))] = events.as_slice() else {
+        panic!("an explicit refresh must still broadcast a live change: {events:?}");
+    };
+    assert!(sessions.contains(&updated));
+
+    screen
+        .update_session_infos(
+            BTreeMap::from([("peer".to_owned(), updated.clone())]),
+            BTreeMap::new(),
+            None,
+            scan_started + Duration::from_secs(3),
+        )
+        .unwrap();
+    assert!(from_plugin.try_recv().is_err());
+
+    let saved = vec![("other-saved".to_owned(), Duration::from_secs(8))];
+    screen
+        .update_session_infos(
+            BTreeMap::new(),
+            saved.iter().cloned().collect(),
+            Some((17, 1)),
+            scan_started + Duration::from_millis(2500),
+        )
+        .unwrap();
+    assert_eq!(screen.peer_sessions_cache.get("peer"), Some(&updated));
+    assert_eq!(
+        screen.resurrectable_sessions_cache,
+        saved.into_iter().collect()
+    );
+}
+
 const REPORT_MARKER: &str = "report-marker";
 
 fn terminal_title_in_report(job: &BackgroundJob, terminal_id: u32) -> Option<String> {
@@ -19441,7 +19981,7 @@ fn help_paging_targets_only_visible_owned_help_and_rechecks_custom_bindings() {
     screen
         .get_active_tab_mut(client)
         .unwrap()
-        .hold_back_popup(4401);
+        .hold_back_popup(4401, None);
     assert!(
         !screen.page_contextual_help(client, key.clone(), || true),
         "unrevealed popups cannot steal input"
@@ -20199,7 +20739,7 @@ fn current_session_snapshot_stays_owned_and_fresh_when_advisory_scan_is_stale() 
         second.current_session_info().unwrap(),
     );
     first
-        .update_session_infos(advisory, BTreeMap::new(), None)
+        .update_session_infos(advisory, BTreeMap::new(), None, std::time::Instant::now())
         .unwrap();
     let live = first.current_session_info().unwrap();
     assert_eq!(live.name, "renamed-live");
@@ -20239,18 +20779,244 @@ fn global_rename_requests_nonfocused_hints_without_hidden_bars() {
 }
 
 #[test]
-fn global_rename_hint_uses_exact_pane_and_editable_name_instead_of_shell_title() {
+fn rename_dialogue_keeps_the_inactive_tab_target_and_rejects_stale_answers() {
+    use tessera_utils::prompt::{PromptResult, PromptValue};
+
     let mut screen = create_new_screen(Size { cols: 80, rows: 24 }, true, true);
     new_tab(&mut screen, 1, 0);
     new_tab(&mut screen, 2, 1);
-    screen.rename_pane_targets.insert(1, PaneId::Terminal(1));
-    screen.mode_info.insert(
-        1,
-        ModeInfo {
-            mode: InputMode::RenamePane,
-            ..Default::default()
-        },
-    );
+    screen.tabs.get_mut(&0).unwrap().name = "Background".into();
+    assert_eq!(screen.get_active_tab(1).unwrap().id, 1);
+    let selected_name = screen.get_active_tab(1).unwrap().name.clone();
+
+    let (sender, prompt_receiver): ChannelWithContext<PluginInstruction> = channels::unbounded();
+    screen
+        .bus
+        .senders
+        .replace_to_plugin(SenderWithContext::new(sender));
+    let receive_prompt = || {
+        prompt_receiver
+            .try_iter()
+            .find_map(|(instruction, _)| match instruction {
+                PluginInstruction::PromptRequest {
+                    caller,
+                    owner_client_id: 1,
+                    request,
+                    ..
+                } => {
+                    assert!(request.focused && request.capture_all_keys);
+                    assert_eq!(request.default.as_deref(), Some("Background"));
+                    Some(caller.request_id)
+                },
+                _ => None,
+            })
+            .unwrap()
+    };
+    let answer = || PromptResult::Answered(PromptValue::Text("New name".into()));
+
+    screen.open_tab_rename_dialogue(Some(0), 1, None);
+    let first = receive_prompt();
+    assert_eq!(screen.tabs.get(&0).unwrap().name, "Background");
+    screen
+        .rename_dialogue_answer(1, first, PromptResult::Cancelled)
+        .unwrap();
+    screen.open_tab_rename_dialogue(Some(0), 1, None);
+    let second = receive_prompt();
+
+    screen.rename_dialogue_answer(2, second, answer()).unwrap();
+    screen.rename_dialogue_answer(1, first, answer()).unwrap();
+    assert_eq!(screen.tabs.get(&0).unwrap().name, "Background");
+    screen.rename_dialogue_answer(1, second, answer()).unwrap();
+    screen
+        .rename_dialogue_answer(
+            1,
+            second,
+            PromptResult::Answered(PromptValue::Text("Duplicate answer".into())),
+        )
+        .unwrap();
+    let renamed_tab = screen.tabs.get(&0).unwrap();
+    assert_eq!(renamed_tab.name, "New name");
+    assert_eq!(renamed_tab.prev_name, "Background");
+    assert_eq!(screen.get_active_tab(1).unwrap().name, selected_name);
+}
+
+#[test]
+fn rename_dialogue_can_clear_a_tab_or_pane_name() {
+    use tessera_utils::prompt::{PromptResult, PromptSpec, PromptValue};
+
+    let mut screen = create_new_screen(Size { cols: 80, rows: 24 }, true, true);
+    new_tab(&mut screen, 1, 0);
+    let tab = screen.tabs.get_mut(&0).unwrap();
+    tab.name = "Custom tab".into();
+    let pane_id = PaneId::Terminal(1);
+    let pane = tab.get_pane_with_id_mut(pane_id).unwrap();
+    pane.rename(b"Custom pane".to_vec());
+    pane.handle_pty_bytes(b"\x1b]2;Application title\x07".to_vec());
+
+    let (sender, receiver): ChannelWithContext<PluginInstruction> = channels::unbounded();
+    screen
+        .bus
+        .senders
+        .replace_to_plugin(SenderWithContext::new(sender));
+    let receive_prompt = || {
+        receiver
+            .try_iter()
+            .find_map(|(instruction, _)| match instruction {
+                PluginInstruction::PromptRequest {
+                    caller, request, ..
+                } => Some((caller, request)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let clear = || PromptResult::Answered(PromptValue::Text(String::new()));
+
+    screen.open_tab_rename_dialogue(None, 1, None);
+    let (tab_caller, tab_request) = receive_prompt();
+    screen
+        .rename_dialogue_answer(1, tab_caller.request_id, clear())
+        .unwrap();
+    assert_eq!(screen.tabs[&0].name, "");
+    assert_eq!(screen.tabs[&0].prev_name, "Custom tab");
+
+    screen.open_pane_rename_dialogue(None, 1, None);
+    let (pane_caller, pane_request) = receive_prompt();
+    screen
+        .rename_dialogue_answer(1, pane_caller.request_id, clear())
+        .unwrap();
+    let pane = screen.tabs[&0].get_pane_with_id(pane_id).unwrap();
+    assert_eq!(pane.current_title(), "Application title");
+    assert!(pane.custom_title().is_none());
+
+    for request in [tab_request, pane_request] {
+        assert!(matches!(
+            request.spec,
+            PromptSpec::Input {
+                required: false,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn rename_dialogue_releases_input_only_after_server_receives_popup_capture() {
+    let (mut screen, _, server_receiver) =
+        create_new_screen_with_capture(Size { cols: 80, rows: 24 }, true, true, true, true);
+    let (sender, prompt_receiver): ChannelWithContext<PluginInstruction> = channels::unbounded();
+    screen
+        .bus
+        .senders
+        .replace_to_plugin(SenderWithContext::new(sender));
+    new_tab(&mut screen, 1, 0);
+    let (ready_tx, mut ready_rx) = tokio::sync::oneshot::channel();
+    screen.open_tab_rename_dialogue(None, 1, Some(crate::route::NotificationEnd::new(ready_tx)));
+    let caller = prompt_receiver
+        .try_iter()
+        .find_map(|(instruction, _)| match instruction {
+            PluginInstruction::PromptRequest { caller, .. } => Some(caller),
+            _ => None,
+        })
+        .unwrap();
+    assert!(ready_rx.try_recv().is_err());
+
+    let plugin_id = 4501;
+    screen
+        .add_popup(
+            plugin_id,
+            crate::screen::popups::PopupTarget {
+                client_id: 1,
+                tab_id: 0,
+                anchor_pane: None,
+            },
+            RunPluginOrAlias::from_url("tessera:prompt", &None, None, None).unwrap(),
+            crate::tab::PopupGeometry {
+                placement: crate::tab::PopupPlacement::Corner(
+                    tessera_utils::data::PopupCorner::BottomRight,
+                ),
+                size: Size { cols: 40, rows: 6 },
+            },
+            crate::tab::PopupBehavior::prompt().capturing_all_keys(true),
+        )
+        .unwrap();
+    assert!(ready_rx.try_recv().is_err());
+    screen.rename_dialogue_attached(caller, plugin_id);
+    let completion = server_receiver
+        .try_iter()
+        .find_map(|(instruction, _)| match instruction {
+            ServerInstruction::PopupStateChanged(1, true, true, Some(completion)) => {
+                Some(completion)
+            },
+            _ => None,
+        })
+        .unwrap();
+    assert!(ready_rx.try_recv().is_err());
+    drop(completion);
+    assert!(ready_rx.try_recv().is_ok());
+}
+
+#[test]
+fn rename_dialogue_accepting_the_prefill_preserves_application_pane_titles() {
+    use tessera_utils::prompt::{PromptResult, PromptValue};
+
+    let mut screen = create_new_screen(Size { cols: 80, rows: 24 }, true, true);
+    new_tab(&mut screen, 1, 0);
+    let pane_id = PaneId::Terminal(1);
+    let pane = screen
+        .tabs
+        .get_mut(&0)
+        .unwrap()
+        .get_pane_with_id_mut(pane_id)
+        .unwrap();
+    pane.set_generated_name("shell01");
+    pane.handle_pty_bytes(b"\x1b]2;Application title\x07".to_vec());
+    assert_eq!(pane.current_title(), "Application title");
+    assert_eq!(pane.custom_title().as_deref(), Some("shell01"));
+
+    let (sender, prompt_receiver): ChannelWithContext<PluginInstruction> = channels::unbounded();
+    screen
+        .bus
+        .senders
+        .replace_to_plugin(SenderWithContext::new(sender));
+    screen.open_pane_rename_dialogue(None, 1, None);
+    let (caller, request) = prompt_receiver
+        .try_iter()
+        .find_map(|(instruction, _)| match instruction {
+            PluginInstruction::PromptRequest {
+                caller,
+                owner_client_id: 1,
+                request,
+                ..
+            } => Some((caller, request)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(request.default.as_deref(), Some("Application title"));
+    screen
+        .rename_dialogue_answer(
+            1,
+            caller.request_id,
+            PromptResult::Answered(PromptValue::Text("Application title".into())),
+        )
+        .unwrap();
+    let pane = screen
+        .tabs
+        .get_mut(&0)
+        .unwrap()
+        .get_pane_with_id_mut(pane_id)
+        .unwrap();
+    pane.handle_pty_bytes(b"\x1b]2;Next application title\x07".to_vec());
+    assert_eq!(pane.current_title(), "Next application title");
+    assert_eq!(pane.custom_title().as_deref(), Some("shell01"));
+    assert!(pane.title_follows_layout());
+}
+
+#[test]
+fn rename_dialogue_pins_an_edit_matching_the_latest_application_pane_title() {
+    use tessera_utils::prompt::{PromptResult, PromptValue};
+
+    let mut screen = create_new_screen(Size { cols: 80, rows: 24 }, true, true);
+    new_tab(&mut screen, 1, 0);
     let pane = screen
         .tabs
         .get_mut(&0)
@@ -20258,57 +21024,43 @@ fn global_rename_hint_uses_exact_pane_and_editable_name_instead_of_shell_title()
         .get_pane_with_id_mut(PaneId::Terminal(1))
         .unwrap();
     pane.update_name("\0");
-    pane.handle_pty_bytes(b"\x1b]2;SHELL-FALLBACK\x07".to_vec());
-    assert_eq!(screen.get_active_pane_id(&1), Some(PaneId::Terminal(2)));
-    assert_eq!(
-        screen.rename_hint_for_client(1).unwrap().text,
-        "Rename pane terminal_1: Enter name..."
-    );
-    screen
-        .tabs
-        .get_mut(&0)
-        .unwrap()
-        .get_pane_with_id_mut(PaneId::Terminal(1))
-        .unwrap()
-        .update_name("編集中");
-    assert_eq!(
-        screen.rename_hint_for_client(1).unwrap().text,
-        "Rename pane terminal_1: 編集中"
-    );
-    screen.rename_pane_targets.insert(1, PaneId::Terminal(999));
-    assert!(
-        screen.rename_hint_for_client(1).is_none(),
-        "a vanished frozen target cannot retarget the focused pane"
-    );
-}
+    pane.handle_pty_bytes(b"\x1b]2;Initial path\x07".to_vec());
 
-#[test]
-fn global_rename_hint_uses_explicit_inactive_tab_and_never_retargets_a_missing_id() {
-    let mut screen = create_new_screen(Size { cols: 80, rows: 24 }, true, true);
-    new_tab(&mut screen, 1, 0);
-    new_tab(&mut screen, 2, 1);
-    screen.tabs.get_mut(&0).unwrap().name.clear();
-    screen.rename_tab_targets.insert(1, 0);
-    screen.mode_info.insert(
-        1,
-        ModeInfo {
-            mode: InputMode::RenameTab,
-            ..Default::default()
-        },
-    );
-    assert_eq!(screen.get_active_tab(1).unwrap().id, 1);
-    assert_eq!(
-        screen.rename_hint_for_client(1).unwrap().text,
-        "Rename tab #1 (id 0): Enter name..."
-    );
-    screen.tabs.get_mut(&0).unwrap().name = "文書".to_owned();
-    assert!(screen
-        .rename_hint_for_client(1)
-        .unwrap()
-        .text
-        .ends_with(": 文書"));
-    screen.rename_tab_targets.insert(1, 999);
-    assert!(screen.rename_hint_for_client(1).is_none());
+    let (sender, prompt_receiver): ChannelWithContext<PluginInstruction> = channels::unbounded();
+    screen
+        .bus
+        .senders
+        .replace_to_plugin(SenderWithContext::new(sender));
+    screen.open_pane_rename_dialogue(None, 1, None);
+    let (caller, request) = prompt_receiver
+        .try_iter()
+        .find_map(|(instruction, _)| match instruction {
+            PluginInstruction::PromptRequest {
+                caller, request, ..
+            } => Some((caller, request)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(request.default.as_deref(), Some("Initial path"));
+
+    screen
+        .apply_pty_bytes(1, b"\x1b]2;Edited path\x07".to_vec())
+        .unwrap();
+    screen
+        .rename_dialogue_answer(
+            1,
+            caller.request_id,
+            PromptResult::Answered(PromptValue::Text("Edited path".into())),
+        )
+        .unwrap();
+    screen
+        .apply_pty_bytes(1, b"\x1b]2;Another path\x07".to_vec())
+        .unwrap();
+    let pane = screen.tabs[&0]
+        .get_pane_with_id(PaneId::Terminal(1))
+        .unwrap();
+    assert_eq!(pane.current_title(), "Edited path");
+    assert_eq!(pane.custom_title().as_deref(), Some("Edited path"));
 }
 
 #[test]

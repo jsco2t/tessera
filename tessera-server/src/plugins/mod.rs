@@ -42,7 +42,7 @@ use tessera_utils::{
         bar_role_label, ClientInfo, CommandOrPlugin, Event, EventType, FloatingPaneCoordinates,
         InputMode, KeybindPresetInfo, KeybindPresetWithError, LayoutInfo, LayoutWithError,
         MessageToPlugin, OutsideClick, PermissionStatus, PermissionType, PipeMessage,
-        PipePopupPlacement, PipeSource, SettingKey,
+        PipePopupPlacement, PipeSource, PluginKeyRouting, SettingKey,
     },
     errors::{prelude::*, ContextType, PluginContext},
     input::{
@@ -106,6 +106,7 @@ pub enum PluginInstruction {
     Resize(PluginId, usize, usize), // plugin_id, columns, rows
     AddClient(ClientId),
     RemoveClient(ClientId),
+    ClientKeyPassthroughChanged(ClientId, bool),
     UpdatePluginTabIndices(Vec<(PluginId, usize)>),
     UpdateClientVisiblePlugins(HashMap<ClientId, HashSet<PluginId>>),
     NewTab(
@@ -333,9 +334,9 @@ impl From<&PluginInstruction> for PluginContext {
             PluginInstruction::Load(..) => PluginContext::Load,
             PluginInstruction::LoadBackgroundPlugin(..) => PluginContext::LoadBackgroundPlugin,
             PluginInstruction::LoadPopup { .. } => PluginContext::LoadPopup,
-            PluginInstruction::Update(..) | PluginInstruction::FromComponent { .. } => {
-                PluginContext::Update
-            },
+            PluginInstruction::Update(..)
+            | PluginInstruction::FromComponent { .. }
+            | PluginInstruction::ClientKeyPassthroughChanged(..) => PluginContext::Update,
             PluginInstruction::Unload(..) => PluginContext::Unload,
             PluginInstruction::Reload(..) => PluginContext::Reload,
             PluginInstruction::ReloadPluginWithId(..) => PluginContext::ReloadPluginWithId,
@@ -596,6 +597,11 @@ pub(crate) fn plugin_thread_main(
                 });
                 let skip_cache = false;
                 let location = run_plugin_or_alias.location_string();
+                let routing = if behavior.capture_all_keys {
+                    PluginKeyRouting::CapturingPopup
+                } else {
+                    PluginKeyRouting::Popup
+                };
                 match native_bridge.load_popup(
                     &run_plugin,
                     crate::plugins::native_bridge::PluginLoadOptions {
@@ -605,6 +611,7 @@ pub(crate) fn plugin_thread_main(
                         skip_cache,
                     },
                     Some(client_id),
+                    routing,
                 ) {
                     Ok((plugin_id, client_id)) => {
                         // Failed before any load began, as a built-in that
@@ -612,6 +619,15 @@ pub(crate) fn plugin_thread_main(
                         // gets the error, rather than waiting on a plugin
                         // that will never answer.
                         let never_began = native_bridge.load_never_began(plugin_id);
+                        if never_began
+                            && matches!(&pipe, Some((PopupRequest::Prompt(caller), _)) if caller.is_rename_dialogue())
+                        {
+                            // Cancel creation before AddPopup can install a
+                            // focused dialog with no component to handle keys.
+                            let _ = bus
+                                .senders
+                                .send_to_screen(ScreenInstruction::CloseContextualPopup(plugin_id));
+                        }
                         drop(bus.senders.send_to_screen(ScreenInstruction::AddPopup {
                             plugin_id,
                             client_id,
@@ -643,6 +659,12 @@ pub(crate) fn plugin_thread_main(
                                 },
                             }
                         } else if let Some((popup_request, caller_args)) = pipe {
+                            let rename_caller = match &popup_request {
+                                PopupRequest::Prompt(caller) if caller.is_rename_dialogue() => {
+                                    Some(*caller)
+                                },
+                                _ => None,
+                            };
                             let pipe_messages = match popup_request {
                                 PopupRequest::Cli(pipe_id) => native_bridge.attach_pipe_popup(
                                     &pipe_id,
@@ -662,6 +684,11 @@ pub(crate) fn plugin_thread_main(
                                 shutdown_send.clone(),
                                 None,
                             )?;
+                            if let Some(caller) = rename_caller {
+                                let _ = bus.senders.send_to_screen(
+                                    ScreenInstruction::RenameDialogueAttached(caller, plugin_id),
+                                );
+                            }
                         }
                     },
                     Err(e) => {
@@ -787,6 +814,13 @@ pub(crate) fn plugin_thread_main(
             PluginInstruction::RemoveClient(client_id) => {
                 native_bridge.session_history_infos.remove(&client_id);
                 native_bridge.remove_client(client_id);
+            },
+            PluginInstruction::ClientKeyPassthroughChanged(client_id, active) => {
+                native_bridge.update_client_key_passthrough(
+                    client_id,
+                    active,
+                    shutdown_send.clone(),
+                )?;
             },
             PluginInstruction::UpdatePluginTabIndices(tab_indices) => {
                 native_bridge.update_plugin_tab_indices(tab_indices);
@@ -1059,6 +1093,13 @@ pub(crate) fn plugin_thread_main(
                     || events.contains(&EventType::ResolvedKeybinds)
                 {
                     native_bridge.send_initial_keybinds_to_plugin(plugin_id, client_id);
+                }
+                if events.contains(&EventType::PluginKeyRouting) {
+                    native_bridge.send_popup_key_routing_to_plugin(
+                        plugin_id,
+                        client_id,
+                        shutdown_send.clone(),
+                    )?;
                 }
                 if events.contains(&EventType::HostTerminalThemeChanged) {
                     native_bridge.send_host_terminal_theme_mode_to_plugin(plugin_id, client_id);
@@ -1825,6 +1866,14 @@ pub(crate) fn plugin_thread_main(
                 pipe_after,
             } => {
                 native_bridge.popup_became_pane(plugin_id);
+                native_bridge.update_plugins(
+                    vec![(
+                        Some(plugin_id),
+                        Some(client_id),
+                        Event::PluginKeyRouting(PluginKeyRouting::Pane),
+                    )],
+                    shutdown_send.clone(),
+                )?;
                 if let Some(pipe_name) = pipe_after {
                     native_bridge.pipe_messages(
                         vec![(

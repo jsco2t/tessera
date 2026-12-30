@@ -9,17 +9,19 @@ pub enum LocalShortcut {
     NewPane,
     Close,
     NewSession,
+    OpenSessionManager,
     NewWorktree,
     ShowHelp,
 }
 
 impl LocalShortcut {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Rename,
         Self::NewTab,
         Self::NewPane,
         Self::Close,
         Self::NewSession,
+        Self::OpenSessionManager,
         Self::NewWorktree,
         Self::ShowHelp,
     ];
@@ -31,6 +33,7 @@ impl LocalShortcut {
             Self::NewPane => (BareKey::Char('p'), None),
             Self::Close => (BareKey::Char('d'), None),
             Self::NewSession => (BareKey::Char('n'), None),
+            Self::OpenSessionManager => (BareKey::Char('o'), None),
             Self::NewWorktree => (BareKey::Char('g'), Some(KeyModifier::Ctrl)),
             Self::ShowHelp => (BareKey::Char(' '), Some(KeyModifier::Shift)),
         }
@@ -51,6 +54,7 @@ impl LocalShortcut {
             Self::NewPane => "Create pane in selected tab",
             Self::Close => "Close selected session, tab or pane",
             Self::NewSession => "Create session",
+            Self::OpenSessionManager => "Open session manager",
             Self::NewWorktree => "Create Git worktree session",
             Self::ShowHelp => "Show sidebar shortcuts",
         }
@@ -70,6 +74,27 @@ pub fn local_shortcut(key: &KeyWithModifier) -> Option<LocalShortcut> {
 /// With sidebar focus, this Normal-mode chord goes to the sidebar even when bound.
 pub fn overrides_normal_binding(key: &KeyWithModifier) -> bool {
     local_shortcut(key) == Some(LocalShortcut::ShowHelp)
+}
+
+pub fn width_toggle_key(configured: Option<&str>) -> KeyWithModifier {
+    configured
+        .and_then(|key| key.parse::<KeyWithModifier>().ok())
+        // Plain Tab selects the next session, including in older layouts.
+        .filter(|key| key != &KeyWithModifier::new(BareKey::Tab))
+        .unwrap_or_else(|| KeyWithModifier::new(BareKey::Tab).with_shift_modifier())
+}
+
+pub fn is_width_toggle(
+    mode: InputMode,
+    configured: &KeyWithModifier,
+    key: &KeyWithModifier,
+) -> bool {
+    matches!(mode, InputMode::Normal | InputMode::Locked) && configured == key
+}
+
+pub fn is_help_paging_key(key: &KeyWithModifier) -> bool {
+    matches!(key.bare_key, BareKey::PageDown | BareKey::PageUp)
+        && key.has_only_modifiers(&[KeyModifier::Alt])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,8 +137,8 @@ impl SidebarNavigation {
         }
     }
 
-    pub fn key_hints(self) -> impl Iterator<Item = (KeyWithModifier, &'static str)> {
-        let label = match self {
+    pub fn label(self) -> &'static str {
+        match self {
             Self::NextSession => "Select next session (wraps)",
             Self::Activate => "Activate selected session, tab or pane",
             Self::Previous => "Select previous sidebar item",
@@ -123,10 +148,32 @@ impl SidebarNavigation {
             Self::PageUp => "Move selection up a page",
             Self::PageDown => "Move selection down a page",
             Self::FocusContent => "Focus content pane",
-        };
+        }
+    }
+
+    pub fn key_hints(self) -> impl Iterator<Item = (KeyWithModifier, &'static str)> {
         self.keys()
             .iter()
-            .map(move |key| (KeyWithModifier::new(*key), label))
+            .map(move |key| (KeyWithModifier::new(*key), self.label()))
+    }
+
+    pub fn key_excluding(self, reserved: &KeyWithModifier) -> Option<KeyWithModifier> {
+        self.key_hints()
+            .map(|(key, _)| key)
+            .find(|key| key != reserved)
+    }
+
+    /// A compound binding may have effects that a sidebar movement row cannot describe.
+    pub fn for_normal_binding(actions: &[Action]) -> Option<Self> {
+        match actions {
+            [Action::MoveFocus {
+                direction: Direction::Up,
+            }] => Some(Self::Previous),
+            [Action::MoveFocus {
+                direction: Direction::Down,
+            }] => Some(Self::Next),
+            _ => None,
+        }
     }
 
     pub fn for_key(key: &KeyWithModifier) -> Option<Self> {

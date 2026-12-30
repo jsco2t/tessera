@@ -47,7 +47,7 @@ pub mod styled_snapshot;
 mod terminal_bytes;
 mod thread_bus;
 mod ui;
-mod worktree_creation;
+mod worktree_jobs;
 
 use background_jobs::{background_jobs_main, BackgroundJob};
 use log::info;
@@ -112,6 +112,7 @@ use tessera_utils::{
         ClientAttributes, ClientToServerMsg, ExitReason, IpcReceiveError, IpcReceiverWithContext,
         ServerToClientMsg,
     },
+    worktrees::WorktreeHandoffDeadline,
 };
 
 pub use tessera_utils::data::ClientId;
@@ -183,6 +184,12 @@ pub enum ServerInstruction {
         branch: String,
         updates: tessera_utils::components::WorktreeCreationReply,
     },
+    RunWorktreeOperationInBackground {
+        client_id: ClientId,
+        source_cwd: PathBuf,
+        operation: tessera_utils::components::WorktreeOperation,
+        updates: tessera_utils::components::WorktreeOperationReply,
+    },
     RevertConfig {
         client_id: ClientId,
         key: Option<SettingKey>,
@@ -251,7 +258,7 @@ pub enum ServerInstruction {
     KeyPassthroughChanged(ClientId, PaneId, PaneId, bool, Option<Direction>, bool),
     EmitNestedSessionFrameToClient(ClientId, Vec<u8>),
     HostProgramStatus(Option<tessera_utils::attention::HostProgramStatus>),
-    PopupStateChanged(ClientId, bool, bool),
+    PopupStateChanged(ClientId, bool, bool, Option<NotificationEnd>),
 }
 
 impl From<&ServerInstruction> for ServerContext {
@@ -302,6 +309,9 @@ impl From<&ServerInstruction> for ServerContext {
             ServerInstruction::ReadConfig { .. } => ServerContext::ReadConfig,
             ServerInstruction::CreateWorktreeInBackground { .. } => {
                 ServerContext::CreateWorktreeInBackground
+            },
+            ServerInstruction::RunWorktreeOperationInBackground { .. } => {
+                ServerContext::RunWorktreeOperationInBackground
             },
             ServerInstruction::RevertConfig { .. } => ServerContext::RevertConfig,
             ServerInstruction::UnsetConfigSetting { .. } => ServerContext::UnsetConfigSetting,
@@ -1147,7 +1157,7 @@ pub(crate) struct SessionMetaData {
     plugin_thread: Option<thread::JoinHandle<()>>,
     pty_writer_thread: Option<thread::JoinHandle<()>>,
     background_jobs_thread: Option<thread::JoinHandle<()>>,
-    checkout_worker: Option<worktree_creation::CheckoutWorker>,
+    worktree_worker: Option<worktree_jobs::WorktreeWorker>,
     config_file_path: Option<PathBuf>,
     config_file: ConfigFileState,
     applied_env: AppliedEnv,
@@ -1155,6 +1165,13 @@ pub(crate) struct SessionMetaData {
 }
 
 impl SessionMetaData {
+    fn ensure_worktree_worker(&mut self) -> std::io::Result<&worktree_jobs::WorktreeWorker> {
+        Ok(match &mut self.worktree_worker {
+            Some(worker) => worker,
+            empty => empty.insert(worktree_jobs::WorktreeWorker::start()?),
+        })
+    }
+
     fn config_snapshot_for(&self, client_id: ClientId) -> ConfigSnapshot {
         self.session_configuration
             .config_snapshot(&client_id, self.config_file_path.as_ref())
@@ -1193,6 +1210,11 @@ impl SessionMetaData {
         notify_guest: bool,
     ) {
         if let Some(pane_id) = self.key_passthrough_clients.remove(&client_id) {
+            let _ = self
+                .senders
+                .send_to_plugin(PluginInstruction::ClientKeyPassthroughChanged(
+                    client_id, false,
+                ));
             let pane_still_active = self.key_passthrough_clients.values().any(|p| *p == pane_id);
             if !pane_still_active && notify_guest {
                 if let PaneId::Terminal(terminal_id) = pane_id {
@@ -1518,7 +1540,7 @@ impl SessionMetaData {
 
 impl Drop for SessionMetaData {
     fn drop(&mut self) {
-        if let Some(worker) = self.checkout_worker.take() {
+        if let Some(worker) = self.worktree_worker.take() {
             worker.shutdown();
         }
         if let Some(watcher) = self.config_file.keybinds_dir_watcher.as_mut() {
@@ -1640,6 +1662,11 @@ pub(crate) struct SessionState {
 }
 
 impl SessionState {
+    fn has_interactive_client(&self, client_id: ClientId) -> bool {
+        self.clients.get(&client_id).is_some_and(Option::is_some)
+            && !self.pipes.values().any(|id| *id == client_id)
+    }
+
     pub fn attached_client_count(&self) -> usize {
         let pipe_ids: HashSet<ClientId> = self.pipes.values().copied().collect();
         self.clients
@@ -2839,7 +2866,7 @@ mod session_state_tests {
             plugin_thread: None,
             pty_writer_thread: None,
             background_jobs_thread: None,
-            checkout_worker: None,
+            worktree_worker: None,
             config_file_path,
             config_file: ConfigFileState {
                 contents_when_read,
@@ -3644,6 +3671,21 @@ pub fn start_server(os_input: Box<dyn ServerOsApi>, socket_path: PathBuf) {
             .expect("could not daemonize the server process");
     }
 
+    configure_server_console();
+    start_server_impl(os_input, socket_path, true);
+}
+
+/// The launching client owns this detached child until its listener is ready.
+pub fn start_managed_server(
+    os_input: Box<dyn ServerOsApi>,
+    socket_path: PathBuf,
+    deadline: WorktreeHandoffDeadline,
+) {
+    configure_server_console();
+    start_server_with_deadline(os_input, socket_path, true, Some(deadline));
+}
+
+fn configure_server_console() {
     #[cfg(windows)]
     {
         // The server is spawned with CREATE_NEW_PROCESS_GROUP, which disables
@@ -3657,8 +3699,6 @@ pub fn start_server(os_input: Box<dyn ServerOsApi>, socket_path: PathBuf) {
             SetConsoleCtrlHandler(None, 0);
         }
     }
-
-    start_server_impl(os_input, socket_path, true);
 }
 
 fn handle_new_connection(
@@ -3861,6 +3901,12 @@ fn handle_client_connection(
         let _ = session_state.write().unwrap().remove_client(client_id);
         return Ok(());
     }
+    if matches!(
+        &first_instruction,
+        ClientToServerMsg::FirstClientConnected { .. } | ClientToServerMsg::AttachClient { .. }
+    ) {
+        let _ = os_input.send_to_client(client_id, ServerToClientMsg::ConnectedWithHostPaste);
+    }
 
     route_thread_main(
         session_data,
@@ -3977,12 +4023,19 @@ impl ServerSocket {
         self.path.lock().unwrap().clone()
     }
 
-    fn bind(&self) -> std::io::Result<interprocess::local_socket::Listener> {
+    fn bind(
+        &self,
+        deadline: Option<WorktreeHandoffDeadline>,
+    ) -> std::io::Result<interprocess::local_socket::Listener> {
+        let mut owned = self.ownership.lock().unwrap();
+        if let Some(deadline) = deadline {
+            deadline.remaining()?;
+        }
         let path = self.path();
         let ownership = SocketOwnership::acquire(&path)?;
         drop(std::fs::remove_file(&path));
         let listener = tessera_utils::consts::ipc_bind(&path)?;
-        *self.ownership.lock().unwrap() = Some(ownership);
+        *owned = Some(ownership);
         Ok(listener)
     }
 
@@ -4033,7 +4086,7 @@ mod server_socket_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session");
         let winner = ServerSocket::new(path.clone());
-        let _winner_listener = winner.bind().unwrap();
+        let _winner_listener = winner.bind(None).unwrap();
 
         let loser = ServerSocket::new(path.clone());
         loser.remove_on_exit();
@@ -4046,7 +4099,7 @@ mod server_socket_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session");
         let server = ServerSocket::new(path.clone());
-        let _listener = server.bind().unwrap();
+        let _listener = server.bind(None).unwrap();
         assert!(path.exists());
 
         server.remove_on_exit();
@@ -4060,10 +4113,10 @@ mod server_socket_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session");
         let winner = ServerSocket::new(path.clone());
-        let _winner_listener = winner.bind().unwrap();
+        let _winner_listener = winner.bind(None).unwrap();
 
         let loser = ServerSocket::new(path.clone());
-        let error = loser.bind().unwrap_err();
+        let error = loser.bind(None).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
         loser.remove_on_exit();
 
@@ -4098,7 +4151,7 @@ mod server_socket_tests {
         std::fs::write(&path, "").unwrap();
 
         let server = ServerSocket::new(path.clone());
-        let _listener = server.bind().unwrap();
+        let _listener = server.bind(None).unwrap();
 
         assert!(tessera_utils::consts::ipc_connect(&path).is_ok());
     }
@@ -4109,13 +4162,13 @@ mod server_socket_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session");
         let first = ServerSocket::new(path.clone());
-        let first_listener = first.bind().unwrap();
+        let first_listener = first.bind(None).unwrap();
         drop(first_listener);
         first.remove_on_exit();
         assert!(!SocketOwnership::lock_path(&path).unwrap().exists());
 
         let second = ServerSocket::new(path.clone());
-        let _second_listener = second.bind().unwrap();
+        let _second_listener = second.bind(None).unwrap();
 
         assert!(tessera_utils::consts::ipc_connect(&path).is_ok());
     }
@@ -4127,7 +4180,7 @@ mod server_socket_tests {
         let old_path = dir.path().join("old-name");
         let new_path = dir.path().join("new-name");
         let server = ServerSocket::new(old_path.clone());
-        let _listener = server.bind().unwrap();
+        let _listener = server.bind(None).unwrap();
 
         assert!(server.rename(new_path.clone()).is_err());
 
@@ -4144,7 +4197,7 @@ mod server_socket_tests {
         let old_path = dir.path().join("old-name");
         let new_path = dir.path().join("new-name");
         let server = ServerSocket::new(old_path.clone());
-        let _listener = server.bind().unwrap();
+        let _listener = server.bind(None).unwrap();
 
         server.rename(new_path.clone()).unwrap();
 
@@ -4154,7 +4207,7 @@ mod server_socket_tests {
         assert!(SocketOwnership::lock_path(&new_path).unwrap().exists());
         let other = ServerSocket::new(new_path.clone());
         assert_eq!(
-            other.bind().unwrap_err().kind(),
+            other.bind(None).unwrap_err().kind(),
             std::io::ErrorKind::AddrInUse
         );
 
@@ -4167,10 +4220,21 @@ mod server_socket_tests {
 }
 
 pub fn start_server_impl(
-    mut os_input: Box<dyn ServerOsApi>,
+    os_input: Box<dyn ServerOsApi>,
     socket_path: PathBuf,
     install_panic_hook: bool,
 ) {
+    start_server_with_deadline(os_input, socket_path, install_panic_hook, None);
+}
+
+fn start_server_with_deadline(
+    mut os_input: Box<dyn ServerOsApi>,
+    socket_path: PathBuf,
+    install_panic_hook: bool,
+    deadline: Option<WorktreeHandoffDeadline>,
+) {
+    use tessera_utils::worktrees::WorktreeStore;
+
     envs::set_tessera("0".to_string());
 
     // The socket/pipe filename is the stable session id, decoupled from the
@@ -4185,14 +4249,21 @@ pub fn start_server_impl(
     envs::set_session_id(&session_id);
     // A managed checkout cannot be removed while any session worker still owns
     // it. Keep this lease until after session_data drains and socket removal.
-    let leased_worktree =
-        match tessera_utils::worktrees::WorktreeStore::runtime_lease_default(&session_id) {
-            Ok(worktree) => worktree,
-            Err(error) => {
-                log::error!("Cannot start worktree session: {}", error);
-                return;
-            },
-        };
+    let lease = match deadline {
+        Some(deadline) => deadline
+            .git_deadline()
+            .map_err(|error| error.to_string())
+            .and_then(|git_deadline| WorktreeStore::runtime_lease_until(&session_id, git_deadline))
+            .map(Some),
+        None => WorktreeStore::runtime_lease_default(&session_id),
+    };
+    let leased_worktree = match lease {
+        Ok(worktree) => worktree,
+        Err(error) => {
+            log::error!("Cannot start worktree session: {}", error);
+            return;
+        },
+    };
 
     let session_was_resurrected = !session_id.is_empty()
         && tessera_utils::consts::session_layout_cache_file_name(&session_id).exists();
@@ -4229,7 +4300,7 @@ pub fn start_server_impl(
             let socket_path = socket_path.clone();
             let server_socket = server_socket.clone();
             move || {
-                let listener = match server_socket.bind() {
+                let listener = match server_socket.bind(deadline) {
                     Ok(listener) => listener,
                     Err(err) => {
                         let message = format!(
@@ -4248,6 +4319,26 @@ pub fn start_server_impl(
                 // It is not guaranteed that all platforms allow setting the sticky bit on sockets!
                 #[cfg(unix)]
                 drop(set_permissions(&socket_path, 0o1700));
+
+                #[cfg(windows)]
+                let reply_listener = tessera_utils::consts::ipc_bind_reply(&socket_path).unwrap();
+
+                if let Some(deadline) = deadline {
+                    use std::io::{self, Write};
+                    use tessera_utils::worktrees::WORKTREE_STARTUP_READY;
+
+                    let ready = deadline.remaining().and_then(|_| {
+                        let mut stdout = io::stdout().lock();
+                        stdout.write_all(WORKTREE_STARTUP_READY)?;
+                        stdout.flush()
+                    });
+                    if let Err(error) = ready {
+                        let _ = to_server.send(ServerInstruction::Error(format!(
+                            "Cannot confirm managed worktree server startup: {error}"
+                        )));
+                        return;
+                    }
+                }
 
                 let route = |stream: interprocess::local_socket::Stream,
                              #[cfg(windows)] reply_stream: interprocess::local_socket::Stream| {
@@ -4279,8 +4370,6 @@ pub fn start_server_impl(
                 // paired by the client process that connected them.
                 #[cfg(windows)]
                 {
-                    let reply_listener =
-                        tessera_utils::consts::ipc_bind_reply(&socket_path).unwrap();
                     for (stream, reply_stream) in
                         tessera_utils::pipe_pairs::accept_pairs(listener, reply_listener)
                     {
@@ -4302,6 +4391,7 @@ pub fn start_server_impl(
         });
 
     let mut last_attached_client_count = 0;
+    let mut last_has_inventory_view = false;
     let mut delete_session_on_exit = false;
     let mut last_host_program_status: Option<tessera_utils::attention::HostProgramStatus> = None;
     // The socket filename is the session id, not the (renameable) display name.
@@ -4309,8 +4399,21 @@ pub fn start_server_impl(
     let mut client_histories: HashMap<ClientId, tessera_utils::session_history::SessionHistory> =
         HashMap::new();
     let mut last_detached_at_ms: Option<u64> = None;
+    let mut startup_deadline = deadline;
     loop {
-        let attached_client_count = session_state.read().unwrap().attached_client_count();
+        let (attached_client_count, has_inventory_view) = {
+            let state = session_state.read().unwrap();
+            let attached = state.attached_client_count();
+            (attached, attached > 0 || !state.watchers.is_empty())
+        };
+        if has_inventory_view != last_has_inventory_view {
+            last_has_inventory_view = has_inventory_view;
+            if let Some(session_data) = session_data.read().unwrap().as_ref() {
+                let _ = session_data.senders.send_to_background_jobs(
+                    BackgroundJob::SetLiveInventoryPolling(has_inventory_view),
+                );
+            }
+        }
         if attached_client_count != last_attached_client_count {
             if attached_client_count == 0 && last_attached_client_count > 0 {
                 last_detached_at_ms = Some(crate::attention::now_ms());
@@ -4324,7 +4427,29 @@ pub fn start_server_impl(
                 );
             }
         }
-        let (instruction, mut err_ctx) = server_receiver.recv().unwrap();
+        let (instruction, mut err_ctx) = if let Some(deadline) = startup_deadline {
+            let received = deadline
+                .remaining()
+                .ok()
+                .and_then(|remaining| server_receiver.recv_timeout(remaining).ok());
+            let Some(received) = received else {
+                log::warn!("Worktree handoff timed out before the first interactive render");
+                break;
+            };
+            received
+        } else {
+            server_receiver.recv().unwrap()
+        };
+        let instruction = match instruction {
+            // An opener can reach a different server for the same ID if the
+            // original listener exits between readiness and initial IPC.
+            ServerInstruction::FirstClientConnected(assets, id)
+                if leased_worktree.is_some() && session_data.read().unwrap().is_some() =>
+            {
+                ServerInstruction::AttachClient(assets, None, None, id)
+            },
+            instruction => instruction,
+        };
         err_ctx.add_call(ContextType::IPCServer((&instruction).into()));
         match instruction {
             ServerInstruction::FirstClientConnected(cli_assets, client_id) => {
@@ -4336,22 +4461,27 @@ pub fn start_server_impl(
                 let host_terminal_env = cli_assets.host_terminal_env.clone();
                 let switch_context = cli_assets.switch_context.clone().unwrap_or_default();
                 let mut initial_panes = cli_assets.initial_panes.clone();
-                let (config, mut layout, config_file_snapshot) =
-                    cli_assets.load_config_and_layout_with_snapshot();
-                layout.populate_plugin_aliases_in_swap_layouts(&config.plugins);
+                let startup_config =
+                    match FirstClientConfiguration::load(&cli_assets, startup_deadline) {
+                        Ok(config) => config,
+                        Err(error) => {
+                            log::warn!(
+                                "Could not load managed worktree startup configuration: {error}"
+                            );
+                            break;
+                        },
+                    };
+                let FirstClientConfiguration {
+                    config,
+                    layout,
+                    config_file_snapshot,
+                    config_without_layout,
+                    successfully_written_config,
+                } = startup_config;
                 let layout_is_welcome_screen = cli_assets.layout
                     == Some(LayoutInfo::BuiltIn("welcome".to_owned()))
                     || config.options.default_layout == Some(PathBuf::from("welcome"));
 
-                let successfully_written_config =
-                    if tessera_utils::distribution::bundled_config().is_some() {
-                        false
-                    } else {
-                        Config::write_config_to_disk_if_it_does_not_exist(
-                            config.to_string(true),
-                            &cli_assets.config_file_path,
-                        )
-                    };
                 let created_from_welcome_screen = switch_context.startup_card
                     == Some(tessera_utils::input::attention::StartupCard::Never);
                 let runtime_config_options = match &cli_assets.configuration_options {
@@ -4420,11 +4550,7 @@ pub fn start_server_impl(
                 session
                     .session_configuration
                     .set_saved_configuration(config.clone());
-                if cli_assets.layout.is_some() {
-                    let mut cli_assets_without_layout = cli_assets.clone();
-                    cli_assets_without_layout.layout = None;
-                    let (config_without_layout, _) =
-                        cli_assets_without_layout.load_config_and_layout();
+                if let Some(config_without_layout) = config_without_layout {
                     session
                         .session_configuration
                         .set_layout_settings(config_without_layout);
@@ -4958,7 +5084,7 @@ pub fn start_server_impl(
                     .read()
                     .unwrap()
                     .as_ref()
-                    .and_then(|session| session.checkout_worker.as_ref())
+                    .and_then(|session| session.worktree_worker.as_ref())
                 {
                     worker.stop_admission();
                 }
@@ -5042,6 +5168,14 @@ pub fn start_server_impl(
                     for (client_id, content) in output {
                         let msg = ServerToClientMsg::Render { content };
                         send_to_client!(client_id, os_input, msg, session_state, session_data);
+                        if startup_deadline.is_some()
+                            && session_state
+                                .read()
+                                .unwrap()
+                                .has_interactive_client(client_id)
+                        {
+                            startup_deadline = None;
+                        }
                     }
                 } else {
                     // Session is exiting - disconnect all regular clients
@@ -5219,6 +5353,15 @@ pub fn start_server_impl(
                 }
             },
             ServerInstruction::SwitchSession(mut connect_to_session, client_id, completion_tx) => {
+                if connect_to_session.managed_worktree_id.is_some()
+                    && !session_state
+                        .read()
+                        .unwrap()
+                        .has_interactive_client(client_id)
+                {
+                    drop(completion_tx);
+                    continue;
+                }
                 if switch_targets_current_session(
                     &connect_to_session,
                     &session_id,
@@ -5395,7 +5538,7 @@ pub fn start_server_impl(
                     .contains(&client_id);
                 let mut session = session_data.write().unwrap();
                 if let Some(session) = session.as_mut().filter(|_| is_connected) {
-                    let source_cwd = match worktree_creation::snapshot_source_folder(
+                    let source_cwd = match worktree_jobs::snapshot_source_folder(
                         &session_id,
                         startup_cwd,
                         plugin_cwd,
@@ -5411,19 +5554,15 @@ pub fn start_server_impl(
                         .get_client_configuration(&client_id)
                         .options
                         .worktree_dir;
-                    let worker = match &mut session.checkout_worker {
-                        Some(worker) => worker,
-                        empty => match worktree_creation::CheckoutWorker::start() {
-                            Ok(worker) => empty.insert(worker),
-                            Err(error) => {
-                                updates
-                                    .reject(format!("Could not start worktree checkout: {error}"));
-                                continue;
-                            },
+                    let worker = match session.ensure_worktree_worker() {
+                        Ok(worker) => worker,
+                        Err(error) => {
+                            updates.reject(format!("Could not start worktree checkout: {error}"));
+                            continue;
                         },
                     };
-                    worker.submit(
-                        worktree_creation::CheckoutRequest {
+                    worker.submit_checkout(
+                        worktree_jobs::CheckoutRequest {
                             source_id: session_id.clone(),
                             source_name: own_session_name.clone(),
                             source_cwd,
@@ -5434,6 +5573,38 @@ pub fn start_server_impl(
                     );
                 } else {
                     updates.reject("The source session is closing.".into());
+                }
+            },
+            ServerInstruction::RunWorktreeOperationInBackground {
+                client_id,
+                source_cwd,
+                operation,
+                updates,
+            } => {
+                let connected = session_state
+                    .read()
+                    .unwrap()
+                    .has_interactive_client(client_id);
+                let mut session = session_data.write().unwrap();
+                if let Some(session) = session.as_mut().filter(|_| connected) {
+                    let background_jobs = session.senders.to_background_jobs.clone();
+                    match session.ensure_worktree_worker() {
+                        Ok(worker) => worker.submit_operation(
+                            worktree_jobs::OperationRequest {
+                                source_id: session_id.clone(),
+                                source_name: own_session_name.clone(),
+                                source_cwd,
+                                operation,
+                            },
+                            updates,
+                            background_jobs,
+                        ),
+                        Err(error) => {
+                            updates.reject(format!("Could not start worktree operation: {error}"));
+                        },
+                    }
+                } else {
+                    updates.reject("The requesting client is no longer connected.".into());
                 }
             },
             ServerInstruction::RevertConfig { client_id, key } => {
@@ -5725,7 +5896,12 @@ pub fn start_server_impl(
                     }
                 }
             },
-            ServerInstruction::PopupStateChanged(client_id, is_open, takes_all_keys) => {
+            ServerInstruction::PopupStateChanged(
+                client_id,
+                is_open,
+                takes_all_keys,
+                completion,
+            ) => {
                 let mut session_data = session_data.write().unwrap();
                 if let Some(session_data) = session_data.as_mut() {
                     if is_open {
@@ -5739,6 +5915,8 @@ pub fn start_server_impl(
                         session_data.modal_popup_clients.remove(&client_id);
                     }
                 }
+                drop(session_data);
+                drop(completion);
             },
             ServerInstruction::KeyPassthroughChanged(
                 client_id,
@@ -5783,6 +5961,11 @@ pub fn start_server_impl(
                             session_data
                                 .key_passthrough_clients
                                 .insert(client_id, new_pane_id);
+                            if previous_pane.is_none() {
+                                let _ = session_data.senders.send_to_plugin(
+                                    PluginInstruction::ClientKeyPassthroughChanged(client_id, true),
+                                );
+                            }
                             if !pane_already_active {
                                 if let crate::panes::PaneId::Terminal(terminal_id) = new_pane_id {
                                     let frame = tessera_utils::nested_session::encode_frame(
@@ -5834,6 +6017,72 @@ pub fn start_server_impl(
     server_socket.remove_on_exit();
     if delete_session_on_exit {
         delete_unused_session_after_exit(&session_id, &own_session_name);
+    }
+}
+
+struct FirstClientConfiguration {
+    config: Config,
+    layout: Layout,
+    config_file_snapshot: Option<Option<ConfigFileSnapshot>>,
+    config_without_layout: Option<Config>,
+    successfully_written_config: bool,
+}
+
+impl FirstClientConfiguration {
+    fn load(
+        assets: &CliAssets,
+        deadline: Option<WorktreeHandoffDeadline>,
+    ) -> std::io::Result<Self> {
+        let Some(deadline) = deadline else {
+            return Ok(Self::read(assets));
+        };
+        deadline.remaining()?;
+        let assets = assets.clone();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        // A stalled file must not keep the listening server and its worktree
+        // lease alive after the opener has returned to the terminal.
+        thread::Builder::new()
+            .name("worktree_startup_config".into())
+            .spawn(move || {
+                let _ = send.send(Self::read(&assets));
+            })?;
+        let configuration =
+            receive
+                .recv_timeout(deadline.remaining()?)
+                .map_err(|error| match error {
+                    std::sync::mpsc::RecvTimeoutError::Timeout => std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "Worktree handoff timed out",
+                    ),
+                    std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                        std::io::Error::other("Worktree startup configuration loader stopped")
+                    },
+                })?;
+        deadline.remaining()?;
+        Ok(configuration)
+    }
+
+    fn read(assets: &CliAssets) -> Self {
+        let (config, mut layout, config_file_snapshot) =
+            assets.load_config_and_layout_with_snapshot();
+        layout.populate_plugin_aliases_in_swap_layouts(&config.plugins);
+        let successfully_written_config = tessera_utils::distribution::bundled_config().is_none()
+            && Config::write_config_to_disk_if_it_does_not_exist(
+                config.to_string(true),
+                &assets.config_file_path,
+            );
+        let config_without_layout = assets.layout.as_ref().map(|_| {
+            let mut assets = assets.clone();
+            assets.layout = None;
+            assets.load_config_and_layout().0
+        });
+        Self {
+            config,
+            layout,
+            config_file_snapshot,
+            config_without_layout,
+            successfully_written_config,
+        }
     }
 }
 
@@ -6181,7 +6430,7 @@ fn init_session(
         plugin_thread: Some(plugin_thread),
         pty_writer_thread: Some(pty_writer_thread),
         background_jobs_thread: Some(background_jobs_thread),
-        checkout_worker: None,
+        worktree_worker: None,
         key_passthrough_clients: HashMap::new(),
         popup_clients: HashSet::new(),
         modal_popup_clients: HashSet::new(),
@@ -6223,7 +6472,7 @@ struct Onboarding {
 
 fn onboarding_floating_pane(onboarding: &Onboarding) -> Option<FloatingPaneLayout> {
     if onboarding.setup_wizard {
-        return Some(plugin_floating_pane(
+        return Some(onboarding_plugin_pane(
             "configuration",
             BTreeMap::from([("is_setup_wizard".to_owned(), "true".to_owned())]),
         ));
@@ -6238,23 +6487,25 @@ fn onboarding_floating_pane(onboarding: &Onboarding) -> Option<FloatingPaneLayou
     } else {
         return None;
     };
-    Some(plugin_floating_pane(
+    Some(onboarding_plugin_pane(
         "about",
         BTreeMap::from([(page.to_owned(), "true".to_owned())]),
     ))
 }
 
-fn plugin_floating_pane(
+fn onboarding_plugin_pane(
     alias: &str,
     configuration: BTreeMap<String, String>,
 ) -> FloatingPaneLayout {
-    let mut pane = FloatingPaneLayout::new();
-    pane.run = Some(Run::Plugin(RunPluginOrAlias::Alias(PluginAlias::new(
-        alias,
-        &Some(configuration),
-        None,
-    ))));
-    pane
+    FloatingPaneLayout {
+        is_automatic_onboarding: true,
+        run: Some(Run::Plugin(RunPluginOrAlias::Alias(PluginAlias::new(
+            alias,
+            &Some(configuration),
+            None,
+        )))),
+        ..Default::default()
+    }
 }
 
 fn should_show_release_notes(

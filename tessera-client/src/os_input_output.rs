@@ -180,6 +180,11 @@ pub trait ClientOsApi: Send + Sync + std::fmt::Debug {
     fn box_clone(&self) -> Box<dyn ClientOsApi>;
     /// Sends a message to the server.
     fn send_to_server(&self, msg: ClientToServerMsg);
+    /// Sends a startup message and reports any transport error.
+    fn try_send_to_server(&self, msg: ClientToServerMsg) -> io::Result<()> {
+        self.send_to_server(msg);
+        Ok(())
+    }
     /// Receives a message on client-side IPC channel
     // This should be called from the client-side router thread only.
     fn recv_from_server(&self) -> Option<(ServerToClientMsg, ErrorContext)>;
@@ -208,6 +213,16 @@ pub trait ClientOsApi: Send + Sync + std::fmt::Debug {
     }
     fn spawn_server(&self, socket_path: &Path, debug: bool) -> Result<(), std::io::Error> {
         crate::spawn_server(socket_path, debug)
+    }
+    /// Start an owned worktree server. External children report readiness through stdout.
+    /// An in-process launcher may return no child and provide readiness through the connection.
+    fn spawn_worktree_server(
+        &self,
+        socket_path: &Path,
+        debug: bool,
+        deadline: tessera_utils::worktrees::WorktreeHandoffDeadline,
+    ) -> io::Result<Option<std::process::Child>> {
+        crate::server_launch::spawn_worktree_server(socket_path, debug, deadline).map(Some)
     }
     fn should_install_panic_hook(&self) -> bool {
         true
@@ -328,12 +343,17 @@ impl ClientOsApi for ClientOsInputOutput {
     }
 
     fn send_to_server(&self, msg: ClientToServerMsg) {
+        let _ = self.try_send_to_server(msg);
+    }
+    fn try_send_to_server(&self, msg: ClientToServerMsg) -> io::Result<()> {
         match self.send_instructions_to_server.lock().unwrap().as_mut() {
-            Some(sender) => {
-                let _ = sender.send_client_msg(msg);
-            },
+            Some(sender) => sender.send_client_msg(msg).map_err(io::Error::other),
             None => {
                 log::warn!("Server not ready, dropping message.");
+                Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "Server is not ready",
+                ))
             },
         }
     }

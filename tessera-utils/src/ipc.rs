@@ -223,6 +223,7 @@ pub enum ServerToClientMsg {
         exit_reason: ExitReason,
     },
     Connected,
+    ConnectedWithHostPaste,
     Log {
         lines: Vec<String>,
     },
@@ -361,7 +362,7 @@ impl<T: Serialize> IpcSenderWithContext<T> {
     pub fn send_client_msg(&mut self, msg: ClientToServerMsg) -> Result<()> {
         let proto_msg: ProtoClientToServerMsg = msg.into();
         write_protobuf_message(&mut self.sender, &proto_msg)?;
-        let _ = self.sender.flush();
+        self.sender.flush()?;
         Ok(())
     }
 

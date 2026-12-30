@@ -1,10 +1,13 @@
 #![cfg(unix)]
 
+use std::{collections::BTreeMap, fs};
+
 use tessera_client::session_resolution::{self, AttachTarget, ResolutionFailure, Stream};
 use tessera_client::ClientInfo;
 use tessera_integration_tests::{keys, LayoutInfo, TestRunner, TestSession, PROMPT, TERMINAL_SIZE};
 use tessera_utils::consts::session_layout_cache_file_name;
 use tessera_utils::input::options::Options;
+use tessera_utils::session_index::SessionIndex;
 
 const RESURRECT_LAYOUT: &str = r#"
 layout {
@@ -109,6 +112,66 @@ fn a_dead_session_with_a_serialized_layout_resolves_to_a_resurrection_that_opens
         grid_snapshot.contains("alpha") && grid_snapshot.workspace_interface_appears()
     });
     zellij.quit();
+}
+
+#[test]
+fn a_failed_resurrection_keeps_the_saved_session_available_for_repair() {
+    let mut session = TestRunner::new(TERMINAL_SIZE)
+        .with_config("session_serialization true\nserialize_pane_viewport true")
+        .with_layout(LayoutInfo::Stringified(RESURRECT_LAYOUT.to_owned()))
+        .start();
+    let terminal = session.expect_pty_spawn();
+    terminal.output(b"CACHED VIEWPORT\n");
+    session.wait_until("the terminal drew its saved contents", |grid| {
+        grid.contains("CACHED VIEWPORT")
+    });
+    session.save_session();
+    session.wait_for_serialized_session_matching(|layout| layout.contains("contents_file="));
+    let name = session.session_name().to_owned();
+    let id = session.session_id();
+    let layout_path = session_layout_cache_file_name(&id);
+    session.quit();
+
+    let original_layout = fs::read(&layout_path).unwrap();
+    fs::write(&layout_path, "layout { pane incompatible_property=true; }").unwrap();
+    let saved_files = || {
+        fs::read_dir(layout_path.parent().unwrap())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = saved_files();
+    let index = SessionIndex::open_default().unwrap();
+    let index_row = index.get(&name).unwrap().unwrap();
+    assert_eq!(index.session_id(&name).unwrap(), Some(id.clone()));
+
+    let failure = resolved(named(Some(&name))).expect_err("an invalid saved layout must fail");
+    assert_eq!(failure.stream, Stream::Err);
+    assert_eq!(failure.exit_code, 2);
+    assert!(failure
+        .message
+        .contains("Unknown pane property: incompatible_property"));
+    assert_eq!(saved_files(), before);
+    assert_eq!(index.get(&name).unwrap(), Some(index_row));
+    assert_eq!(index.session_id(&name).unwrap(), Some(id.clone()));
+
+    fs::write(&layout_path, original_layout).unwrap();
+    match resolved(named(Some(&name))) {
+        Ok(ClientInfo::Resurrect(resolved_name, resolved_path, ..)) => {
+            assert_eq!(resolved_name, name);
+            assert_eq!(resolved_path, layout_path);
+        },
+        other => panic!("a repaired session resolved to {:?}", other.map(described)),
+    }
+    session.resurrect(TERMINAL_SIZE);
+    session.wait_until("the repaired session reopened its saved viewport", |grid| {
+        grid.contains("CACHED VIEWPORT")
+    });
+    assert_eq!(session.session_id(), id);
+    session.quit();
 }
 
 #[test]

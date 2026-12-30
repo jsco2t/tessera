@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import socket
 import sqlite3
@@ -16,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 
@@ -133,6 +135,16 @@ keybinds clear-defaults=true {
         if not self.host_closed:
             wait_for("alternate screen teardown", lambda: b"\x1b[?1049l" in self.client.output)
 
+    def recovery_expired(self, started):
+        limit = started + 7
+        try:
+            self.exited(timeout=max(0, limit - time.monotonic()))
+        except subprocess.TimeoutExpired as error:
+            raise AssertionError("automatic recovery did not return to the terminal within its deadline") from error
+        assert time.monotonic() < limit, "terminal teardown exceeded the recovery deadline"
+        mode = termios.tcgetattr(self.client.master)[3]
+        assert mode & termios.ICANON and mode & termios.ECHO, "terminal modes were not restored"
+
     def proxy(self, session):
         proxy = SocketProxy(self.endpoint(session), self.root)
         self.proxies.append(proxy)
@@ -173,6 +185,9 @@ class SocketProxy:
         self.listener.bind(str(endpoint))
         self.listener.listen()
         self.stopped = threading.Event()
+        self.silent_attachment = threading.Event()
+        self.suppress_attachment = False
+        self.resume_attachment = None
         self.current = None
         self.send_lock = threading.Lock()
         threading.Thread(target=self.accept, daemon=True).start()
@@ -198,6 +213,12 @@ class SocketProxy:
                 # ClientToServerMsg.AttachClient is field 8, length-delimited.
                 if from_client and body[:1] == b"\x42":
                     self.current = (source, destination)
+                    if self.resume_attachment is not None:
+                        self.resume_attachment.wait()
+                    if self.suppress_attachment:
+                        self.silent_attachment.set()
+                        self.stopped.wait()
+                        return
                 with self.send_lock:
                     destination.sendall(header + body)
         except (OSError, EOFError):
@@ -225,6 +246,8 @@ class SocketProxy:
 
     def close(self):
         self.stopped.set()
+        if self.resume_attachment is not None:
+            self.resume_attachment.set()
         self.listener.close()
 
 
@@ -365,12 +388,14 @@ def skip_stale_mru(s):
     s.exited()
 
 
-def managed_history(s):
+def managed_history_destination(s, older=False):
     subprocess.run(["git", "init", "-q", str(s.root)], env=s.env, check=True)
     subprocess.run(["git", "-C", str(s.root), "-c", "user.name=Test", "-c",
                     "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "base"],
                    env=s.env, check=True)
     s.start()
+    if older:
+        s.switch("a", "b")
     offset = len(s.client.output)
     os.write(s.client.master, b"\x0f")
     wait_for("native session navigator", lambda: b"Sessions (" in s.client.output[offset:])
@@ -389,15 +414,201 @@ def managed_history(s):
                 if item["state"] == "ready":
                     return item
     worktree = wait_for("ready managed history destination", record)
+    s.attached(worktree["name"])
+    assert s.endpoint(worktree["name"]).name == worktree["session_id"]
+    return worktree
+
+
+def managed_history(s):
+    worktree = managed_history_destination(s)
     child = worktree["name"]
-    s.attached(child)
-    assert s.endpoint(child).name == worktree["session_id"]
+    marks = s.root / "shell-pid"
+    command = f'printf "%s" "$$" > "{marks}"\n'
+    s.action(child, "write-chars", "--pane-id", "terminal_0", command)
+    shell_pid = wait_for("original managed pane shell", lambda: marks.exists() and marks.read_text())
     s.switch(child, "a")
     s.close_focused_pane()
     s.attached(child)
     assert s.endpoint(child).name == worktree["session_id"], "automatic recovery weakened the managed identity"
+    marks.unlink()
+    s.action(child, "write-chars", "--pane-id", "terminal_0", command)
+    assert wait_for("recovered managed pane shell", lambda: marks.exists() and marks.read_text()) == shell_pid
     os.write(s.client.master, b"\x04")
     s.exited()
+
+
+def managed_history_unavailable(s, condition):
+    worktree = managed_history_destination(s, older=True)
+    checkout = Path(worktree["path"])
+    s.switch(worktree["name"], "b")
+    original_sockets = {p.name for p in s.endpoint("a").parent.iterdir()}
+    if condition == "renamed":
+        subprocess.run(["git", "worktree", "move", str(checkout), str(s.root / "moved")],
+                       cwd=s.root, env=s.env, check=True)
+    elif condition == "removed":
+        subprocess.run(["git", "worktree", "remove", "--force", str(checkout)],
+                       cwd=s.root, env=s.env, check=True)
+    else:
+        checkout.chmod(0)
+    try:
+        s.close_focused_pane()
+        s.attached("a")
+        assert {p.name for p in s.endpoint("a").parent.iterdir()} <= original_sockets, (
+            "automatic recovery allocated a session")
+        os.write(s.client.master, b"\x04")
+        s.exited()
+    finally:
+        if condition == "inaccessible":
+            checkout.chmod(0o700)
+
+
+class GitValidationGate:
+    def __init__(self, scenario):
+        self.root = scenario.root / "git-gate"
+        self.root.mkdir()
+        git = shutil.which("git", path=scenario.env["PATH"])
+        assert git, "Git is required for the managed history tests"
+        wrapper = self.root / "git"
+        wrapper.write_text(f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+root = Path({str(self.root)!r})
+arguments = sys.argv[1:]
+if arguments[:1] == ["-C"]:
+    checkout, query = Path(arguments[1]), arguments[2:]
+else:
+    checkout, query = Path.cwd(), arguments
+if query[:1] == ["rev-parse"] and (root / "target").exists():
+    owner, path, ordinal = json.loads((root / "target").read_text())
+    if owner == os.getppid() and checkout == Path(path):
+        count_file = root / "count"
+        count = int(count_file.read_text()) + 1 if count_file.exists() else 1
+        count_file.write_text(str(count))
+        if count == ordinal:
+            (root / "starting").write_text(str(os.getpid()))
+            (root / "starting").rename(root / "started")
+            while not (root / "release").exists():
+                time.sleep(0.02)
+os.execv({git!r}, [{git!r}, *arguments])
+""")
+        wrapper.chmod(0o700)
+        scenario.env["PATH"] = f"{self.root}{os.pathsep}{scenario.env['PATH']}"
+
+    def arm(self, scenario, worktree, ordinal):
+        (self.root / "target").write_text(
+            json.dumps([scenario.client.process.pid, worktree["path"], ordinal]))
+
+    def wait(self):
+        started = self.root / "started"
+        return wait_for("Git validation to reach the gate",
+                        lambda: started.exists() and int(started.read_text()), timeout=6)
+
+    def release(self):
+        (self.root / "release").touch()
+
+
+def stalled_worktree_recovery(s, ordinal):
+    gate = GitValidationGate(s)
+    worktree = managed_history_destination(s)
+    s.switch(worktree["name"], "a")
+    gate.arm(s, worktree, ordinal)
+    started = time.monotonic()
+    try:
+        s.close_focused_pane()
+        git_pid = gate.wait()
+        s.recovery_expired(started)
+        try:
+            os.kill(git_pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("stalled Git validation survived automatic recovery")
+    finally:
+        gate.release()
+
+
+def delayed_worktree_attachment(s):
+    gate = GitValidationGate(s)
+    worktree = managed_history_destination(s)
+    child = worktree["name"]
+    s.switch(child, "a")
+    proxy = s.proxy(child)
+    proxy.suppress_attachment = True
+    gate.arm(s, worktree, 1)
+    started = time.monotonic()
+    try:
+        s.close_focused_pane()
+        gate.wait()
+        time.sleep(max(0, started + 3.5 - time.monotonic()))
+        gate.release()
+        wait_for("automatic attach reached the silent peer", proxy.silent_attachment.is_set, timeout=3)
+        s.recovery_expired(started)
+    finally:
+        gate.release()
+
+
+def worktree_render_with_busy_index(s):
+    gate = GitValidationGate(s)
+    worktree = managed_history_destination(s)
+    child = worktree["name"]
+    marker = "MANAGED_RECOVERY_RENDER"
+    offset = len(s.client.output)
+    s.action(child, "write-chars", "--pane-id", "terminal_0", f"printf '{marker}\\n'\n")
+    wait_for("marker in the managed pane", lambda: marker.encode() in s.client.output[offset:])
+    s.switch(child, "a")
+    proxy = s.proxy(child)
+    proxy.resume_attachment = threading.Event()
+    gate.arm(s, worktree, 1)
+    index, = s.root.rglob("session_index.sqlite")
+    backup = index.with_name("saved-session-index.sqlite")
+    locked = index.with_name("locked-session-index.sqlite")
+    connection = sqlite3.connect(locked)
+    try:
+        connection.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT)")
+        connection.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        offset = len(s.client.output)
+        s.close_focused_pane()
+        gate.wait()
+        time.sleep(max(0, started + 3.8 - time.monotonic()))
+        gate.release()
+        wait_for("attach validated before making the session index busy", lambda: proxy.current, timeout=2)
+        index.rename(backup)
+        locked.rename(index)
+        proxy.resume_attachment.set()
+        wait_for("managed pane rendered without waiting for the busy index",
+                 lambda: marker.encode() in s.client.output[offset:],
+                 timeout=max(0, started + 5.5 - time.monotonic()))
+        assert s.client.process.poll() is None, "recovery exited before rendering the managed pane"
+    finally:
+        gate.release()
+        proxy.resume_attachment.set()
+        connection.close()
+        if backup.exists():
+            index.unlink(missing_ok=True)
+            backup.rename(index)
+    os.write(s.client.master, b"\x04")
+    s.exited()
+
+
+def blocked_worktree_metadata(s):
+    worktree = managed_history_destination(s)
+    s.switch(worktree["name"], "a")
+    registration = Path(worktree["admin_dir"]) / "gitdir"
+    backup = registration.with_name("gitdir.backup")
+    registration.rename(backup)
+    os.mkfifo(registration)
+    try:
+        started = time.monotonic()
+        s.close_focused_pane()
+        s.recovery_expired(started)
+    finally:
+        registration.unlink()
+        backup.rename(registration)
 
 
 def unavailable(s, reused=False):
@@ -555,9 +766,17 @@ def main():
              ("usable-attachment-disarms-deadline", "true", usable_attachment_disarms_deadline),
              ("skip-stale-mru", "true", skip_stale_mru),
              ("managed-history", "true", managed_history),
+             ("managed-history-git-stall-lookup", "true", lambda s: stalled_worktree_recovery(s, 1)),
+             ("managed-history-git-stall-recheck", "true", lambda s: stalled_worktree_recovery(s, 3)),
+             ("managed-history-shared-deadline", "true", delayed_worktree_attachment),
+             ("managed-history-busy-index-render", "true", worktree_render_with_busy_index),
+             ("managed-history-blocked-metadata", "true", blocked_worktree_metadata),
              ("unavailable", "true", unavailable),
              ("legacy-name-reuse", "true", legacy_name_reuse),
              ("reused-name", "true", lambda s: unavailable(s, True))]
+    cases += [("managed-history-" + condition, "true",
+               lambda s, condition=condition: managed_history_unavailable(s, condition))
+              for condition in ["renamed", "removed", "inaccessible"]]
     cases += [("attach-" + mode, "true", lambda s, mode=mode: failed_destination(s, mode))
               for mode in ["refuse", "reject", "silent", "render-drop", "nonreading", "host-eof"]]
     for name, setting, check in cases:

@@ -817,6 +817,10 @@ layout {
 "#;
 
 fn start(layout: &str, config: &str) -> (TestSession, FakePtyHandle) {
+    start_with_size(SIZE, layout, config)
+}
+
+fn start_with_size(size: Size, layout: &str, config: &str) -> (TestSession, FakePtyHandle) {
     tessera_utils::input::layout::Layout::from_kdl(
         layout,
         Some("sidebar test layout".into()),
@@ -824,7 +828,7 @@ fn start(layout: &str, config: &str) -> (TestSession, FakePtyHandle) {
         None,
     )
     .expect("sidebar test fixtures must parse before starting the application");
-    let zellij = TestRunner::new(SIZE)
+    let zellij = TestRunner::new(size)
         .with_config(config)
         .with_layout(LayoutInfo::Stringified(layout.to_owned()))
         .start();
@@ -1356,6 +1360,28 @@ keybinds {
 }
 
 #[test]
+fn lowercase_o_opens_the_session_manager_only_from_the_sidebar() {
+    let (mut zellij, terminal) = start(SIDEBAR_LAYOUT, "");
+    ready(&zellij);
+    zellij.wait_until("the content terminal is focused", |grid| {
+        grid.cursor.is_some()
+    });
+    zellij.send_stdin(b"o");
+    terminal.wait_for_stdin("the terminal receives ordinary lowercase o", |bytes| {
+        bytes == b"o"
+    });
+
+    enter_sidebar(&zellij);
+    select_session_item(&zellij, zellij.session_name(), 0);
+    zellij.send_stdin(b"o");
+    zellij.wait_until(
+        "lowercase o opens the Session Manager's Sessions view",
+        |grid| grid.contains("Status (0) │ Sessions (") && grid.contains("Session: _"),
+    );
+    zellij.kill_session();
+}
+
+#[test]
 fn enter_on_inbox_opens_the_full_session_manager() {
     for compact in [false, true] {
         let (mut zellij, terminal) = start(SIDEBAR_LAYOUT, "");
@@ -1688,6 +1714,291 @@ fn contextual_help_follows_focus_in_a_combined_sidebar_and_top_bar_layout() {
     );
     assert_eq!(terminal.size(), Some(initial_size));
     zellij.quit();
+}
+
+const ALT_PAGE_DOWN: &[u8] = b"\x1b[6;3~";
+const ALT_PAGE_UP: &[u8] = b"\x1b[5;3~";
+const SIDEBAR_HELP: &[u8] = b"\x1b[32;2u";
+
+fn shortcut_row<'a>(grid: &'a GridSnapshot, label: &str) -> Option<&'a str> {
+    grid.text.lines().find(|line| line.contains(label))
+}
+
+fn help_range(grid: &GridSnapshot) -> Option<(usize, usize, usize)> {
+    let range = regex::Regex::new(r"(\d+)-(\d+)/(\d+)").unwrap();
+    let captures = range.captures(&grid.text)?;
+    Some((
+        captures[1].parse().ok()?,
+        captures[2].parse().ok()?,
+        captures[3].parse().ok()?,
+    ))
+}
+
+fn session_sidebar_row(grid: &GridSnapshot, session_name: &str) -> usize {
+    let sidebar = sidebar_text(grid, 22);
+    session_rows(grid, 22)
+        .into_iter()
+        .find(|row| sidebar.lines().nth(*row).unwrap().contains(session_name))
+        .expect("the session row appears in the sidebar")
+}
+
+#[test]
+fn normal_sidebar_help_follows_physical_movement_and_reloaded_bindings() {
+    let layout = WITH_CONTEXTUAL_HELP.replace(
+        "role \"sidebar\";",
+        "role \"sidebar\"; toggle_key \"Alt PageDown\";",
+    );
+    let (mut session, terminal) = start(
+        &layout,
+        r#"mouse_mode true
+keybinds {
+    normal {
+        bind "Ctrl y" "Alt PageDown" { MoveFocus "Down"; }
+        bind "Ctrl z" { MoveFocus "Down"; WriteChars "compound"; }
+    }
+}"#,
+    );
+    ready(&session);
+    enter_sidebar(&session);
+    session.send_stdin(b"\x1b[H");
+    session.send_stdin(SIDEBAR_HELP);
+    let label = "Select next sidebar item";
+    let initial = session.wait_until("the focused sidebar shows its movement help", |grid| {
+        grid.contains("┌ SIDEBAR") && shortcut_row(grid, label).is_some()
+    });
+    let session_name = session.session_name();
+    let session_row = session_sidebar_row(&initial, session_name);
+    let unselected = initial.cell_style(1, session_row).background;
+    session.send_stdin(&keys::ctrl('y'));
+    session.wait_until("physical Ctrl+y selects the same session row", |grid| {
+        grid.cell_style(1, session_row).background != unselected
+    });
+    session.send_stdin(&keys::ENTER);
+    assert_terminal_focus(&session, &terminal, 'a');
+    assert!(
+        shortcut_row(&initial, label).unwrap().contains("Ctrl y"),
+        "Ctrl+y dispatched movement but its physical key was absent from the help:\n{}",
+        initial.text
+    );
+    assert!(shortcut_row(&initial, label).unwrap().contains("Alt PgDn"));
+    assert!(!shortcut_row(&initial, label).unwrap().contains("Ctrl z"));
+    assert!(!initial.contains("Alt-PgDn"));
+    assert!(!initial.contains("Toggle sidebar width"));
+
+    enter_sidebar(&session);
+    session.send_stdin(b"\x1b[H");
+    session.send_stdin(SIDEBAR_HELP);
+    let reopened = session.wait_until("sidebar help is reopened on Status", |grid| {
+        grid.cell_style(1, session_row).background == unselected
+            && grid.contains("┌ SIDEBAR")
+            && shortcut_row(grid, label).is_some_and(|r| r.contains("Ctrl y"))
+    });
+    session.send_stdin(ALT_PAGE_DOWN);
+    session.wait_until(
+        "the explicit global movement binding retains precedence",
+        |grid| {
+            grid.contains("┌ SIDEBAR")
+                && shortcut_row(grid, label).is_some_and(|r| r.contains("Ctrl y"))
+                && grid.cell_style(1, session_row).background != unselected
+                && help_range(grid).map(|(first, _, _)| first)
+                    == help_range(&reopened).map(|(first, _, _)| first)
+        },
+    );
+    assert_eq!(
+        terminal.size().unwrap().0,
+        98,
+        "bound Alt+PageDown does not toggle width"
+    );
+    session.send_stdin(b"\x1b[H");
+    let before_click = session.wait_until("Home restores Status without closing help", |grid| {
+        grid.contains("┌ SIDEBAR") && grid.cell_style(1, session_row).background == unselected
+    });
+    let (column, line) = before_click.position_of(label).unwrap();
+    click(&session, column, line);
+    let path = session.config_file_path().unwrap();
+    let original = std::fs::read_to_string(&path).unwrap();
+    let changed = original.replace(
+        "bind \"Ctrl y\" \"Alt PageDown\"",
+        "unbind \"Alt PageDown\"; bind \"Ctrl u\"",
+    );
+    assert_ne!(original, changed);
+    let replacement = path.with_extension("replacement.kdl");
+    std::fs::write(&replacement, changed).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    session.wait_until(
+        "the visible help reflects the reloaded physical bindings",
+        |grid| {
+            grid.contains("┌ SIDEBAR")
+                && shortcut_row(grid, label)
+                    .is_some_and(|row| row.contains("Ctrl u") && !row.contains("Ctrl y"))
+                && shortcut_row(grid, "Toggle sidebar width")
+                    .is_some_and(|row| row.contains("Alt PgDn"))
+                && grid.cell_style(1, session_row).background == unselected
+        },
+    );
+    session.send_stdin(&keys::ctrl('u'));
+    session.wait_until(
+        "the reloaded movement binding selects the session",
+        |grid| {
+            grid.contains("┌ SIDEBAR") && grid.cell_style(1, session_row).background != unselected
+        },
+    );
+    session.send_stdin(ALT_PAGE_DOWN);
+    terminal.wait_for_size(
+        "after reload the freed chord dispatches to width",
+        |cols, _| cols == 116,
+    );
+    session.quit();
+}
+
+#[test]
+fn a_resolved_arrow_binding_does_not_trigger_a_sidebar_width_key() {
+    let layout = SIDEBAR_LAYOUT.replace(
+        "role \"sidebar\";",
+        "role \"sidebar\"; toggle_key \"Down\";",
+    );
+    let (mut session, terminal) = start(
+        &layout,
+        r#"keybinds { normal { bind "Ctrl y" { MoveFocus "Down"; }; }; }"#,
+    );
+    ready(&session);
+    enter_sidebar(&session);
+    session.send_stdin(b"\x1b[H");
+    let before = session.snapshot();
+    let session_row = session_sidebar_row(&before, session.session_name());
+    let unselected = before.cell_style(2, session_row);
+    session.send_stdin(&keys::ctrl('y'));
+    session.wait_until(
+        "the resolved movement selects the session instead of collapsing",
+        |grid| {
+            sidebar_text(grid, 22).contains("NORMAL")
+                && grid.cell_style(2, session_row) != unselected
+        },
+    );
+    assert_eq!(terminal.size().unwrap().0, 98);
+    session.send_stdin(&keys::DOWN);
+    terminal.wait_for_size("the physical width key can still collapse", |cols, _| {
+        cols == 116
+    });
+    session.quit();
+}
+
+fn sidebar_width_and_paging_use_focused_context(rows: usize, overflow: bool) {
+    let layout = WITH_CONTEXTUAL_HELP.replace(
+        "role \"sidebar\";",
+        "role \"sidebar\"; toggle_key \"Alt PageDown\";",
+    );
+    // Use distinct executable bindings so the short content view really pages.
+    let config = if overflow {
+        r#"mouse_mode true
+keybinds {
+    normal {
+        bind "Alt a" { NewTab; }
+        bind "Alt b" { NewPane; }
+        bind "Alt d" { Detach; }
+        bind "Alt f" { ToggleFocusFullscreen; }
+        bind "Alt r" { TogglePaneFrames; }
+        bind "Alt s" { SwitchToMode "Scroll"; }
+    }
+}"#
+    } else {
+        "mouse_mode true"
+    };
+    let (mut session, terminal) = start_with_size(Size { cols: 120, rows }, &layout, config);
+    if overflow {
+        session.wait_until("sidebar shows Normal and the shell", |grid| {
+            sidebar_text(grid, 22).contains("NORMAL") && grid.contains("$ ")
+        });
+    } else {
+        ready(&session);
+    }
+    enter_sidebar(&session);
+    session.send_stdin(SIDEBAR_HELP);
+    let initial = session.wait_until("sidebar help displays the requested page shape", |grid| {
+        grid.contains("┌ SIDEBAR")
+            && help_range(grid)
+                .is_some_and(|(first, last, total)| first == 1 && (last < total) == overflow)
+    });
+    session.send_stdin(ALT_PAGE_DOWN);
+    terminal.wait_for_size(
+        "the width chord collapses while help is visible",
+        |cols, _| cols == 116,
+    );
+    let collapsed = session.wait_until("the width chord has one advertised action", |grid| {
+        grid.contains("┌ SIDEBAR")
+            && !grid.contains("Alt-PgDn")
+            && shortcut_row(grid, "Toggle sidebar width")
+                .is_some_and(|row| row.contains("Alt PgDn"))
+    });
+    assert_eq!(collapsed.text.matches("Alt PgDn").count(), 1);
+    let (first, last, total) = help_range(&collapsed).unwrap();
+    assert_eq!(
+        first,
+        help_range(&initial).unwrap().0,
+        "toggling width must not page"
+    );
+    if overflow {
+        assert!(
+            last < total,
+            "the compact fixture must still have more than one page"
+        );
+        let (column, row) = collapsed.position_of("< > Hide").unwrap();
+        click(&session, column + 2, row);
+        session.wait_until("the pointer moves to the next help page", |grid| {
+            help_range(grid).is_some_and(|(first, _, _)| first > 1)
+        });
+        session.send_stdin(ALT_PAGE_UP);
+        session.wait_until(
+            "the other unbound paging chord returns to the first page",
+            |grid| help_range(grid) == help_range(&collapsed),
+        );
+    } else {
+        session.send_stdin(ALT_PAGE_UP);
+        session.wait_until_quiet_for_up_to(
+            "the other paging chord clamps on one page",
+            Duration::from_millis(300),
+            |grid| grid.contains("┌ SIDEBAR") && help_range(grid) == help_range(&collapsed),
+        );
+    }
+    assert_eq!(terminal.size().unwrap().0, 116);
+    session.send_stdin(ALT_PAGE_DOWN);
+    terminal.wait_for_size("the width chord expands without closing help", |cols, _| {
+        cols == 98
+    });
+    session.send_stdin(&keys::RIGHT);
+    session.wait_until("focus returns to content", |grid| {
+        grid.cursor.is_some() && !grid.contains("┌ SIDEBAR")
+    });
+    session.send_stdin(b"\x1b[32;6u");
+    let content = session.wait_until(
+        "content help advertises the now free paging chord",
+        |grid| {
+            // The content cursor can cover the first letter of the title.
+            grid.contains("ORMAL ─")
+                && grid.contains("Alt-PgDn")
+                && help_range(grid)
+                    .is_some_and(|(first, last, total)| first == 1 && (!overflow || last < total))
+        },
+    );
+    if overflow {
+        let (first, _, _) = help_range(&content).unwrap();
+        session.send_stdin(ALT_PAGE_DOWN);
+        session.wait_until("the width chord now pages in content", |grid| {
+            help_range(grid).is_some_and(|(current, _, _)| current > first)
+        });
+    }
+    assert_eq!(terminal.size().unwrap().0, 98);
+    session.quit();
+}
+
+#[test]
+fn sidebar_width_takes_precedence_in_a_single_help_page() {
+    sidebar_width_and_paging_use_focused_context(36, false);
+}
+
+#[test]
+fn sidebar_width_takes_precedence_with_more_help_pages() {
+    sidebar_width_and_paging_use_focused_context(10, true);
 }
 
 fn shared_bars_slots(session: &TestSession) -> BTreeSet<u32> {

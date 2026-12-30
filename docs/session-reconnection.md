@@ -31,14 +31,22 @@ socket identity before attaching. It does not create or resurrect a destination,
 and a reused name cannot redirect it to a different session. Managed worktree
 sessions also retain their exact identity and must still be ready to open.
 
-Unavailable entries are skipped in history order. With no eligible entry the
-client returns to the terminal. An attempted destination has a bounded connection
-wait and must render within five seconds. If a destination rejects, disconnects
-or stays silent before its first usable render, the client returns to the
-terminal without trying another destination. An automatic recovery chain never
-visits an identity twice; rendering followed by keyboard or mouse
-input starts a new recovery chain, so later independent disconnects can return
-to a still-running previous session.
+Each recovery has five seconds from the start of history selection to the first
+usable render. That includes worktree validation, the connection, and any
+fallback to an older entry. A moved, removed, or inaccessible checkout is
+unavailable. The client skips unavailable entries in history order while
+time remains, including a socket that disappears or refuses the connection.
+With no eligible entry, the client returns to the terminal. It also returns
+if a connected session rejects the attachment, disconnects before rendering,
+or reaches the deadline without a usable render.
+
+When the budget expires during worktree validation, the client stops the
+pending Git query and allows a short interval for cleanup before restoring the
+terminal. The client also restores the terminal if a checkout metadata read
+stalls past the deadline. An automatic recovery chain never visits an identity
+twice. Rendering followed by keyboard or mouse input starts a new recovery
+chain, so later independent disconnects can return to a still-running previous
+session.
 
 ## Intentionally return to the terminal
 

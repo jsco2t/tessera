@@ -867,6 +867,10 @@ pub fn focus_session_pane(session_name: &str, pane_id: PaneId) {
 /// Subscribe to `EventType::ActionComplete`: its context contains this token in
 /// `session_management_request`, the identity in `session_management_id`, and
 /// `session_management_status` (`ok` after the destination acknowledges, otherwise `error`).
+/// A failed result with `session_management_error_kind` set to `unconfirmed` means
+/// the result of the write is uncertain.
+/// Successful creation replies can include `session_management_tab_id` or
+/// `session_management_pane_id` for the affected item.
 /// Requires `ChangeApplicationState`.
 pub fn manage_session(
     session_name: &str,
@@ -2684,6 +2688,16 @@ pub fn create_worktree_session_in_background(
     }
 }
 
+/// Submit Open or confirmed removal to the session's owned worktree worker.
+pub fn run_worktree_operation_in_background(
+    operation: crate::native::WorktreeOperation,
+) -> Result<crate::native::WorktreeOperationTicket, String> {
+    match native::command(PluginCommand::RunWorktreeOperationInBackground(operation)) {
+        HostResponse::WorktreeOperation(result) => result,
+        _ => Err("The host did not accept the worktree operation.".into()),
+    }
+}
+
 /// Explicitly remove a stopped session's owned checkout and associated resources.
 pub fn remove_worktree_session(session_id: &str) -> Result<(), String> {
     match native::command(PluginCommand::RemoveWorktreeSession {
@@ -2698,6 +2712,15 @@ pub fn remove_worktree_session(session_id: &str) -> Result<(), String> {
 pub fn list_related_worktree_sessions(
 ) -> Result<Vec<tessera_utils::worktrees::WorktreeSession>, String> {
     match native::command(PluginCommand::ListRelatedWorktreeSessions) {
+        HostResponse::Worktrees(result) => result,
+        response => panic!("unexpected native host response: {response:?}"),
+    }
+}
+
+/// Refresh related worktree records from custody without probing checkout paths.
+pub fn list_related_worktree_records(
+) -> Result<Vec<tessera_utils::worktrees::WorktreeSession>, String> {
+    match native::command(PluginCommand::ListRelatedWorktreeRecords) {
         HostResponse::Worktrees(result) => result,
         response => panic!("unexpected native host response: {response:?}"),
     }

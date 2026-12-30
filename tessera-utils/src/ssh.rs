@@ -5,7 +5,7 @@ use crate::remote::{
     MAX_REMOTE_ITEMS_PER_SESSION, MAX_REMOTE_SESSIONS,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -33,6 +33,7 @@ const FOREGROUND_OPTIONS: [&str; 6] = [
 pub const PEER_MISSING_SESSION: i32 = 41;
 pub const PEER_START_FAILED: i32 = 42;
 pub const PEER_REQUEST_FAILED: i32 = 43;
+pub const PEER_STALE_SELECTION: i32 = 44;
 pub const PEER_COMMAND: &str = "ssh-peer";
 
 #[derive(Debug)]
@@ -44,8 +45,10 @@ pub enum SshError {
     Authentication(String),
     Connection(String),
     MissingSession(String),
+    StaleSelection,
     Startup(String),
     Peer(String),
+    InventoryIdsUnsupported,
     Timeout,
 }
 
@@ -67,10 +70,12 @@ impl fmt::Display for SshError {
             Self::Command(error) => write!(f, "Could not run OpenSSH: {error}. Check that ssh is installed."),
             Self::HostKey(message) => write!(f, "SSH host verification failed. Verify the host key with its administrator and update known_hosts. {message}"),
             Self::Authentication(message) => write!(f, "SSH authentication failed. Check the SSH user and identity or load the key into your agent. {message}"),
-            Self::Connection(message) => write!(f, "SSH connection failed or was lost. Check the connection and retry the same session name. {message}"),
+            Self::Connection(message) => write!(f, "SSH connection failed or was lost. Check the connection and retry. {message}"),
             Self::MissingSession(message) => write!(f, "Remote session was not found. Check its exact name or use --create to start it. {message}"),
+            Self::StaleSelection => write!(f, "{}", crate::remote::STALE_SSH_SELECTION),
             Self::Startup(message) => write!(f, "Remote session startup failed. Check the remote Tessera config and retry the same session name. {message}"),
             Self::Peer(message) => write!(f, "Remote Tessera request failed. Check that Tessera is installed and available on the SSH host. {message}"),
+            Self::InventoryIdsUnsupported => write!(f, "The remote Tessera version does not include workspace IDs in inventory."),
             Self::Timeout => write!(f, "SSH request timed out. Check that the host and remote Tessera respond."),
         }
     }
@@ -196,6 +201,55 @@ pub fn list_remotes() -> Result<Vec<String>, SshError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(registry_error)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteRegistration {
+    pub alias: String,
+    pub id: i64,
+}
+
+pub fn list_remote_registrations() -> Result<Vec<RemoteRegistration>, SshError> {
+    remote_registrations(&mut open_registry()?).map_err(registry_error)
+}
+
+fn remote_registrations(connection: &mut Connection) -> rusqlite::Result<Vec<RemoteRegistration>> {
+    let initialized: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'remote_registration_ids')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !initialized {
+        // Migrate the alias-only registry atomically. Triggers also track writes by older CLI clients.
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS remote_registration_ids (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alias TEXT UNIQUE NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS remote_registration_insert AFTER INSERT ON remotes BEGIN
+                INSERT INTO remote_registration_ids (alias) VALUES (NEW.alias);
+            END;
+            CREATE TRIGGER IF NOT EXISTS remote_registration_delete AFTER DELETE ON remotes BEGIN
+                DELETE FROM remote_registration_ids WHERE alias = OLD.alias;
+            END;
+            INSERT INTO remote_registration_ids (alias)
+                SELECT alias FROM remotes
+                WHERE alias NOT IN (SELECT alias FROM remote_registration_ids);",
+        )?;
+        transaction.commit()?;
+    }
+    let mut statement = connection.prepare(
+        "SELECT remotes.alias, remote_registration_ids.id FROM remotes
+         JOIN remote_registration_ids USING (alias) ORDER BY remotes.alias",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(RemoteRegistration {
+            alias: row.get(0)?,
+            id: row.get(1)?,
+        })
+    })?;
+    rows.collect()
+}
+
 pub fn add_remote(alias: &str) -> Result<(), SshError> {
     validate_alias(alias)?;
     open_registry()?
@@ -249,10 +303,15 @@ fn require_remote_in(alias: &str, registry: Option<&Path>) -> Result<(), SshErro
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PeerRequest {
     Inventory,
+    InventoryWithSessionIds,
     Attention(RemoteAttentionAction),
     Attach {
         session: String,
         create: bool,
+        pane: Option<PaneId>,
+    },
+    AttachById {
+        session_id: String,
         pane: Option<PaneId>,
     },
     Mirror {
@@ -464,13 +523,31 @@ pub fn attach(
     pane: Option<PaneId>,
     registry: Option<&Path>,
 ) -> Result<(), SshError> {
-    require_remote_in(&target.alias, registry)?;
     let request = PeerRequest::Attach {
         session: target.session.clone(),
         create,
         pane,
     };
-    let mut process = ssh_command(&target.alias, &request, true)?
+    run_attach(&target.alias, request, registry)
+}
+
+pub fn attach_discovered(
+    alias: &str,
+    session_id: &str,
+    pane: Option<PaneId>,
+    registry: Option<&Path>,
+) -> Result<(), SshError> {
+    validate_session_id(session_id)?;
+    let request = PeerRequest::AttachById {
+        session_id: session_id.to_owned(),
+        pane,
+    };
+    run_attach(alias, request, registry)
+}
+
+fn run_attach(alias: &str, request: PeerRequest, registry: Option<&Path>) -> Result<(), SshError> {
+    require_remote_in(alias, registry)?;
+    let mut process = ssh_command(alias, &request, true)?
         .stderr(Stdio::piped())
         .spawn()
         .map_err(SshError::Command)?;
@@ -492,6 +569,34 @@ pub fn attach(
     interpret_status(status, &diagnostics)
 }
 
+pub fn validate_session_id(id: &str) -> Result<(), SshError> {
+    if id.len() == crate::consts::SESSION_ID_LENGTH
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(())
+    } else {
+        Err(SshError::Invalid("Invalid remote workspace ID.".to_owned()))
+    }
+}
+
+pub fn query_inventory(alias: &str) -> Result<(PeerResponse, bool), SshError> {
+    query_inventory_with(|request| query(alias, request))
+}
+
+fn query_inventory_with(
+    mut fetch: impl FnMut(&PeerRequest) -> Result<PeerResponse, SshError>,
+) -> Result<(PeerResponse, bool), SshError> {
+    match fetch(&PeerRequest::InventoryWithSessionIds) {
+        Ok(response) => Ok((response, true)),
+        Err(SshError::InventoryIdsUnsupported) => {
+            fetch(&PeerRequest::Inventory).map(|response| (response, false))
+        },
+        Err(error) => Err(error),
+    }
+}
+
 pub fn query(alias: &str, request: &PeerRequest) -> Result<PeerResponse, SshError> {
     require_remote(alias)?;
     let command = ssh_command(alias, request, false)?;
@@ -499,10 +604,13 @@ pub fn query(alias: &str, request: &PeerRequest) -> Result<PeerResponse, SshErro
         .enable_all()
         .build()
         .map_err(SshError::Command)?;
-    runtime.block_on(query_with_deadline(command))
+    runtime.block_on(query_with_deadline(command, request))
 }
 
-async fn query_with_deadline(command: Command) -> Result<PeerResponse, SshError> {
+async fn query_with_deadline(
+    command: Command,
+    request: &PeerRequest,
+) -> Result<PeerResponse, SshError> {
     let mut child = tokio::process::Command::from(command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -518,6 +626,13 @@ async fn query_with_deadline(command: Command) -> Result<PeerResponse, SshError>
             read_bounded(stdout, MAX_REPLY_BYTES),
             read_diagnostics(stderr),
         )?;
+        if matches!(request, PeerRequest::InventoryWithSessionIds)
+            && status.code() == Some(PEER_REQUEST_FAILED)
+            && String::from_utf8_lossy(&diagnostics)
+                .contains("unknown variant `InventoryWithSessionIds`, expected")
+        {
+            return Err(SshError::InventoryIdsUnsupported);
+        }
         interpret_status(status, &diagnostics)?;
         serde_json::from_slice(&output).map_err(peer_error)
     })
@@ -549,14 +664,17 @@ async fn read_bounded(reader: impl AsyncRead + Unpin, limit: usize) -> Result<Ve
 
 async fn read_diagnostics(mut reader: impl AsyncRead + Unpin) -> Result<Vec<u8>, SshError> {
     let mut diagnostics = Vec::new();
-    (&mut reader)
-        .take(MAX_DIAGNOSTIC_BYTES as u64)
-        .read_to_end(&mut diagnostics)
-        .await
-        .map_err(SshError::Command)?;
-    tokio::io::copy(&mut reader, &mut tokio::io::sink())
-        .await
-        .map_err(SshError::Command)?;
+    let mut buffer = [0; 4096];
+    loop {
+        let count = reader.read(&mut buffer).await.map_err(SshError::Command)?;
+        if count == 0 {
+            break;
+        }
+        // The peer's error follows any OpenSSH banner.
+        let discarded = (diagnostics.len() + count).saturating_sub(MAX_DIAGNOSTIC_BYTES);
+        diagnostics.drain(..discarded);
+        diagnostics.extend_from_slice(&buffer[..count]);
+    }
     Ok(diagnostics)
 }
 
@@ -569,6 +687,7 @@ fn interpret_status(status: ExitStatus, diagnostics: &[u8]) -> Result<(), SshErr
     let diagnostic = clean_remote_text(text.trim());
     let error = match status.code() {
         Some(PEER_MISSING_SESSION) => SshError::MissingSession(diagnostic),
+        Some(PEER_STALE_SELECTION) => SshError::StaleSelection,
         Some(PEER_START_FAILED) => SshError::Startup(diagnostic),
         Some(255)
             if text.contains("Host key verification failed")
@@ -592,6 +711,121 @@ fn interpret_status(status: ExitStatus, diagnostics: &[u8]) -> Result<(), SshErr
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_registry_writes_preserve_or_replace_registration_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ssh-remotes.db");
+        let legacy = Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE remotes (alias TEXT PRIMARY KEY NOT NULL);
+                 INSERT INTO remotes (alias) VALUES ('peer');",
+            )
+            .unwrap();
+        let mut service = Connection::open(&path).unwrap();
+        let original = remote_registrations(&mut service).unwrap();
+        assert_eq!(original.len(), 1);
+        assert_eq!(original[0].alias, "peer");
+
+        let legacy_add = "INSERT OR IGNORE INTO remotes (alias) VALUES (?1)";
+        assert_eq!(legacy.execute(legacy_add, ["peer"]).unwrap(), 0);
+        assert_eq!(remote_registrations(&mut service).unwrap(), original);
+
+        legacy
+            .execute("DELETE FROM remotes WHERE alias = ?1", ["peer"])
+            .unwrap();
+        legacy.execute(legacy_add, ["peer"]).unwrap();
+        let mut reopened = Connection::open(&path).unwrap();
+        let replacement = remote_registrations(&mut reopened).unwrap();
+        assert_eq!(replacement.len(), 1);
+        assert_eq!(replacement[0].alias, "peer");
+        assert_ne!(replacement[0].id, original[0].id);
+        assert_eq!(remote_registrations(&mut service).unwrap(), replacement);
+
+        legacy
+            .execute("DELETE FROM remotes WHERE alias = ?1", ["peer"])
+            .unwrap();
+        assert!(remote_registrations(&mut service).unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_peer_refuses_an_identity_bound_attach_as_an_unknown_request() {
+        #[derive(Deserialize)]
+        enum LegacyPeerRequest {
+            Attach {
+                session: String,
+                create: bool,
+                pane: Option<PaneId>,
+            },
+        }
+
+        let direct = PeerRequest::Attach {
+            session: "test".to_owned(),
+            create: false,
+            pane: None,
+        };
+        let held = PeerRequest::AttachById {
+            session_id: "0123456789ab".to_owned(),
+            pane: Some(PaneId::Plugin(2)),
+        };
+        let LegacyPeerRequest::Attach {
+            session,
+            create,
+            pane,
+        } = serde_json::from_slice(&serde_json::to_vec(&direct).unwrap()).unwrap();
+        assert_eq!(session, "test");
+        assert!(!create);
+        assert_eq!(pane, None);
+        assert!(
+            serde_json::from_slice::<LegacyPeerRequest>(&serde_json::to_vec(&held).unwrap())
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn long_ssh_banner_does_not_prevent_legacy_inventory_fallback() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let greeting = "Welcome to our network. ";
+        let banner = greeting.repeat(MAX_DIAGNOSTIC_BYTES / greeting.len() + 1);
+        let rejection = "unknown variant `InventoryWithSessionIds`, expected `Inventory`";
+        let mut requests = Vec::new();
+        let (reply, supports_ids) = query_inventory_with(|request| {
+            let mut command = Command::new("sh");
+            match request {
+                PeerRequest::InventoryWithSessionIds => {
+                    requests.push("with IDs");
+                    command.args([
+                        "-c",
+                        "printf '%s\n%s\n' \"$1\" \"$2\" >&2; exit \"$3\"",
+                        "ssh-fixture",
+                        &banner,
+                        rejection,
+                        &PEER_REQUEST_FAILED.to_string(),
+                    ]);
+                },
+                PeerRequest::Inventory => {
+                    requests.push("legacy");
+                    let reply = serde_json::to_string(&PeerResponse::Inventory {
+                        sessions: vec![],
+                        attention: vec![],
+                    })
+                    .unwrap();
+                    command.args(["-c", "printf '%s' \"$1\"", "ssh-fixture", &reply]);
+                },
+                _ => unreachable!("inventory must send only inventory requests"),
+            }
+            runtime.block_on(query_with_deadline(command, request))
+        })
+        .unwrap();
+        assert!(matches!(reply, PeerResponse::Inventory { .. }));
+        assert!(!supports_ids);
+        assert_eq!(requests, ["with IDs", "legacy"]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn excess_diagnostics_do_not_discard_a_valid_inventory() {
@@ -612,7 +846,9 @@ mod tests {
             .build()
             .unwrap();
         assert!(matches!(
-            runtime.block_on(query_with_deadline(command)).unwrap(),
+            runtime
+                .block_on(query_with_deadline(command, &PeerRequest::Inventory))
+                .unwrap(),
             PeerResponse::Inventory { .. }
         ));
     }

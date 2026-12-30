@@ -21,7 +21,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tessera_utils::components::HostResponse;
+use tessera_utils::components::{HostResponse, WorktreeOperation, WorktreeOperationTicket};
 use tessera_utils::data::{
     BorderStyleOverride, BreakPanesToNewTabResponse, BreakPanesToTabWithIdResponse,
     BreakPanesToTabWithIndexResponse, CommandType, ConfigSnapshot, ConnectToSession,
@@ -631,11 +631,15 @@ fn get_saved_session_preview(env: &PluginEnv, name: String) {
 }
 
 fn remote_connections(env: &PluginEnv, command: tessera_utils::remote::RemoteCommand) {
-    let client_id = acting_client(env);
+    let requester = crate::remote_service::RemoteRequester {
+        plugin_id: self_pane_id(env),
+        client_id: acting_client(env),
+        lifetime: env.lifetime.clone(),
+    };
     let _ = env
         .senders
         .send_to_background_jobs(crate::background_jobs::BackgroundJob::Remote(
-            crate::remote_service::RemoteJob::Command { client_id, command },
+            crate::remote_service::RemoteJob::Command { requester, command },
         ));
 }
 
@@ -1193,19 +1197,22 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                     ))
                     .non_fatal();
                 },
-                PluginCommand::ListRelatedWorktreeSessions => {
+                command @ (PluginCommand::ListRelatedWorktreeSessions
+                | PluginCommand::ListRelatedWorktreeRecords) => {
+                    let probe_checkout =
+                        matches!(command, PluginCommand::ListRelatedWorktreeSessions);
                     let result = current_worktree_source(env).and_then(|source| {
                         let id = source.session_id.ok_or(
                             "The source session has no stable identity. Start a Tessera repository session and retry.".to_owned(),
                         )?;
-                        list_owned_worktrees(Some(&id))
+                        list_owned_worktrees(Some(&id), probe_checkout)
                     });
                     env.respond(HostResponse::Worktrees(result.map_err(answering_error)))
                         .non_fatal();
                 },
                 PluginCommand::ListWorktreeSessions => {
                     env.respond(HostResponse::Worktrees(
-                        list_owned_worktrees(None).map_err(answering_error),
+                        list_owned_worktrees(None, false).map_err(answering_error),
                     ))
                     .non_fatal();
                 },
@@ -1221,8 +1228,14 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                     ))
                     .non_fatal();
                 },
+                PluginCommand::RunWorktreeOperationInBackground(operation) => {
+                    env.respond(HostResponse::WorktreeOperation(
+                        submit_worktree_operation(env, operation).map_err(answering_error),
+                    ))
+                    .non_fatal();
+                },
                 PluginCommand::RemoveWorktreeSession { session_id } => {
-                    let result = remove_owned_worktree(&session_id);
+                    let result = crate::worktree_jobs::remove_worktree(&session_id, None);
                     if result.is_ok() {
                         notify_session_index_changed(env);
                     }
@@ -1560,6 +1573,10 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                 ) {
                     env.respond(HostResponse::WorktreeCreation(Err(
                         "This component does not have permission to create a worktree.".into(),
+                    )))?;
+                } else if matches!(command, PluginCommand::RunWorktreeOperationInBackground(_)) {
+                    env.respond(HostResponse::WorktreeOperation(Err(
+                        "This component does not have permission to manage worktrees.".into(),
                     )))?;
                 }
                 log::error!(
@@ -2278,17 +2295,27 @@ fn run_keybinding(
             .and_then(|_| receiver.recv_timeout(Duration::from_secs(5)).ok())
             .flatten();
         let accepted = actions.is_some();
-        if let Some((actions, acting_base_mode)) = actions {
-            for action in actions {
-                match crate::route::route_bound_mouse_action(
-                    action,
+        if let Some(resolved) = actions {
+            if let Some(target) = resolved.rename_popup {
+                crate::route::route_rename_keybinding(
+                    target,
                     client_id,
-                    senders.clone(),
-                    default_shell.clone(),
-                    acting_base_mode,
-                ) {
-                    Ok((true, _)) | Err(_) => break,
-                    Ok((false, _)) => {},
+                    &senders,
+                    resolved.base_mode,
+                )
+                .non_fatal();
+            } else {
+                for action in resolved.actions {
+                    match crate::route::route_bound_mouse_action(
+                        action,
+                        client_id,
+                        senders.clone(),
+                        default_shell.clone(),
+                        resolved.base_mode,
+                    ) {
+                        Ok((true, _)) | Err(_) => break,
+                        Ok((false, _)) => {},
+                    }
                 }
             }
         }
@@ -4229,10 +4256,12 @@ fn notify_session_index_changed(env: &PluginEnv) {
 
 fn list_owned_worktrees(
     source_id: Option<&str>,
+    probe_checkout: bool,
 ) -> std::result::Result<Vec<tessera_utils::worktrees::WorktreeSession>, String> {
     let store = tessera_utils::worktrees::WorktreeStore::open_default()?;
     let mut records = match source_id {
-        Some(id) => store.list_related_with_checkout_access(id)?,
+        Some(id) if probe_checkout => store.list_related_with_checkout_access(id)?,
+        Some(id) => store.list_related(id)?,
         None => store.list()?,
     };
     let names = tessera_utils::session_index::SessionIndex::open_default()
@@ -4306,27 +4335,7 @@ fn prepare_owned_worktree(
     let source_id = source
         .session_id
         .ok_or("The source session has no stable identity. Restart it and try again.".to_owned())?;
-    let store = tessera_utils::worktrees::WorktreeStore::open_default()?;
-    let eligible = store.list_related(&source_id)?;
-    if !eligible.iter().any(|record| record.session_id == id) {
-        return Err("This session has no related worktree. Start a repository session and use n to create one.".into());
-    }
-    let index =
-        tessera_utils::session_index::SessionIndex::open_default().map_err(|e| e.to_string())?;
-    store.prepare_for_open_with(
-        id,
-        |record| {
-            index
-                .restore_managed_worktree_with_status(&record.name, &record.session_id, &record.path)
-                .map_err(|error| format!("Cannot restore this worktree's session identity: {error}. Rename any conflicting session in the navigator and retry; no existing session was replaced."))
-        },
-        |record| {
-            index
-                .delete_registered_id(&record.session_id)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        },
-    )
+    crate::worktree_jobs::prepare_worktree(&source_id, id, None)
 }
 
 fn create_owned_worktree(
@@ -4367,26 +4376,20 @@ fn submit_worktree_creation(
     Ok(ticket)
 }
 
-fn remove_owned_worktree(id: &str) -> std::result::Result<(), String> {
-    tessera_utils::worktrees::WorktreeStore::open_default()?.remove_with(id, |record| {
-        // The shared lease proves the runtime has drained. Resolve and delete
-        // by immutable id, so a rename cannot redirect cleanup to another session.
-        let cache = tessera_utils::consts::session_info_folder_for_session(&record.session_id);
-        match std::fs::remove_dir_all(&cache) {
-            Ok(()) => {},
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-            Err(e) => {
-                return Err(format!(
-                    "Could not remove session cache {}: {e}. Retry cleanup.",
-                    cache.display()
-                ))
-            },
-        }
-        tessera_utils::session_index::SessionIndex::open_default()
-            .and_then(|index| index.delete_registered_id(&record.session_id))
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    })
+fn submit_worktree_operation(
+    env: &PluginEnv,
+    operation: WorktreeOperation,
+) -> std::result::Result<WorktreeOperationTicket, String> {
+    let (updates, ticket) = WorktreeOperationTicket::operation_channel();
+    env.senders
+        .send_to_server(ServerInstruction::RunWorktreeOperationInBackground {
+            client_id: acting_client(env),
+            source_cwd: worktree_source_cwd(env).to_path_buf(),
+            operation,
+            updates,
+        })
+        .map_err(|error| format!("Could not submit the worktree operation: {error}"))?;
+    Ok(ticket)
 }
 
 fn delete_session_index_row(session_name: &str) {
@@ -5724,6 +5727,7 @@ fn get_session_list(env: &PluginEnv) {
                 })
                 .unwrap_or_default();
 
+            let scan_started = std::time::Instant::now();
             let (mut live_sessions_map, resurrectable_sessions_map) =
                 scan_session_list_default_dirs(
                     &session_name,
@@ -5743,6 +5747,7 @@ fn get_session_list(env: &PluginEnv) {
                     live_sessions_map.clone(),
                     resurrectable_sessions_map.clone(),
                     Some((env.plugin_id, acting_client(env))),
+                    scan_started,
                 ));
 
             // Live memory may contain command details that this plugin cannot read.
@@ -6909,6 +6914,7 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         | PluginCommand::CreateWorktreeSession { .. }
         | PluginCommand::CreateWorktreeSessionInBackground { .. }
         | PluginCommand::RemoveWorktreeSession { .. }
+        | PluginCommand::RunWorktreeOperationInBackground(_)
         | PluginCommand::KillSessionsAndReply(..)
         | PluginCommand::DeleteDeadSessionAndReply(..)
         | PluginCommand::DeleteAllDeadSessionsAndReply
@@ -6943,6 +6949,7 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         | PluginCommand::GetPanePid { .. }
         | PluginCommand::GetPaneRunningCommand { .. }
         | PluginCommand::ListRelatedWorktreeSessions
+        | PluginCommand::ListRelatedWorktreeRecords
         | PluginCommand::ListWorktreeSessions
         | PluginCommand::GetPaneCwd { .. }
         | PluginCommand::GenerateRandomName
@@ -7329,6 +7336,19 @@ mod answer_tests {
             &*env.response.borrow(),
             HostResponse::WorktreeCreation(Err(error)) if error.contains("permission")
         ));
+        for operation in [
+            WorktreeOperation::Open("worktree-id".into()),
+            WorktreeOperation::Remove("worktree-id".into()),
+        ] {
+            run_plugin_command(
+                &mut env,
+                PluginCommand::RunWorktreeOperationInBackground(operation),
+            );
+            assert!(matches!(
+                &*env.response.borrow(),
+                HostResponse::WorktreeOperation(Err(error)) if error.contains("permission")
+            ));
+        }
     }
 
     #[test]
@@ -7389,7 +7409,11 @@ mod answer_tests {
                 PluginCommand::CreateWorktreeSessionInBackground {
                     branch: "private-branch".into(),
                 },
+                PluginCommand::RunWorktreeOperationInBackground(WorktreeOperation::Open(
+                    "missing-worktree".into(),
+                )),
                 PluginCommand::ListRelatedWorktreeSessions,
+                PluginCommand::ListRelatedWorktreeRecords,
             ] {
                 let mut env = crate::plugins::plugin_tests::plugin_env_with_permissions(&[
                     PermissionType::ReadApplicationState,
@@ -7401,6 +7425,10 @@ mod answer_tests {
                     | PluginCommand::CreateWorktreeSessionInBackground { .. } => {
                         "Could not submit the worktree checkout: failed to get server sender".into()
                     },
+                    PluginCommand::RunWorktreeOperationInBackground(_) => {
+                        "Could not submit the worktree operation: failed to get server sender"
+                            .into()
+                    },
                     _ => current_worktree_source(&env).unwrap_err(),
                 };
                 env.api_trace.set_redacting(redact);
@@ -7409,7 +7437,8 @@ mod answer_tests {
                 match &*env.response.borrow() {
                     HostResponse::Worktree(Err(error))
                     | HostResponse::Worktrees(Err(error))
-                    | HostResponse::WorktreeCreation(Err(error)) => {
+                    | HostResponse::WorktreeCreation(Err(error))
+                    | HostResponse::WorktreeOperation(Err(error)) => {
                         assert_eq!(error, &expected_error);
                     },
                     response => panic!("expected the original worktree error, got {response:?}"),
@@ -7584,7 +7613,11 @@ mod contextual_keybinding_tests {
         assert_eq!((popup_id, client_id), (42, 2));
         assert!(binding == request);
         response
-            .send(Some((request.actions, InputMode::Normal)))
+            .send(Some(crate::screen::ResolvedContextualHelpBinding {
+                actions: request.actions,
+                base_mode: InputMode::Normal,
+                rename_popup: None,
+            }))
             .unwrap();
         for expected in [b'a', b'b'] {
             let (clear, _) = screen_receiver
@@ -7684,7 +7717,13 @@ mod contextual_base_dispatch_tests {
             else {
                 panic!("resolve must use the acting client");
             };
-            response.send(Some((request.actions, base))).unwrap();
+            response
+                .send(Some(crate::screen::ResolvedContextualHelpBinding {
+                    actions: request.actions,
+                    base_mode: base,
+                    rename_popup: None,
+                }))
+                .unwrap();
             let (dispatch, _) = screen_receiver
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();

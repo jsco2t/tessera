@@ -4,12 +4,65 @@
 //! persistent OS lease; removed records remain as tombstones against stale starts.
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 mod git_process;
 use git_process::GitControl;
+
+pub const WORKTREE_STARTUP_READY: &[u8] = b"ready\n";
+
+/// Same-host monotonic cutoff passed to an explicitly started worktree server.
+#[derive(Clone, Copy)]
+pub struct WorktreeHandoffDeadline(pub u64);
+
+impl WorktreeHandoffDeadline {
+    pub fn start() -> io::Result<Self> {
+        Ok(Self(handoff_clock_millis()?.saturating_add(5_000)))
+    }
+
+    pub fn remaining(self) -> io::Result<Duration> {
+        match self.0.checked_sub(handoff_clock_millis()?) {
+            Some(millis) if millis > 0 => Ok(Duration::from_millis(millis)),
+            _ => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Worktree handoff timed out",
+            )),
+        }
+    }
+
+    /// End Git work before the client can terminate its server child.
+    pub fn git_deadline(self) -> io::Result<Instant> {
+        let remaining = self.remaining()?;
+        let budget = remaining
+            .checked_sub(Duration::from_millis(250))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Worktree handoff timed out"))?;
+        Ok(Instant::now() + budget)
+    }
+}
+
+#[cfg(unix)]
+fn handoff_clock_millis() -> io::Result<u64> {
+    let mut elapsed = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: elapsed is writable for the duration of clock_gettime.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut elapsed) } == 0 {
+        Ok((elapsed.tv_sec as u64) * 1_000 + (elapsed.tv_nsec as u64) / 1_000_000)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn handoff_clock_millis() -> io::Result<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    // SAFETY: GetTickCount64 has no arguments or caller-owned state.
+    Ok(unsafe { GetTickCount64() })
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeSession {
@@ -113,10 +166,6 @@ pub struct WorktreeStore {
 type Result<T> = std::result::Result<T, String>;
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
-}
-
-fn git(cwd: &Path, args: &[&str]) -> Result<String> {
-    git_process::run(cwd, args, None).map_err(|failure| failure.message)
 }
 
 fn path_present(path: &Path) -> Result<bool> {
@@ -415,6 +464,12 @@ impl WorktreeStore {
         Self::runtime_lease_at(&root, &root.join("custody.sqlite"), id)
     }
 
+    pub fn runtime_lease_until(id: &str, deadline: Instant) -> Result<LeasedWorktree> {
+        let root = Self::default_root();
+        Self::runtime_lease_at_with(&root, &root.join("custody.sqlite"), id, Some(deadline))?
+            .ok_or_else(|| "Missing worktree custody record".to_owned())
+    }
+
     /// Recognize reserved worktree endpoints without opening or leasing a checkout.
     pub fn has_managed_identity_default(id: &str) -> Result<bool> {
         if !crate::data::session_management_id_is_valid(id) {
@@ -456,6 +511,15 @@ impl WorktreeStore {
     }
 
     fn runtime_lease_at(root: &Path, index: &Path, id: &str) -> Result<Option<LeasedWorktree>> {
+        Self::runtime_lease_at_with(root, index, id, None)
+    }
+
+    fn runtime_lease_at_with(
+        root: &Path,
+        index: &Path,
+        id: &str,
+        deadline: Option<Instant>,
+    ) -> Result<Option<LeasedWorktree>> {
         if !crate::data::session_management_id_is_valid(id) {
             // Managed IDs are generated safe components; legacy ordinary
             // sessions retain their existing name-based startup fallback.
@@ -481,7 +545,7 @@ impl WorktreeStore {
         if store.get(id)?.is_none() {
             return Err("Worktree custody metadata is missing. Inspect session storage before restarting this managed checkout.".into());
         }
-        store.runtime_lease(id)
+        store.runtime_lease_with(id, deadline)
     }
 
     pub fn open_default() -> Result<Self> {
@@ -584,6 +648,19 @@ impl WorktreeStore {
         Ok(())
     }
     pub fn ready_for_open(&self, id: &str) -> Result<WorktreeSession> {
+        self.ready_for_open_with(id, |record| self.verify_checkout(record))
+    }
+
+    /// Recheck the managed checkout with a deadline for Git queries.
+    pub fn ready_for_open_until(&self, id: &str, deadline: Instant) -> Result<WorktreeSession> {
+        self.ready_for_open_with(id, |record| self.verify_checkout_until(record, deadline))
+    }
+
+    fn ready_for_open_with(
+        &self,
+        id: &str,
+        verify: impl FnOnce(&WorktreeSession) -> Result<()>,
+    ) -> Result<WorktreeSession> {
         let record = self.get(id)?.ok_or(
             "This session has no owned worktree. Use n in the worktree navigator to create one."
                 .to_owned(),
@@ -591,7 +668,7 @@ impl WorktreeStore {
         if record.state != "ready" {
             return Err(format!("Worktree is {}. Inspect its recorded state and recovery guidance before opening it.",record.state));
         }
-        self.verify_checkout(&record)?;
+        verify(&record)?;
         Ok(record)
     }
 
@@ -603,7 +680,38 @@ impl WorktreeStore {
         restore: impl FnOnce(&WorktreeSession) -> Result<(String, bool)>,
         rollback: impl FnOnce(&WorktreeSession) -> Result<()>,
     ) -> Result<WorktreeSession> {
-        let mut record = self.ready_for_open(id)?;
+        self.prepare_for_open_with_control(id, None, restore, rollback)
+    }
+
+    pub fn prepare_for_open_with_cancellable(
+        &self,
+        id: &str,
+        cancelled: &AtomicBool,
+        deadline: Instant,
+        restore: impl FnOnce(&WorktreeSession) -> Result<(String, bool)>,
+        rollback: impl FnOnce(&WorktreeSession) -> Result<()>,
+    ) -> Result<WorktreeSession> {
+        let control = GitControl {
+            cancelled,
+            deadline,
+            operation: "opening",
+        };
+        self.prepare_for_open_with_control(id, Some(control), restore, rollback)
+    }
+
+    fn prepare_for_open_with_control(
+        &self,
+        id: &str,
+        control: Option<GitControl<'_>>,
+        restore: impl FnOnce(&WorktreeSession) -> Result<(String, bool)>,
+        rollback: impl FnOnce(&WorktreeSession) -> Result<()>,
+    ) -> Result<WorktreeSession> {
+        let mut record = self.ready_for_open_with(id, |record| {
+            self.verify_checkout_controlled(record, control)
+        })?;
+        if let Some(reason) = control.and_then(GitControl::stop_reason) {
+            return Err(reason);
+        }
         let (name, inserted) = restore(&record)?;
         record.name = name;
         if self.get(id)?.is_none_or(|current| current.state != "ready") {
@@ -650,6 +758,14 @@ impl WorktreeStore {
     /// Keep the returned lease until every session worker has drained and its
     /// socket is removed. Recheck state after acquiring the shared lease.
     pub fn runtime_lease(&self, id: &str) -> Result<Option<LeasedWorktree>> {
+        self.runtime_lease_with(id, None)
+    }
+
+    fn runtime_lease_with(
+        &self,
+        id: &str,
+        deadline: Option<Instant>,
+    ) -> Result<Option<LeasedWorktree>> {
         if self.get(id)?.is_none() {
             return Ok(None);
         }
@@ -658,7 +774,13 @@ impl WorktreeStore {
         if record.state != "ready" {
             return Err(format!("Worktree session is {}. Open Git worktrees from Sessions to clean up or recreate this worktree.",record.state));
         }
-        self.verify_checkout(&record)?;
+        match deadline {
+            Some(deadline) => self.verify_checkout_identity(&record, |args| {
+                git_process::server_query_until(&record.path, args, deadline)
+                    .map_err(|failure| failure.message)
+            })?,
+            None => self.verify_checkout(&record)?,
+        }
         Ok(Some(LeasedWorktree {
             checkout: record.path,
             _lease: lease,
@@ -727,6 +849,7 @@ impl WorktreeStore {
             Some(GitControl {
                 cancelled,
                 deadline,
+                operation: "creation",
             }),
             reserve,
         )
@@ -758,7 +881,7 @@ impl WorktreeStore {
         git(&["check-ref-format", "--branch", branch])?;
         let base_commit = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;
         if let Some(reason) = control.and_then(GitControl::stop_reason) {
-            return Err(reason.into());
+            return Err(reason);
         }
         let common_dir = fs::canonicalize(common).map_err(error)?;
         let checkout_parent = directory
@@ -802,7 +925,7 @@ impl WorktreeStore {
         let result = (|| {
             self.materialize(&mut record, control)?;
             if let Some(reason) = control.and_then(GitControl::stop_reason) {
-                return Err(reason.into());
+                return Err(reason);
             }
             reserve(&record)?;
             record.state = "ready".into();
@@ -909,7 +1032,7 @@ impl WorktreeStore {
             .ok_or("Worktree path is not UTF-8")?
             .to_owned();
         if let Some(reason) = control.and_then(GitControl::stop_reason) {
-            return Err(reason.into());
+            return Err(reason);
         }
         let reservation = if record.checkout_parent.is_some() {
             Some(self.reserve_checkout(record)?)
@@ -917,7 +1040,7 @@ impl WorktreeStore {
             None
         };
         if let Some(reason) = control.and_then(GitControl::stop_reason) {
-            return Err(reason.into());
+            return Err(reason);
         }
         record.state = "materializing".into();
         self.save(record)?;
@@ -966,7 +1089,7 @@ impl WorktreeStore {
         record.checkout_reservation = None;
         record.state = "materialized".into();
         self.save(record)?;
-        self.verify_checkout_identity(record, control)
+        self.verify_checkout_controlled(record, control)
     }
 
     fn marker(record: &WorktreeSession) -> String {
@@ -1010,27 +1133,34 @@ impl WorktreeStore {
     }
 
     fn verify_checkout(&self, record: &WorktreeSession) -> Result<()> {
-        self.verify_checkout_identity(record, None)
+        self.verify_checkout_controlled(record, None)
+    }
+
+    fn verify_checkout_controlled(
+        &self,
+        record: &WorktreeSession,
+        control: Option<GitControl<'_>>,
+    ) -> Result<()> {
+        self.verify_checkout_identity(record, |args| {
+            git_process::run(&record.path, args, control).map_err(|failure| failure.message)
+        })
+    }
+
+    fn verify_checkout_until(&self, record: &WorktreeSession, deadline: Instant) -> Result<()> {
+        self.verify_checkout_identity(record, |args| {
+            git_process::query_until(&record.path, args, deadline)
+                .map_err(|failure| failure.message)
+        })
     }
 
     fn verify_checkout_identity(
         &self,
         r: &WorktreeSession,
-        control: Option<GitControl<'_>>,
+        git_query: impl Fn(&[&str]) -> Result<String>,
     ) -> Result<()> {
         self.verify_checkout_access(r)?;
-        let admin = git_process::run(
-            &r.path,
-            &["rev-parse", "--path-format=absolute", "--git-dir"],
-            control,
-        )
-        .map_err(|failure| failure.message)?;
-        let common = git_process::run(
-            &r.path,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            control,
-        )
-        .map_err(|failure| failure.message)?;
+        let admin = git_query(&["rev-parse", "--path-format=absolute", "--git-dir"])?;
+        let common = git_query(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
         if fs::canonicalize(admin).map_err(error)? != r.admin_dir
             || fs::canonicalize(common).map_err(error)? != r.common_dir
         {
@@ -1038,7 +1168,22 @@ impl WorktreeStore {
                 "Worktree Git identity changed. Inspect it manually; nothing was removed.".into(),
             );
         }
-        let registered = fs::read_to_string(r.admin_dir.join("gitdir")).map_err(error)?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // A replaced backlink may be a FIFO with no writer.
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let mut backlink = options.open(r.admin_dir.join("gitdir")).map_err(error)?;
+        if !backlink.metadata().map_err(error)?.is_file() {
+            return Err(
+                "Worktree registration is not a regular file. Inspect it and retry.".into(),
+            );
+        }
+        let mut registered = String::new();
+        backlink.read_to_string(&mut registered).map_err(error)?;
         let registered = r.admin_dir.join(registered.trim());
         if registered.file_name() != Some(std::ffi::OsStr::new(".git"))
             || !registered
@@ -1052,8 +1197,15 @@ impl WorktreeStore {
         Ok(())
     }
 
-    fn verify_cleanup_branch(&self, r: &WorktreeSession) -> Result<()> {
-        let branch=git(&r.path,&["symbolic-ref","--quiet","HEAD"]).map_err(|_|"Worktree branch changed or is detached. Restore its original branch before removal; nothing was removed.".to_owned())?;
+    fn verify_cleanup_branch(
+        &self,
+        r: &WorktreeSession,
+        control: Option<GitControl<'_>>,
+    ) -> Result<()> {
+        let branch = git_process::run(&r.path, &["symbolic-ref", "--quiet", "HEAD"], control)
+            .map_err(|_| control.and_then(GitControl::stop_reason).unwrap_or_else(|| {
+                "Worktree branch changed or is detached. Restore its original branch before removal; nothing was removed.".to_owned()
+            }))?;
         if branch != format!("refs/heads/{}", r.branch) {
             return Err("Worktree branch changed. Restore its original branch before removal; nothing was removed.".into());
         }
@@ -1071,6 +1223,33 @@ impl WorktreeStore {
         id: &str,
         release: impl FnOnce(&WorktreeSession) -> Result<()>,
     ) -> Result<()> {
+        self.remove_with_control(id, None, release)
+    }
+
+    pub fn remove_with_cancellable(
+        &self,
+        id: &str,
+        cancelled: &AtomicBool,
+        deadline: Instant,
+        release: impl FnOnce(&WorktreeSession) -> Result<()>,
+    ) -> Result<()> {
+        let control = GitControl {
+            cancelled,
+            deadline,
+            operation: "removal",
+        };
+        self.remove_with_control(id, Some(control), release)
+    }
+
+    fn remove_with_control(
+        &self,
+        id: &str,
+        control: Option<GitControl<'_>>,
+        release: impl FnOnce(&WorktreeSession) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(reason) = control.and_then(GitControl::stop_reason) {
+            return Err(reason);
+        }
         let _lease = self.lease(id)?;
         let mut r=self.get(id)?.ok_or("This session has no owned worktree. Start Tessera in a Git repository, open Git worktrees from Sessions, and press n.")?;
         if r.state == "removed" {
@@ -1096,6 +1275,9 @@ impl WorktreeStore {
             return Err(format!("Git effects are uncertain after interrupted state '{}'; Git may still be running. Inspect Git processes and run git worktree list from the source repository; recover the listed checkout and branch manually. Custody is retained; no cleanup or session release is attempted.",r.state));
         }
         self.verify_placement(&r)?;
+        let git = |cwd: &Path, args: &[&str]| {
+            git_process::run(cwd, args, control).map_err(|failure| failure.message)
+        };
         let branch_ref = format!("refs/heads/{}", r.branch);
         // An empty successful ref inventory means absent. A Git/IO failure
         // must retain custody rather than masquerade as completed cleanup.
@@ -1128,12 +1310,15 @@ impl WorktreeStore {
             "planned" | "reserved" | "reservation-failed"
         );
         if checkout_present && !registration_present && r.checkout_reservation.is_some() {
+            if let Some(reason) = control.and_then(GitControl::stop_reason) {
+                return Err(reason);
+            }
             self.remove_empty_reservation(&r)?;
         } else if before_git && (checkout_present || registration_present) {
             return Err("The checkout path or Git registration appeared before ownership was verified. Inspect it manually; custody is retained.".into());
         } else if checkout_present {
-            self.verify_checkout(&r)?;
-            self.verify_cleanup_branch(&r)?;
+            self.verify_checkout_controlled(&r, control)?;
+            self.verify_cleanup_branch(&r, control)?;
             let dirty = git(
                 &r.path,
                 &[
@@ -1155,6 +1340,9 @@ impl WorktreeStore {
             .ok_or("Worktree path is not UTF-8")?
             .to_owned();
         let base = r.base_commit.clone();
+        if let Some(reason) = control.and_then(GitControl::stop_reason) {
+            return Err(reason);
+        }
         r.state = "removing-git".into();
         self.save(&r)?;
         if checkout_present && registration_present {
@@ -1162,7 +1350,7 @@ impl WorktreeStore {
                 &mut r,
                 &["worktree", "remove", "--", &checkout],
                 "removal-failed",
-                None,
+                control,
             )?;
         }
         if branch.is_some() {
@@ -1170,7 +1358,7 @@ impl WorktreeStore {
                 &mut r,
                 &["update-ref", "-d", &branch_ref, &base],
                 "removal-failed",
-                None,
+                control,
             )?;
         }
         r.state = "removed-git".into();
@@ -1653,6 +1841,51 @@ mod tests {
         store.remove(&worktree.session_id).unwrap();
         assert!(!worktree.path.exists());
     }
+    #[test]
+    #[cfg(unix)]
+    fn opening_a_worktree_rejects_a_git_backlink_that_is_a_pipe() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        repo(&source);
+        let store = WorktreeStore::open(&temp.path().join("managed")).unwrap();
+        let worktree = store
+            .create(&source, "parent123", "project", "feature")
+            .unwrap();
+        let backlink = worktree.admin_dir.join("gitdir");
+        let contents = fs::read(&backlink).unwrap();
+        fs::remove_file(&backlink).unwrap();
+        assert!(Command::new("mkfifo")
+            .arg(&backlink)
+            .status()
+            .unwrap()
+            .success());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(store.ready_for_open_until(
+                &worktree.session_id,
+                Instant::now() + Duration::from_secs(2),
+            ));
+        });
+        let result = receive.recv_timeout(Duration::from_secs(3));
+        if result.is_err() {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            // Release the reader in a failing run before removing the fixture.
+            if let Ok(mut writer) = OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&backlink)
+            {
+                let _ = writer.write_all(&contents);
+            }
+        }
+        let error = result.expect("worktree validation stalled").unwrap_err();
+        assert!(
+            error.contains("registration is not a regular file"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn worktree_lifecycle_supports_relative_git_registration() {
         let temp = tempfile::tempdir().unwrap();

@@ -28,6 +28,7 @@ use tessera_utils::{
     input::{
         actions::{Action, SearchDirection, SearchOption},
         command::{RunCommandAction, TerminalAction},
+        keybinds::{rename_binding_target, RenameBindingTarget},
         sidebar_keys,
     },
     ipc::{
@@ -125,8 +126,10 @@ fn wait_for_cli_action_completion(
                 affected_pane_id: None,
                 affected_tab_id: None,
                 error_message: Some(format!(
-                    "Action {} did not complete within {:?}, its outcome is unknown",
-                    action_name, ACTION_COMPLETION_TIMEOUT
+                    "Action {} did not complete within {:?}{}",
+                    action_name,
+                    ACTION_COMPLETION_TIMEOUT,
+                    crate::session_link::CLI_ACTION_TIMEOUT_SUFFIX
                 )),
                 stdout_message: None,
             }
@@ -450,6 +453,106 @@ pub(crate) fn route_bound_mouse_action(
     )
 }
 
+pub(crate) fn rename_popup_target<'a, 'b, Bindings>(
+    actions: impl IntoIterator<Item = &'a Action>,
+    bindings_for_mode: impl FnOnce(InputMode) -> Bindings,
+) -> Option<RenameBindingTarget>
+where
+    Bindings: IntoIterator<Item = (&'b KeyWithModifier, &'b Vec<Action>)>,
+{
+    let target = rename_binding_target(actions)?;
+    let (mode, undo) = match target {
+        RenameBindingTarget::Pane => (InputMode::RenamePane, Action::UndoRenamePane),
+        RenameBindingTarget::Tab => (InputMode::RenameTab, Action::UndoRenameTab),
+    };
+    let normal = Action::SwitchToMode {
+        input_mode: InputMode::Normal,
+    };
+    let cancel = [undo, normal.clone()];
+    let commit = [normal];
+    let mut stock_exits = 0;
+    for (key, actions) in bindings_for_mode(mode) {
+        let expected = if key.is_key_without_modifier(BareKey::Enter) {
+            commit.as_slice()
+        } else if key.is_key_without_modifier(BareKey::Esc)
+            || key.is_key_with_ctrl_modifier(BareKey::Char('c'))
+        {
+            cancel.as_slice()
+        } else if is_stock_inline_rename_help(key, actions) {
+            continue;
+        } else {
+            return None;
+        };
+        if actions != expected {
+            return None;
+        }
+        stock_exits += 1;
+    }
+    matches!(stock_exits, 0 | 3).then_some(target)
+}
+
+fn is_stock_inline_rename_help(key: &KeyWithModifier, actions: &[Action]) -> bool {
+    // The shared help toggle is the only stock binding besides save and cancel.
+    *key == KeyWithModifier::new(BareKey::Char(' '))
+        .with_ctrl_modifier()
+        .with_shift_modifier()
+        && matches!(
+            actions,
+            [Action::KeybindPipe {
+                name: Some(name),
+                plugin: Some(plugin),
+                payload: None,
+                args: None,
+                configuration: None,
+                launch_new: false,
+                skip_cache: false,
+                floating: Some(false),
+                in_place: None,
+                cwd: None,
+                pane_title: None,
+                plugin_id: None,
+            }] if name == "contextual_help_toggle" && plugin == "tessera:bars"
+        )
+}
+
+pub(crate) fn route_rename_keybinding(
+    target: RenameBindingTarget,
+    client_id: ClientId,
+    senders: &ThreadSenders,
+    default_mode: InputMode,
+) -> Result<()> {
+    let (completion_tx, completion_rx) = oneshot::channel();
+    let instruction = match target {
+        RenameBindingTarget::Pane => ScreenInstruction::StartRenamePane(
+            None,
+            client_id,
+            Some(NotificationEnd::new(completion_tx)),
+        ),
+        RenameBindingTarget::Tab => ScreenInstruction::StartRenameTab(
+            None,
+            client_id,
+            Some(NotificationEnd::new(completion_tx)),
+        ),
+    };
+    // The stock rename modes returned to Normal when the edit ended. Leave the
+    // prefix mode before opening the captured prompt so dismissal returns there.
+    route_bound_mouse_action(
+        Action::SwitchToMode {
+            input_mode: InputMode::Normal,
+        },
+        client_id,
+        senders.clone(),
+        None,
+        default_mode,
+    )?;
+    senders
+        .send_to_screen(instruction)
+        .context("failed to open rename dialog")?;
+    // Only readiness or a failed/withdrawn prompt releases the next key.
+    wait_for_action_completion(completion_rx, "Open rename dialog", true);
+    Ok(())
+}
+
 pub(crate) fn route_action(
     action: Action,
     origin: ActionOrigin,
@@ -565,6 +668,18 @@ pub(crate) fn route_action(
                 .send_to_screen(ScreenInstruction::WriteToPaneId(
                     bytes,
                     pane_id.into(),
+                    Some(NotificationEnd::new(completion_tx)),
+                ))
+                .with_context(err_context)?;
+        },
+        Action::Paste {
+            chars,
+            pane_id: None,
+        } if !is_cli_client => {
+            senders
+                .send_to_screen(ScreenInstruction::PasteFromHost(
+                    chars.into_bytes(),
+                    client_id,
                     Some(NotificationEnd::new(completion_tx)),
                 ))
                 .with_context(err_context)?;
@@ -1510,16 +1625,11 @@ pub(crate) fn route_action(
                 .with_context(err_context)?;
         },
         Action::StartRenameTabByTabId { id } => {
+            wait_forever = true;
             senders
-                .send_to_screen(ScreenInstruction::StartRenameTabWithTabId(
-                    id as usize,
+                .send_to_screen(ScreenInstruction::StartRenameTab(
+                    Some(id as usize),
                     client_id,
-                ))
-                .with_context(err_context)?;
-            senders
-                .send_to_server(ServerInstruction::ChangeMode(
-                    client_id,
-                    InputMode::RenameTab,
                     Some(NotificationEnd::new(completion_tx)),
                 ))
                 .with_context(err_context)?;
@@ -2851,16 +2961,11 @@ pub(crate) fn route_action(
                 .with_context(err_context)?;
         },
         Action::StartRenamePaneByPaneId { pane_id } => {
+            wait_forever = true;
             senders
-                .send_to_screen(ScreenInstruction::StartRenamePaneWithPaneId(
-                    pane_id.into(),
+                .send_to_screen(ScreenInstruction::StartRenamePane(
+                    Some(pane_id.into()),
                     client_id,
-                ))
-                .with_context(err_context)?;
-            senders
-                .send_to_server(ServerInstruction::ChangeMode(
-                    client_id,
-                    InputMode::RenamePane,
                     Some(NotificationEnd::new(completion_tx)),
                 ))
                 .with_context(err_context)?;
@@ -3104,6 +3209,15 @@ pub(crate) fn route_thread_main(
                                     let key_actions = popup_keys::key_dispatch(
                                         kb, im, dim, &key, raw_bytes, is_kitty_keyboard_protocol, crate::route::popup_keys::PopupKeyState { in_key_passthrough, has_focused_popup, popup_takes_all_keys },
                                     );
+                                    let rename_popup = match key_actions.as_slice() {
+                                        [PopupKeyAction::Route(first), PopupKeyAction::Route(second)] => {
+                                            rename_popup_target(
+                                                [first.as_ref(), second.as_ref()],
+                                                |mode| kb.0.get(&mode).into_iter().flatten(),
+                                            )
+                                        },
+                                        _ => None,
+                                    };
                                     let sidebar_override = if !in_key_passthrough
                                         && !has_focused_popup && !live_view_capture
                                     {
@@ -3135,9 +3249,10 @@ pub(crate) fn route_thread_main(
                                         key_actions,
                                         page_help,
                                         sidebar_override,
+                                        rename_popup,
                                     ))
                                 });
-                            if let Some((senders, default_shell, client_input_mode, key_actions, page_help, sidebar_override)) =
+                            if let Some((senders, default_shell, client_input_mode, key_actions, page_help, sidebar_override, rename_popup)) =
                                 dispatch_inputs
                             {
                                 if page_help && page_contextual_help(&senders, client_id, key.clone()) {
@@ -3148,6 +3263,10 @@ pub(crate) fn route_thread_main(
                                     if filter_sidebar_key(&senders, client_id, sidebar_key, sidebar_focused) {
                                         return Ok(should_break);
                                     }
+                                }
+                                if let Some(target) = rename_popup {
+                                    route_rename_keybinding(target, client_id, &senders, client_input_mode).non_fatal();
+                                    return Ok(should_break);
                                 }
                                 for key_action in key_actions {
                                     let action = match key_action {
@@ -3291,9 +3410,6 @@ pub(crate) fn route_thread_main(
                                     if let Some(senders) = senders.as_ref() {
                                         type_into_popup(senders, client_id, &chars);
                                     }
-                                    return Ok(should_break);
-                                },
-                                Action::Paste { pane_id: None, .. } if popup_has_focus => {
                                     return Ok(should_break);
                                 },
                                 action => action,
@@ -4291,6 +4407,87 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use tessera_utils::input::command::RunCommand;
+
+    #[test]
+    fn rename_shortcut_keeps_custom_inline_exit_bindings() {
+        let shortcut = [
+            Action::SwitchToMode {
+                input_mode: InputMode::RenamePane,
+            },
+            Action::PaneNameInput { input: vec![0] },
+        ];
+        let normal = Action::SwitchToMode {
+            input_mode: InputMode::Normal,
+        };
+        let stock = [
+            (KeyWithModifier::new(BareKey::Enter), vec![normal.clone()]),
+            (
+                KeyWithModifier::new(BareKey::Esc),
+                vec![Action::UndoRenamePane, normal.clone()],
+            ),
+            (
+                KeyWithModifier::new(BareKey::Char('c')).with_ctrl_modifier(),
+                vec![Action::UndoRenamePane, normal],
+            ),
+        ];
+        let custom = (
+            KeyWithModifier::new(BareKey::Char('x')).with_ctrl_modifier(),
+            vec![
+                Action::UndoRenamePane,
+                Action::SwitchToMode {
+                    input_mode: InputMode::Pane,
+                },
+            ],
+        );
+        let mut added = stock.to_vec();
+        added.push(custom.clone());
+        for (bindings, uses_popup) in [
+            (stock.as_slice(), true),
+            (&[][..], true),
+            (added.as_slice(), false),
+            (std::slice::from_ref(&custom), false),
+        ] {
+            let target = rename_popup_target(&shortcut, |mode| {
+                assert_eq!(mode, InputMode::RenamePane);
+                bindings.iter().map(|(key, actions)| (key, actions))
+            });
+            assert_eq!(target.is_some(), uses_popup, "bindings: {bindings:?}");
+        }
+    }
+
+    #[test]
+    fn rename_shortcut_keeps_custom_inline_edit_bindings() {
+        use tessera_utils::input::config::Config;
+
+        let config = Config::from_default_assets().unwrap();
+        for (mode, input) in [
+            (
+                InputMode::RenamePane,
+                Action::PaneNameInput { input: vec![127] },
+            ),
+            (
+                InputMode::RenameTab,
+                Action::TabNameInput { input: vec![127] },
+            ),
+        ] {
+            let start = [
+                Action::SwitchToMode { input_mode: mode },
+                match mode {
+                    InputMode::RenamePane => Action::PaneNameInput { input: vec![0] },
+                    _ => Action::TabNameInput { input: vec![0] },
+                },
+            ];
+            let mut keybinds = (*config.keybinds).clone();
+            let bindings = keybinds.get_input_mode_mut(&mode);
+            assert!(rename_popup_target(&start, |_| bindings.iter()).is_some());
+
+            bindings.insert(
+                KeyWithModifier::new(BareKey::Char('h')).with_ctrl_modifier(),
+                vec![input],
+            );
+            assert!(rename_popup_target(&start, |_| bindings.iter()).is_none());
+        }
+    }
 
     #[test]
     fn help_paging_only_falls_through_on_definite_non_admission_or_decline() {

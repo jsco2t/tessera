@@ -267,6 +267,18 @@ impl App {
         };
         self.apply_step(step)
     }
+    pub fn handle_paste(&mut self, text: &str) -> bool {
+        if self.finished {
+            return false;
+        }
+        match self.screen.as_mut() {
+            Some(Screen::Input(screen)) => {
+                let step = screen.handle_paste(text);
+                self.apply_step(step)
+            },
+            _ => false,
+        }
+    }
     pub fn handle_mouse(&mut self, mouse: Mouse) -> bool {
         if self.finished {
             return false;

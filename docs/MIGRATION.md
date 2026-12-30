@@ -154,6 +154,35 @@ to upstream Zellij.
 Review permission grants in `permissions.kdl` separately. Grant access to a
 component after checking its current identity and the permissions it requests.
 
+### Saved pane names when rolling back Tessera
+
+Current Tessera restores generated pane names from v0.3.5 saves and preserves
+their ability to follow layout changes. It also restores older saves without
+pane name metadata and treats their saved names as explicit names.
+
+Current saves keep the pane's name in the standard `name` property, with a
+KDL annotation recording whether the name follows layout changes. Tessera
+v0.3.0 can read that property and restore the visible name. If an older build
+saves the session again, it can drop the annotation. On a later upgrade,
+Tessera then restores that saved name as an explicit name.
+
+Before rolling back to v0.3.0 with a v0.3.5 layout that contains
+`name_follows_layout=true`, enable `session_serialization true` in current
+Tessera and attach to the saved session. Run
+`tessera --session <name> action save-session` to update the saved layout, then
+quit the current session before starting v0.3.0.
+
+You can also stop the servers, back up the cache, and remove only the
+`name_follows_layout=true` property from the affected `pane` lines in
+`session-layout.kdl`. For example, change
+`pane name="shell01" name_follows_layout=true focus=true` to
+`pane name="shell01" focus=true`. Keep the `name` property, the rest of the
+layout, the session ID, and the index. Both procedures let v0.3.0 restore the
+saved pane name. The manual edit makes the saved name explicit. On a later
+upgrade, Tessera keeps that name through layout changes and gives it precedence
+over application titles. If a rollback attempt already failed to parse the
+layout, make the same correction and retry `tessera attach <name>`.
+
 ## Native components and Rust APIs
 
 Tessera runs **statically linked Rust components**. Port upstream plugins to

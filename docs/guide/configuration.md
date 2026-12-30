@@ -221,8 +221,10 @@ Prompt navigation uses a separate form of shell integration. See
 
 Set `default_pane_name` in `config.kdl` to name the only content pane in a new
 tab. The count excludes the sidebar, top bar, startup tips, release notes, and
-setup wizard. An explicit pane name takes precedence. Omit the setting to keep
-the usual pane names.
+setup wizard. A terminal application such as Yazi can supply a title while it
+runs. Clearing the application title brings back the generated name. An
+explicit or manually chosen pane name takes precedence. Omit the setting to
+keep the usual pane names.
 
 ```kdl
 default_pane_name "shell{n:02}"
@@ -233,8 +235,18 @@ number or `{n:03}` for a minimum width of three digits. Padded widths from
 1 to 64 are supported. The sequence starts at 1 for each running session
 and advances when a pane receives a numbered name. Closing a tab or editing
 the template does not reset the sequence. When a stopped session is restored,
-its panes keep their names and numbering starts at 1 again. A new pane can
-therefore receive the same name as a restored pane.
+its panes keep their saved names and numbering starts at 1 again. A new pane
+can therefore receive the same name as a restored pane. Applications can supply
+a fresh title after restoration.
+
+Saved generated names can still follow names supplied by a reapplied layout.
+An explicit layout name applied to such a pane takes precedence over application
+titles in the running session. If you save and restore the pane, the saved
+layout name becomes the fallback for application titles. Panes created with
+explicit names and panes renamed manually retain their names. Tessera v0.3.0 can read
+pane names in newly saved layouts from the shared contract-2 cache. See
+[saved pane names when rolling back Tessera](../MIGRATION.md#saved-pane-names-when-rolling-back-tessera)
+for v0.3.5 cache files and what happens when an older version saves again.
 
 Use `{date}` for the UTC date in `YYYY-MM-DD` format. For example,
 `default_pane_name "work-{date}-{n}"` can produce `work-2026-12-29-1`.

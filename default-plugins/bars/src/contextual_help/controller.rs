@@ -256,6 +256,17 @@ impl ContextualHelp {
         let mut entries = if mode == InputMode::Tmux {
             model::discover(bindings, true)
         } else {
+            let mut resolved_movement = bindings
+                .iter()
+                .filter_map(|(key, actions)| {
+                    if sidebar_keys::overrides_normal_binding(key) {
+                        return None;
+                    }
+                    let navigation = SidebarNavigation::for_normal_binding(actions)?;
+                    Some((key.clone(), navigation.label()))
+                })
+                .collect::<Vec<_>>();
+            resolved_movement.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             SidebarNavigation::ALL
                 .into_iter()
                 .flat_map(SidebarNavigation::key_hints)
@@ -270,6 +281,7 @@ impl ContextualHelp {
                     sidebar_keys::overrides_normal_binding(key)
                         || !bindings.iter().any(|(bound, _)| bound == key)
                 })
+                .chain(resolved_movement)
                 .fold(Vec::<HelpEntry>::new(), |mut entries, (key, label)| {
                     if let Some(entry) = entries.iter_mut().find(|entry| entry.label == label) {
                         entry.keys.push(key);
@@ -482,16 +494,10 @@ impl ContextualHelp {
             Event::Key(key)
                 if context
                     .slot_id
-                    .is_some_and(|slot| self.popup_owners.get(&slot) == Some(&client_id)) =>
+                    .is_some_and(|slot| self.popup_owners.get(&slot) == Some(&client_id))
+                    && sidebar_keys::is_help_paging_key(key) =>
             {
-                if let Some(forward) = [(BareKey::PageDown, true), (BareKey::PageUp, false)]
-                    .into_iter()
-                    .find_map(|(bare, forward)| {
-                        (*key == KeyWithModifier::new(bare).with_alt_modifier()).then_some(forward)
-                    })
-                {
-                    self.page(client_id, forward);
-                }
+                self.page(client_id, key.bare_key == BareKey::PageDown);
             },
             Event::ActionComplete(_, _, completion) => {
                 if let Some(client) = self.clients.get_mut(&client_id) {
@@ -633,8 +639,8 @@ impl ContextualHelp {
                 let Some(key) = entry.keys.first() else {
                     return;
                 };
-                // Local sidebar hints describe direct plugin input, not resolved
-                // server bindings. They remain read-only when clicked.
+                // Sidebar shortcut rows are read-only, including rows with
+                // resolved movement bindings.
                 if entry.actions.is_empty() {
                     return;
                 }
@@ -712,7 +718,12 @@ impl ContextualHelp {
                 .as_ref()
                 .and_then(|modes| modes.iter().find(|(mode, _)| *mode == client.visit.mode))
                 .is_some_and(|(_, bindings)| bindings.iter().any(|(bound, _)| *bound == key));
-            (client.keybinds.is_some() && !bound).then_some(label)
+            let toggles_sidebar = client
+                .sidebar_actions
+                .as_ref()
+                .and_then(|actions| actions.collapse.as_ref())
+                .is_some_and(|width| sidebar_keys::is_width_toggle(client.visit.mode, width, &key));
+            (client.keybinds.is_some() && !bound && !toggles_sidebar).then_some(label)
         })
         .collect();
         let hints_fit_footer = "< > Hide ".len()
@@ -1780,10 +1791,16 @@ mod tests {
         help.toggle(1, 2);
         let configuration = open(&mut help);
         attach(&mut help, configuration, 20);
-        assert!(help.clients[&1]
-            .entries
-            .iter()
-            .any(|entry| entry.label == "Create pane in selected tab"));
+        for (key, label) in [
+            ('r', "Rename selected session, tab or pane"),
+            ('c', "Create tab in selected session"),
+            ('p', "Create pane in selected tab"),
+            ('d', "Close selected session, tab or pane"),
+        ] {
+            assert!(help.clients[&1].entries.iter().any(|entry| {
+                entry.keys == [KeyWithModifier::new(BareKey::Char(key))] && entry.label == label
+            }));
+        }
         assert!(help.clients[&1]
             .entries
             .iter()

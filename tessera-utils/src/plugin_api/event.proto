@@ -99,6 +99,14 @@ enum EventType {
     PluginApiTrace = 75;
     ResolvedKeybinds = 76;
     ClientTimer = 77;
+    RemoteOperationResult = 78;
+    PluginKeyRoutingChanged = 79;
+}
+
+enum PluginKeyRouting {
+    Pane = 0;
+    Popup = 1;
+    CapturingPopup = 2;
 }
 
 message EventNameList {
@@ -174,6 +182,8 @@ message Event {
     // Native Rust metadata for matching host/plugin revisions. Missing data is unavailable.
     bytes resolved_keybinds_payload = 68;
     double client_timer_payload = 69;
+    string remote_operation_result_payload = 70;
+    PluginKeyRouting plugin_key_routing_payload = 71;
   }
 }
 

@@ -11174,6 +11174,87 @@ pub fn cli_pipes_to_a_failing_download_are_released_with_no_client_attached() {
 }
 
 #[test]
+fn a_missing_rename_prompt_is_discarded_before_it_can_capture_keys() {
+    use crate::plugins::{PopupRequest, PromptCaller};
+    use std::time::{Duration, Instant};
+    use tessera_utils::prompt::{PromptRequest, PromptResult};
+
+    let dir = tempdir().unwrap();
+    let (plugins, screen, teardown) = create_plugin_thread(Some(dir.path().into()), None);
+    let caller = PromptCaller::rename_dialogue(1, 7);
+    plugins.send(PluginInstruction::AddClient(1)).unwrap();
+    plugins
+        .send(PluginInstruction::PromptRequest {
+            caller,
+            owner_client_id: 1,
+            caller_pane_id: None,
+            request: PromptRequest::rename_item("tab", "old name"),
+        })
+        .unwrap();
+    plugins
+        .send(PluginInstruction::LoadPopup {
+            run_plugin_or_alias: RunPluginOrAlias::from_url(
+                "tessera:missing-rename-prompt",
+                &None,
+                None,
+                None,
+            )
+            .unwrap(),
+            tab_id: 0,
+            tab_index: 0,
+            client_id: 1,
+            placement: crate::tab::PopupPlacement::CenteredIn(tessera_utils::pane_size::Viewport {
+                x: 0,
+                y: 0,
+                rows: 20,
+                cols: 80,
+            }),
+            behavior: crate::tab::PopupBehavior {
+                focused: true,
+                capture_all_keys: true,
+                outside_click: tessera_utils::data::OutsideClick::Block,
+                menu: false,
+                clipboard_notice: None,
+            },
+            anchor_pane: None,
+            size: Size { rows: 10, cols: 40 },
+            initial_events: vec![],
+            pipe: Some((PopupRequest::Prompt(caller), BTreeMap::new())),
+        })
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut discarded = None;
+    let mut would_capture = false;
+    let mut answered = false;
+    while let Ok((event, _)) = screen.recv_deadline(deadline) {
+        match event {
+            ScreenInstruction::CloseContextualPopup(plugin_id) => discarded = Some(plugin_id),
+            ScreenInstruction::AddPopup {
+                plugin_id,
+                behavior,
+                ..
+            } => would_capture |= behavior.capture_all_keys && discarded != Some(plugin_id),
+            ScreenInstruction::RenameDialogueAnswer {
+                request_id: 7,
+                result: PromptResult::Error(_),
+                ..
+            } => {
+                answered = true;
+                break;
+            },
+            _ => {},
+        }
+    }
+    teardown();
+    assert!(answered, "the failed request must release rename input");
+    assert!(
+        !would_capture,
+        "the failed component must not capture input"
+    );
+}
+
+#[test]
 #[ignore]
 pub fn a_popup_pipe_to_a_built_in_that_does_not_exist_is_released_with_its_error() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its

@@ -1,10 +1,12 @@
 use anyhow::Result;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::engine::Engine as _;
-use tessera_utils::{data::CopyDestination, input::options::Clipboard};
-use tokio::sync::oneshot;
+use tessera_utils::{
+    channels::SenderWithContext, data::CopyDestination, input::options::Clipboard,
+};
 
-use super::copy_command::CopyCommand;
+use super::copy_command::{CopyCommand, PendingClipboardCopy};
+use crate::plugins::PluginInstruction;
 
 pub(crate) enum ClipboardProvider {
     Command(CopyCommand),
@@ -13,21 +15,25 @@ pub(crate) enum ClipboardProvider {
 
 pub(crate) enum ClipboardWrite {
     Osc52(String),
-    Command(oneshot::Receiver<()>),
+    Command(PendingClipboardCopy),
 }
 
 #[derive(Debug)]
 pub(crate) enum ClipboardCopyCompletion {
     Dispatched,
-    Command(oneshot::Receiver<()>),
+    Command(PendingClipboardCopy),
     Failed,
 }
 
 impl ClipboardProvider {
-    pub(crate) fn set_content(&self, content: &str) -> Result<ClipboardWrite> {
+    pub(crate) fn set_content(
+        &self,
+        content: &str,
+        to_plugin: Option<SenderWithContext<PluginInstruction>>,
+    ) -> Result<ClipboardWrite> {
         match &self {
             ClipboardProvider::Command(command) => command
-                .set(content.to_string())
+                .set(content.to_string(), to_plugin)
                 .map(ClipboardWrite::Command),
             ClipboardProvider::Osc52(clipboard) => {
                 let dest = match clipboard {

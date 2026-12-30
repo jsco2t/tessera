@@ -18,8 +18,10 @@ show the available commands when you enter this mode.
 
 Press **Ctrl+Shift+Space** to show or hide the shortcut list. The list shows
 the keys for the current mode and your current keymap. Use **Alt+PageDown** or
-**Alt+PageUp** to move between pages when those keys are free. You can also
-use the page controls in the list. Click an actionable shortcut to run it.
+**Alt+PageUp** to move between pages when those keys are free. In Normal mode,
+if either unbound key is assigned to the focused sidebar’s width toggle, it
+changes the width while help is open. You can also use the page controls in the
+list. Click an actionable shortcut to run it.
 If your terminal distinguishes **Shift+Space** from **Space**, press
 **Shift+Space** with sidebar focus to show its available shortcuts in Normal or
 TMUX mode. Use the manual help toggle above if you assigned **Shift+Space** to
@@ -130,9 +132,12 @@ text. To copy a Tessera selection from the keyboard, press **Ctrl+Space**,
 then **Shift+c**.
 
 After automatic mouse copying, **Clipboard write sent** means Tessera sent an
-OSC 52 clipboard request to the host terminal. If you use a configured copy
-command, **Copied to clipboard** appears if the command succeeds within two
-seconds.
+OSC 52 clipboard request to the host terminal. For a configured copy command,
+**Copied to clipboard** can appear if Tessera writes the selection to the
+helper's input and the helper exits successfully within two seconds of accepting
+the copy on mouse release. The copy can still finish after that window.
+Tessera allows up to five seconds for the write after the helper starts. The
+helper can stay running to own the clipboard after the write finishes.
 
 ## Session and utility commands
 
@@ -142,7 +147,7 @@ First press **Ctrl+Space**. Then use a key from the table.
 | --- | --- |
 | **o** | Open the session navigator. |
 | **i** | Toggle the session manager. When the Status tab is visible, clear any search and press **Tab** to switch tabs. |
-| **Ctrl+g** | Open Git worktrees. From Session Manager’s **Sessions** tab, press **Ctrl+g** directly. Press **F1** in the worktree view for its shortcuts. |
+| **Ctrl+g** | Open Git worktrees. From Session Manager’s **Sessions** tab, press **Ctrl+g** directly. |
 | **Alt+a** | Go to the next pane that needs attention. |
 | **Shift+v** | Toggle the activity watch for the focused pane. |
 | **Shift+r** | Enter a new session name. |
@@ -155,12 +160,46 @@ First press **Ctrl+Space**. Then use a key from the table.
 | **d** | Detach and leave the session running. |
 | **q** | Quit or open the quit confirmation, according to your settings. |
 
-In a rename mode, press **Enter** to keep the new name or **Esc** to restore
-the previous name. If you run Tessera inside a pane of another Tessera session,
-focus the pane that contains the inner session. Press **Ctrl+Space**, then
+The stock tab and pane rename shortcuts open a dialog with the current name.
+Press **Enter** to save, or **Esc** or **Ctrl+c** to cancel. From the content
+area, clear the field and press **Enter** to remove a custom name. Adding
+custom actions to a rename mode or remapping its save or cancel keys keeps
+the shortcut in the inline editor. In session rename mode, **Enter** keeps
+the new name and **Esc** restores the previous name.
+
+If you run Tessera inside a pane of another Tessera session, focus the pane
+that contains the inner session. Press **Ctrl+Space**, then
 **Alt+[**, to enter the inner session. From that session, press **Ctrl+Space**,
 then **Alt+]**, to return to the outer session. Press **Ctrl+Space**, then
 **Alt+f**, from the inner session to toggle fullscreen for its outer pane.
+
+### Git worktrees
+
+Use **Up** and **Down** to select a checkout. Press **Enter** to open or retry
+opening a ready worktree. Press **n** for **New worktree branch**, type the
+suffix, and press **Enter**. Use **Backspace** to edit the suffix or **Esc** to
+cancel the prompt.
+
+From the parent session or another session in the same worktree family,
+select the running worktree in **Sessions** and press **Delete**, then **y**,
+to stop it and keep the checkout and branch. In **Git worktrees**, select the
+stopped worktree and press **Delete** for **remove checkout**. Check the target
+at the confirmation, then press **y** to remove the checkout, branch and saved
+session data, or **n** or **Esc** to cancel.
+
+The worktree footer and help reflect the current view, input mode and keymap,
+including changes after a config reload. If a control is marked **unavailable**,
+return to your usual input mode. If a binding still blocks the control,
+remove the conflict.
+
+Press **F1** for the worktree shortcuts, or use the first usable function key
+shown beside **all keys**. Press that same key to return from help. The displayed
+cancel keys also cancel their prompts from help.
+
+From the list, **Esc** returns to the previous Session Manager tab or closes
+the view if you opened it with **Ctrl+Space**, then **Ctrl+g**. In **Sessions**,
+use the displayed **Alt+g** fallback when a binding takes **Ctrl+g**.
+See [Git worktree sessions](../git-worktrees.md).
 
 ### Remote sessions in the Session Manager
 
@@ -173,9 +212,17 @@ and **Down** to select a host and **Enter** to open it. Press **Esc**,
 Enter the exact session name and press **Enter** to focus **Attach**. Use
 **Tab** and **Shift+Tab** to move between actions, then press **Enter** to
 activate one. In the form, **Esc** or **Ctrl+c** clears a focused text field
-with contents or goes back to the host list. In **Sessions**, select or type
-the full listed remote session name and press **Enter** to attach in a new
-SSH tab. In **Status**, **Enter** on a remote pane also opens an SSH tab.
+with contents or goes back to the host list.
+
+Press **Tab** to switch from **Status** to **Sessions**. Select or type the full
+listed remote session name and press **Enter** to attach at its usual focus.
+To show a session's tabs, select its row and press **Right**. To show a tab's
+panes, select that tab and press **Right** again. Use **Up** or **Down** to
+select a pane, then press **Enter** to open it in an SSH tab. You can also
+press **Enter** on a tab that has a listed pane. If the tab has no panes
+listed, refresh **Remote machines** with **Ctrl+e** or select the workspace
+to attach at its usual focus. In **Status**, press **Enter** on a remote pane
+to open it in an SSH tab.
 See [the SSH workflow](command-line.md#use-a-workspace-on-another-machine).
 
 For the full stock keymap, run `tessera setup --dump-keybinds default`.

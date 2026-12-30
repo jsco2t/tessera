@@ -8,7 +8,7 @@ pub struct EventNameList {
 pub struct Event {
     #[prost(enumeration = "EventType", tag = "1")]
     pub name: i32,
-    #[prost(oneof = "event::Payload", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 63, 64, 65, 66, 67, 68, 69")]
+    #[prost(oneof = "event::Payload", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 63, 64, 65, 66, 67, 68, 69, 70, 71")]
     pub payload: ::core::option::Option<event::Payload>,
 }
 /// Nested message and enum types in `Event`.
@@ -140,6 +140,10 @@ pub mod event {
         ResolvedKeybindsPayload(::prost::alloc::vec::Vec<u8>),
         #[prost(double, tag = "69")]
         ClientTimerPayload(f64),
+        #[prost(string, tag = "70")]
+        RemoteOperationResultPayload(::prost::alloc::string::String),
+        #[prost(enumeration = "super::PluginKeyRouting", tag = "71")]
+        PluginKeyRoutingPayload(i32),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1532,6 +1536,8 @@ pub enum EventType {
     PluginApiTrace = 75,
     ResolvedKeybinds = 76,
     ClientTimer = 77,
+    RemoteOperationResult = 78,
+    PluginKeyRoutingChanged = 79,
 }
 impl EventType {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1611,6 +1617,8 @@ impl EventType {
             Self::PluginApiTrace => "PluginApiTrace",
             Self::ResolvedKeybinds => "ResolvedKeybinds",
             Self::ClientTimer => "ClientTimer",
+            Self::RemoteOperationResult => "RemoteOperationResult",
+            Self::PluginKeyRoutingChanged => "PluginKeyRoutingChanged",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1687,6 +1695,37 @@ impl EventType {
             "PluginApiTrace" => Some(Self::PluginApiTrace),
             "ResolvedKeybinds" => Some(Self::ResolvedKeybinds),
             "ClientTimer" => Some(Self::ClientTimer),
+            "RemoteOperationResult" => Some(Self::RemoteOperationResult),
+            "PluginKeyRoutingChanged" => Some(Self::PluginKeyRoutingChanged),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum PluginKeyRouting {
+    Pane = 0,
+    Popup = 1,
+    CapturingPopup = 2,
+}
+impl PluginKeyRouting {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Pane => "Pane",
+            Self::Popup => "Popup",
+            Self::CapturingPopup => "CapturingPopup",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "Pane" => Some(Self::Pane),
+            "Popup" => Some(Self::Popup),
+            "CapturingPopup" => Some(Self::CapturingPopup),
             _ => None,
         }
     }

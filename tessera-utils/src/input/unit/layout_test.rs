@@ -459,6 +459,57 @@ fn pane_template_titles_preserve_layout_ownership() {
 }
 
 #[test]
+fn annotated_pane_names_keep_their_layout_ownership() {
+    let layout = Layout::from_kdl(
+        r#"
+        layout {
+            (tessera-name-follows-layout)pane_template name="generated"
+            tab {
+                (tessera-name-follows-layout)pane name="Generated tiled"
+                generated
+                (tessera-name-follows-layout)pane name="Explicit tiled" name_follows_layout=false
+                floating_panes {
+                    (tessera-name-follows-layout)pane name="Generated floating"
+                    (tessera-name-follows-layout)generated name="Generated from a template"
+                    (unrelated)pane name="Explicit floating"
+                }
+            }
+        }
+        "#,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let (_, tiled, floating) = &layout.tabs[0];
+    let tiled_titles: Vec<_> = tiled
+        .children
+        .iter()
+        .map(|pane| (pane.name.as_deref(), pane.name_follows_layout))
+        .collect();
+    assert_eq!(
+        tiled_titles,
+        [
+            (Some("Generated tiled"), true),
+            (None, true),
+            (Some("Explicit tiled"), false),
+        ]
+    );
+    let floating_titles: Vec<_> = floating
+        .iter()
+        .map(|pane| (pane.name.as_deref(), pane.name_follows_layout))
+        .collect();
+    assert_eq!(
+        floating_titles,
+        [
+            (Some("Generated floating"), true),
+            (Some("Generated from a template"), true),
+            (Some("Explicit floating"), false),
+        ]
+    );
+}
+
+#[test]
 fn layout_with_tabs() {
     let kdl_layout = r#"
         layout {

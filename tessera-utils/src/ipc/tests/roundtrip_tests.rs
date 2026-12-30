@@ -2261,6 +2261,7 @@ fn test_client_messages() {
                 },
                 FloatingPaneLayout {
                     name: Some("third floating layout".to_owned()),
+                    is_automatic_onboarding: false,
                     name_follows_layout: true,
                     height: Some(PercentOrFixed::Percent(10)),
                     width: Some(PercentOrFixed::Fixed(20)),
@@ -4288,6 +4289,7 @@ fn test_server_messages() {
     });
     test_server_roundtrip!(ServerToClientMsg::UnblockInputThread);
     test_server_roundtrip!(ServerToClientMsg::Connected);
+    test_server_roundtrip!(ServerToClientMsg::ConnectedWithHostPaste);
     test_server_roundtrip!(ServerToClientMsg::QueryTerminalSize);
     test_server_roundtrip!(ServerToClientMsg::ConfigFileUpdated);
     test_server_roundtrip!(ServerToClientMsg::RenamedSession {

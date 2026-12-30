@@ -54,6 +54,7 @@ Layout {
             [
                 FloatingPaneLayout {
                     name: None,
+                    is_automatic_onboarding: false,
                     height: None,
                     width: None,
                     x: None,
@@ -123,6 +124,7 @@ Layout {
             [
                 FloatingPaneLayout {
                     name: None,
+                    is_automatic_onboarding: false,
                     height: None,
                     width: None,
                     x: None,
@@ -142,6 +144,7 @@ Layout {
                 },
                 FloatingPaneLayout {
                     name: None,
+                    is_automatic_onboarding: false,
                     height: None,
                     width: None,
                     x: None,

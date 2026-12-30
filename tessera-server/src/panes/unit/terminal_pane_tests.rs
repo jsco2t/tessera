@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use tessera_utils::{
-    data::{Palette, Style},
+    data::{InputMode, Palette, Style},
     pane_size::{Offset, PaneGeom, SizeInPixels},
     position::Position,
 };
@@ -1220,6 +1220,79 @@ fn mirror_source_pane(cols: usize, rows: usize) -> TerminalPane {
         false,
         None,
     )
+}
+
+#[test]
+fn application_title_overrides_the_generated_pane_name_until_reset() {
+    let mut pane = mirror_source_pane(80, 24);
+    assert_eq!(pane.current_title(), "Pane #0");
+    assert_eq!(
+        pane.render_terminal_title(InputMode::Normal, None),
+        tessera_utils::shared::make_terminal_title("", None)
+    );
+
+    pane.set_generated_name("shell01");
+    assert_eq!(pane.current_title(), "shell01");
+    pane.handle_pty_bytes(b"\x1b]2;directory-one\x07\x1b[22;0t".to_vec());
+    assert_eq!(pane.current_title(), "directory-one");
+    assert!(pane
+        .render_terminal_title(InputMode::Normal, None)
+        .ends_with("directory-one\x07"));
+    assert_eq!(pane.custom_title().as_deref(), Some("shell01"));
+    assert!(pane.title_follows_layout());
+
+    pane.handle_pty_bytes(b"\x1b]0;directory-two\x1b\\".to_vec());
+    assert_eq!(pane.current_title(), "directory-two");
+    pane.handle_pty_bytes(b"\x1b[23;0t".to_vec());
+    assert_eq!(pane.current_title(), "directory-one");
+    pane.handle_pty_bytes(b"\x1b]2;\x07".to_vec());
+    assert_eq!(pane.current_title(), "shell01");
+    assert!(pane
+        .render_terminal_title(InputMode::Normal, None)
+        .ends_with("shell01\x07"));
+}
+
+#[test]
+fn application_title_preserves_explicit_names_and_resumes_after_rename_undo() {
+    let mut pane = mirror_source_pane(80, 24);
+    pane.rename(b"explicit name".to_vec());
+    pane.handle_pty_bytes(b"\x1b]2;directory-one\x07".to_vec());
+    assert_eq!(pane.current_title(), "explicit name");
+    assert!(pane
+        .render_terminal_title(InputMode::Normal, None)
+        .ends_with("explicit name\x07"));
+
+    pane.set_generated_name("shell01");
+    pane.store_pane_name();
+    pane.rename(b"pinned name".to_vec());
+    pane.handle_pty_bytes(b"\x1b]2;directory-two\x07".to_vec());
+    assert_eq!(pane.current_title(), "pinned name");
+    pane.load_pane_name();
+    assert_eq!(pane.current_title(), "directory-two");
+    assert_eq!(pane.custom_title().as_deref(), Some("shell01"));
+    assert!(pane.title_follows_layout());
+}
+
+#[test]
+fn application_title_yields_to_an_explicit_name_on_a_reapplied_layout() {
+    let mut pane = mirror_source_pane(80, 24);
+    pane.set_generated_name("shell01");
+    pane.handle_pty_bytes(b"\x1b]2;application title\x07".to_vec());
+
+    pane.set_title("First layout".into(), false);
+    assert_eq!(pane.current_title(), "First layout");
+    assert!(pane.title_follows_layout());
+
+    pane.handle_pty_bytes(b"\x1b]2;another application title\x07".to_vec());
+    assert_eq!(pane.current_title(), "First layout");
+    pane.set_title("Second layout".into(), false);
+    assert_eq!(pane.current_title(), "Second layout");
+    assert!(pane.title_follows_layout());
+
+    pane.set_title("Restored generated name".into(), true);
+    assert_eq!(pane.current_title(), "another application title");
+    pane.handle_pty_bytes(b"\x1b]2;\x07".to_vec());
+    assert_eq!(pane.current_title(), "Restored generated name");
 }
 
 #[test]

@@ -44,11 +44,17 @@ impl Prompt {
 
 impl TesseraPlugin for Prompt {
     fn load(&mut self, _configuration: BTreeMap<String, String>) {
-        subscribe(&[EventType::Key, EventType::Mouse, EventType::Timer]);
+        subscribe(&[
+            EventType::Key,
+            EventType::Mouse,
+            EventType::PastedText,
+            EventType::Timer,
+        ]);
     }
     fn update(&mut self, event: Event) -> bool {
         let should_render = match event {
             Event::Key(key) => self.app.handle_key(key),
+            Event::PastedText(text) => self.app.handle_paste(&text),
             Event::Mouse(mouse) => self.app.handle_mouse(mouse),
             Event::Timer(_) => self.app.handle_timer(Instant::now()),
             Event::PaneUpdate(pane_manifest) => self.app.handle_pane_update(&pane_manifest),

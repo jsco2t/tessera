@@ -4,6 +4,7 @@ use std::{fs, process::Command};
 
 use tessera_integration_tests::{keys, wait_for, LayoutInfo, Size, TestRunner, TestSession};
 use tessera_utils::{
+    consts::session_layout_cache_file_name,
     data::{Direction, ListPanesResponse, PaneId, PaneListEntry},
     input::{
         actions::Action,
@@ -461,6 +462,97 @@ fn restored_terminal_and_plugin_names_keep_following_layout_until_manually_renam
 }
 
 #[test]
+fn legacy_saved_names_preserve_layout_ownership_after_resurrection() {
+    let size = Size {
+        cols: 120,
+        rows: 24,
+    };
+    let mut session = start("session_serialization true");
+    let layout_path = session_layout_cache_file_name(&session.session_id());
+    session.quit();
+    fs::create_dir_all(layout_path.parent().unwrap()).unwrap();
+    fs::write(
+        &layout_path,
+        r#"
+layout {
+    tab name="tiled" focus=true { pane name="legacy tiled" name_follows_layout=true; }
+    tab name="floating" {
+        pane name="explicit"
+        floating_panes { pane name="legacy floating" name_follows_layout=true; }
+    }
+    tab name="manual" { pane name="manual rename"; }
+}
+"#,
+    )
+    .unwrap();
+
+    session.resurrect(size);
+    for _ in 0..4 {
+        session.expect_pty_spawn();
+    }
+    let expect_titles = |tiled: &str, floating: &str| {
+        wait_for("saved pane titles match their layout ownership", || {
+            let panes = terminal_panes(&session);
+            panes.len() == 4
+                && [
+                    ("tiled", false, tiled),
+                    ("floating", true, floating),
+                    ("floating", false, "explicit"),
+                    ("manual", false, "manual rename"),
+                ]
+                .iter()
+                .all(|(tab, floating, title)| {
+                    panes.iter().any(|pane| {
+                        pane.tab_name == *tab
+                            && pane.pane_info.is_floating == *floating
+                            && pane.pane_info.title == *title
+                    })
+                })
+        });
+    };
+    expect_titles("legacy tiled", "legacy floating");
+
+    let tabs = Layout::from_kdl(
+        r#"
+layout {
+    tab name="tiled" { pane name="updated tiled"; }
+    tab name="floating" {
+        pane name="replace explicit"
+        floating_panes { pane name="updated floating"; }
+    }
+    tab name="manual" { pane name="replace manual"; }
+}
+"#,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .tabs()
+    .into_iter()
+    .enumerate()
+    .map(
+        |(tab_index, (tab_name, tiled_layout, floating_layouts))| TabLayoutInfo {
+            tab_index,
+            tab_name,
+            tiled_layout,
+            floating_layouts,
+            swap_tiled_layouts: None,
+            swap_floating_layouts: None,
+        },
+    )
+    .collect();
+    session.query_cli(Action::OverrideLayout {
+        tabs,
+        retain_existing_terminal_panes: true,
+        retain_existing_plugin_panes: false,
+        apply_only_to_active_tab: false,
+    });
+    expect_titles("updated tiled", "updated floating");
+    session.quit();
+}
+
+#[test]
 fn periodic_save_replaces_the_generated_title_after_manual_rename_and_clear() {
     let mut session = TestRunner::new(Size {
         cols: 120,
@@ -480,8 +572,18 @@ fn periodic_save_replaces_the_generated_title_after_manual_rename_and_clear() {
         "generated-1"
     );
     session.wait_for_serialized_session_matching(|layout| {
-        layout.contains("generated-1") && layout.contains("name_follows_layout=true")
+        layout.contains("generated-1") && Layout::from_kdl(layout, None, None, None).is_ok()
     });
+    let saved_layout =
+        fs::read_to_string(session_layout_cache_file_name(&session.session_id())).unwrap();
+    assert!(saved_layout.contains(r#"name="generated-1""#));
+    assert!(
+        !saved_layout.contains("name_follows_layout="),
+        "a v0.3.0 reader rejects the new pane property:\n{saved_layout}"
+    );
+    let saved_layout = Layout::from_kdl(&saved_layout, None, None, None).unwrap();
+    let (_, tiled, _) = saved_layout.tabs().into_iter().next().unwrap();
+    assert!(tiled.children[0].name_follows_layout);
 
     let rename = |name: &[u8]| {
         session.query_cli(Action::RenamePaneByPaneId {
@@ -495,7 +597,12 @@ fn periodic_save_replaces_the_generated_title_after_manual_rename_and_clear() {
         "manual-name"
     );
     session.wait_for_serialized_session_matching(|layout| {
-        layout.contains("manual-name") && !layout.contains("name_follows_layout=true")
+        layout.contains("manual-name")
+            && Layout::from_kdl(layout, None, None, None).is_ok_and(|layout| {
+                let (_, tiled, _) = layout.tabs().into_iter().next().unwrap();
+                tiled.children[0].name.as_deref() == Some("manual-name")
+                    && !tiled.children[0].name_follows_layout
+            })
     });
 
     rename(b"");
@@ -506,8 +613,10 @@ fn periodic_save_replaces_the_generated_title_after_manual_rename_and_clear() {
     session.wait_for_serialized_session_matching(|layout| {
         layout.contains("pane")
             && !layout.contains("manual-name")
-            && !layout.contains("name_follows_layout=true")
-            && Layout::from_kdl(layout, None, None, None).is_ok()
+            && Layout::from_kdl(layout, None, None, None).is_ok_and(|layout| {
+                let (_, tiled, _) = layout.tabs().into_iter().next().unwrap();
+                !tiled.children[0].name_follows_layout
+            })
     });
     session.quit();
 }

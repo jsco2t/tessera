@@ -222,6 +222,73 @@ fn global_rename_modes_show_empty_type_delete_and_commit_without_persisting_the_
 }
 
 #[test]
+fn a_custom_rename_binding_keeps_its_configured_exit_modes() {
+    let (mut session, _) = start(
+        SIDEBAR,
+        r#"
+default_mode "locked"
+keybinds {
+    locked { bind "Ctrl g" { SwitchToMode "Tmux"; }; }
+    renamepane {
+        bind "Enter" { SwitchToMode "Locked"; }
+        bind "Esc" { UndoRenamePane; SwitchToMode "Pane"; }
+    }
+}
+"#,
+        120,
+    );
+    session.wait_until("client starts in Locked mode", |grid| {
+        grid.contains("LOCKED")
+    });
+
+    session.send_stdin(&keys::ctrl('g'));
+    session.send_stdin(b".");
+    session.send_stdin(b"custom-name\r");
+    session.wait_until("rename confirms and returns to Locked mode", |grid| {
+        grid.contains("LOCKED") && grid.contains("custom-name")
+    });
+
+    session.send_stdin(&keys::ctrl('g'));
+    session.send_stdin(b".");
+    session.send_stdin(b"discarded-name");
+    session.wait_until("rename draft is visible", |grid| {
+        grid.contains("discarded-name")
+    });
+    session.send_stdin(b"\x1b");
+    session.wait_until("rename cancels and returns to Pane mode", |grid| {
+        grid.contains("│ PANE") && grid.contains("custom-name") && !grid.contains("discarded-name")
+    });
+    session.quit();
+}
+
+#[test]
+fn bracketed_paste_edits_the_rename_dialog_without_writing_to_the_pane() {
+    let (mut session, terminal) = start(SIDEBAR, "", 120);
+    let initial_stdin = terminal.stdin_bytes();
+    session.send_stdin(&[keys::TMUX_PREFIX]);
+    session.send_stdin(b".");
+    session.wait_until("pane rename dialog opens", |grid| {
+        grid.contains("Rename pane: shell-one")
+    });
+    session.send_stdin(&keys::BRACKETED_PASTE_START);
+    session.send_stdin("計画".as_bytes());
+    session.send_stdin(&keys::BRACKETED_PASTE_END);
+    session.wait_until("pasted title is visible in the rename dialog", |grid| {
+        grid.contains("Rename pane: shell-one")
+            && grid
+                .lines()
+                .iter()
+                .any(|line| line.contains("New pane name") && line.contains("計画"))
+    });
+    session.send_stdin(&keys::ENTER);
+    tessera_integration_tests::wait_for("the pasted title reaches pane inventory", || {
+        panes(&session).to_string().contains("計画")
+    });
+    assert_eq!(terminal.stdin_bytes(), initial_stdin);
+    session.quit();
+}
+
+#[test]
 fn collapsed_frame_free_sidebar_keeps_client_owned_cue_and_cancellation() {
     let layout = SIDEBAR.to_owned();
     let (mut session, terminal) = start(&layout, "pane_frames false", 80);
@@ -288,7 +355,10 @@ fn borderless_plugin_and_floating_terminal_explicit_targets_keep_content_focus()
             pane_id: PaneId::Plugin(plugin),
         });
     session.wait_until("nonfocused borderless plugin target identified", |g| {
-        g.contains(&format!("plugin_{plugin}")) && has_cue_text(g, "Enter name...")
+        g.contains("Rename pane: file-browser")
+            && g.lines()
+                .iter()
+                .any(|line| line.contains("New pane name") && line.contains("file-browser"))
     });
     let content_id = rows
         .as_array()
@@ -304,11 +374,15 @@ fn borderless_plugin_and_floating_terminal_explicit_targets_keep_content_focus()
             pane_id: PaneId::Terminal(content_id),
         });
     session.send_stdin("插件".as_bytes());
-    session.wait_until("explicit plugin cue follows draft after focus moves", |g| {
-        g.lines()
-            .iter()
-            .any(|line| line.contains(&format!("plugin_{plugin}")) && line.contains("插件"))
-    });
+    session.wait_until(
+        "explicit plugin dialog keeps the draft after focus moves",
+        |g| {
+            g.contains("Rename pane: file-browser")
+                && g.lines()
+                    .iter()
+                    .any(|line| line.contains("New pane name") && line.contains("插件"))
+        },
+    );
     session.send_stdin(&keys::ctrl('c'));
     session.wait_until("ctrlc cancels plugin rename", |g| {
         !g.contains("Rename pane")

@@ -884,6 +884,9 @@ impl FromStr for PercentOrFixed {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct FloatingPaneLayout {
     pub name: Option<String>,
+    /// Set only on layouts injected by the host during session startup.
+    #[serde(skip)]
+    pub is_automatic_onboarding: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub name_follows_layout: bool,
     pub height: Option<PercentOrFixed>,
@@ -911,6 +914,7 @@ impl FloatingPaneLayout {
     pub fn new() -> Self {
         FloatingPaneLayout {
             name: None,
+            is_automatic_onboarding: false,
             name_follows_layout: false,
             height: None,
             width: None,

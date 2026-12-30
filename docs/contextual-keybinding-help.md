@@ -37,10 +37,10 @@ layout {
 }
 ```
 
-While contextual help is visible, **Alt+PageDown** advances by one visible page
-and **Alt+PageUp** returns by one page. The final partial page stays visible;
-pressing next again does not wrap. On a single-page view these keys leave the
-content unchanged. Help advertises available paging keys in the footer, moving a
+While contextual help is visible, the free **Alt+PageDown** key advances by one
+visible page and **Alt+PageUp** returns by one page. Pressing next on the final
+page or paging in a single-page view leaves the page unchanged. Help advertises
+available paging keys in the footer, moving a
 paging hint into the title on narrow terminals to preserve pointer controls.
 Wheel scrolling,
 touch dragging, clicking commands, and the existing dismissal shortcut continue
@@ -48,7 +48,10 @@ to work between keyboard paging actions.
 
 These built-in keys apply only to the current client's visible help. A key
 explicitly bound in the current mode keeps its configured action and is not
-advertised as a built-in paging key. Use a configured paging binding such as the
+advertised as a built-in paging key. In Normal mode, a focused sidebar's
+configured width key also takes precedence over built-in paging. When focus
+returns to content, the unbound chord is available for paging again. Use a
+configured paging binding such as the
 examples below if the Alt chords are already assigned. Bare PageDown/PageUp keep
 their normal Scroll/Search actions. Closed help, key pass-through, captured live
 views, and focused popups leave keyboard handling unchanged.
@@ -106,6 +109,8 @@ or TMUX mode while the sidebar has focus. Use the help toggle described in
 **Space** or your sidebar uses that chord as its Normal-mode width toggle.
 In TMUX mode the list follows the sidebar's restricted set of commands,
 including compatible custom bindings.
+In Normal mode, help also shows physical keys bound to a single `MoveFocus`
+action up or down. Sidebar-only hints are read-only when clicked.
 With the stock keymap, **j** or **Down** selects the next item, **k** or **Up**
 selects the previous item, **l** or **Right** returns to content, and **Enter**
 activates the selection. These stock bindings return to Normal mode after

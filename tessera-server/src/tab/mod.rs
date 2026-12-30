@@ -29,6 +29,7 @@ use tessera_utils::input::command::RunCommand;
 use tessera_utils::input::mouse::MouseEvent;
 use tessera_utils::input::mousebinds::Mousebinds;
 use tessera_utils::input::options::{StackListOrientation, DEFAULT_WORD_SEPARATORS};
+use tessera_utils::input::sidebar_keys::{self, SidebarNavigation};
 use tessera_utils::position::Position;
 use tessera_utils::position::{Column, Line};
 use tessera_utils::shared::clean_string_from_control_and_linebreak;
@@ -51,6 +52,7 @@ use swap_layouts::SwapLayouts;
 
 pub(crate) use self::clipboard::ClipboardCopyCompletion;
 use self::clipboard::{ClipboardProvider, ClipboardWrite};
+pub(crate) use self::copy_command::ClipboardCommandQueue;
 use crate::route::NotificationEnd;
 use crate::{
     os_input_output::ServerOsApi,
@@ -1046,6 +1048,9 @@ pub trait Pane {
     fn clear_pane_frame_color_override(&mut self, _client_id: Option<ClientId>);
     fn frame_color_override(&self) -> Option<PaletteColor>;
     fn invoked_with(&self) -> &Option<Run>;
+    fn is_automatic_onboarding(&self) -> bool {
+        false
+    }
     fn is_builtin_bar(&self) -> bool {
         matches!(self.invoked_with(), Some(Run::Plugin(plugin)) if plugin.is_builtin_bar())
     }
@@ -1054,7 +1059,7 @@ pub trait Pane {
             if plugin.is_builtin_bar()
                 && plugin.configuration_value("role") == Some(tessera_utils::data::SIDEBAR))
     }
-    fn set_title(&mut self, title: String);
+    fn set_title(&mut self, title: String, name_follows_layout: bool);
     /// Set an initial name that an explicit layout title can replace.
     fn set_generated_name(&mut self, name: &str) {
         self.update_name(name);
@@ -1335,7 +1340,9 @@ impl Tab {
         );
 
         let clipboard_provider = match copy_options.command {
-            Some(command) => ClipboardProvider::Command(CopyCommand::new(command)),
+            Some(command) => {
+                ClipboardProvider::Command(CopyCommand::new(command, copy_options.command_queue))
+            },
             None => ClipboardProvider::Osc52(copy_options.clipboard),
         };
         let swap_layouts = SwapLayouts::new(swap_layouts, display_area.clone());
@@ -6334,6 +6341,7 @@ impl Tab {
         if connected_clients.is_empty() || !self.tiled_panes.has_active_panes() {
             return Ok(());
         }
+        self.discard_expired_popups();
         if self.stacked_pane_list_is_active() {
             self.groupify_all();
         }
@@ -6695,8 +6703,8 @@ impl Tab {
         let selectable_tiled_panes = self.tiled_panes.get_panes().filter(|(_, p)| p.selectable());
         selectable_tiled_panes.count() > 0
     }
-    /// Navigation UI must not keep an otherwise empty tab alive. Floating panes
-    /// and hidden stack members still own content even without a tiled terminal.
+    /// Navigation and automatic onboarding do not keep an empty tab alive.
+    /// Floating panes and hidden stack members still count as content.
     pub fn has_selectable_content_panes(&self) -> bool {
         self.get_selectable_tiled_panes()
             .chain(self.get_selectable_floating_panes())
@@ -6704,7 +6712,7 @@ impl Tab {
                 self.suppressed_stack_list_members()
                     .filter(|(_, p)| p.selectable()),
             )
-            .any(|(_, pane)| !pane.is_builtin_bar())
+            .any(|(_, pane)| !pane.is_builtin_bar() && !pane.is_automatic_onboarding())
     }
     pub fn resize_pty_all_panes(&mut self) -> Result<()> {
         let err_context = || format!("failed to resize PTYs of all panes in tab {}", self.id);
@@ -6936,7 +6944,7 @@ impl Tab {
         }
     }
     pub fn move_focus_down(&mut self, client_id: ClientId) -> Result<bool> {
-        if self.forward_sidebar_key(client_id, KeyWithModifier::new(BareKey::Down))? {
+        if self.forward_sidebar_navigation(client_id, SidebarNavigation::Next)? {
             return Ok(true);
         }
         let err_context = || format!("failed to move focus down for client {}", client_id);
@@ -6969,7 +6977,7 @@ impl Tab {
         }
     }
     pub fn move_focus_up(&mut self, client_id: ClientId) -> Result<bool> {
-        if self.forward_sidebar_key(client_id, KeyWithModifier::new(BareKey::Up))? {
+        if self.forward_sidebar_navigation(client_id, SidebarNavigation::Previous)? {
             return Ok(true);
         }
         let err_context = || format!("failed to move focus up for client {}", client_id);
@@ -7593,19 +7601,55 @@ impl Tab {
         self.set_should_clear_display_before_rendering();
     }
 
-    pub fn focused_sidebar_id(&self, client_id: ClientId) -> Option<u32> {
+    fn focused_sidebar(&self, client_id: ClientId) -> Option<(u32, &dyn Pane)> {
         let PaneId::Plugin(id) = self.get_active_pane_id(client_id)? else {
             return None;
         };
-        self.get_pane_with_id(PaneId::Plugin(id))?
-            .is_sidebar()
-            .then_some(id)
+        let pane = self.get_pane_with_id(PaneId::Plugin(id))?;
+        pane.is_sidebar().then_some((id, pane))
+    }
+
+    pub fn focused_sidebar_id(&self, client_id: ClientId) -> Option<u32> {
+        self.focused_sidebar(client_id).map(|(id, _)| id)
+    }
+
+    fn sidebar_width_key(pane: &dyn Pane) -> KeyWithModifier {
+        let configured = match pane.invoked_with() {
+            Some(Run::Plugin(plugin)) => plugin.configuration_value("toggle_key"),
+            _ => None,
+        };
+        sidebar_keys::width_toggle_key(configured)
+    }
+
+    pub(crate) fn focused_sidebar_width_key(&self, client_id: ClientId) -> Option<KeyWithModifier> {
+        self.focused_sidebar(client_id)
+            .map(|(_, pane)| Self::sidebar_width_key(pane))
+    }
+
+    fn forward_sidebar_navigation(
+        &self,
+        client_id: ClientId,
+        navigation: SidebarNavigation,
+    ) -> Result<bool> {
+        let Some((id, pane)) = self.focused_sidebar(client_id) else {
+            return Ok(false);
+        };
+        // The physical binding already resolved to movement. Its synthetic
+        // sidebar key must not be interpreted as the configured width toggle.
+        let Some(key) = navigation.key_excluding(&Self::sidebar_width_key(pane)) else {
+            return Ok(false);
+        };
+        self.send_sidebar_key(id, client_id, key)
     }
 
     pub fn forward_sidebar_key(&self, client_id: ClientId, key: KeyWithModifier) -> Result<bool> {
         let Some(id) = self.focused_sidebar_id(client_id) else {
             return Ok(false);
         };
+        self.send_sidebar_key(id, client_id, key)
+    }
+
+    fn send_sidebar_key(&self, id: u32, client_id: ClientId, key: KeyWithModifier) -> Result<bool> {
         self.senders
             .send_to_plugin(PluginInstruction::Update(vec![(
                 Some(id),
@@ -8555,44 +8599,57 @@ impl Tab {
             .get_active_pane(client_id)
             .and_then(|p| p.get_selected_text(client_id));
         if let Some(selected_text) = selected_text {
-            self.write_selection_to_clipboard(&selected_text)
+            let completion = self
+                .write_selection_to_clipboard(&selected_text)
                 .with_context(|| {
                     format!("failed to write selection to clipboard for client {client_id}")
                 })?;
+            if matches!(completion, ClipboardCopyCompletion::Dispatched) {
+                self.senders
+                    .send_to_plugin(PluginInstruction::Update(vec![(
+                        None,
+                        None,
+                        Event::CopyToClipboard(self.clipboard_provider.as_copy_destination()),
+                    )]))
+                    .with_context(|| {
+                        format!(
+                            "failed to inform plugins about copy selection for client {client_id}"
+                        )
+                    })
+                    .non_fatal();
+            }
+        }
+        Ok(())
+    }
+    pub fn copy_text_to_clipboard(&self, text: &str) -> Result<()> {
+        let completion = self
+            .write_selection_to_clipboard(text)
+            .with_context(|| "failed to write text to clipboard".to_string())?;
+        if matches!(completion, ClipboardCopyCompletion::Dispatched) {
             self.senders
                 .send_to_plugin(PluginInstruction::Update(vec![(
                     None,
                     None,
                     Event::CopyToClipboard(self.clipboard_provider.as_copy_destination()),
                 )]))
-                .with_context(|| {
-                    format!("failed to inform plugins about copy selection for client {client_id}")
-                })
+                .with_context(|| "failed to inform plugins about clipboard copy")
                 .non_fatal();
         }
         Ok(())
     }
-    pub fn copy_text_to_clipboard(&self, text: &str) -> Result<()> {
-        self.write_selection_to_clipboard(text)
-            .with_context(|| "failed to write text to clipboard".to_string())?;
-        self.senders
-            .send_to_plugin(PluginInstruction::Update(vec![(
-                None,
-                None,
-                Event::CopyToClipboard(self.clipboard_provider.as_copy_destination()),
-            )]))
-            .with_context(|| "failed to inform plugins about clipboard copy")
-            .non_fatal();
-        Ok(())
-    }
 
     fn write_selection_to_clipboard(&self, selection: &str) -> Result<ClipboardCopyCompletion> {
-        let err_context = || format!("failed to write selection to clipboard: '{}'", selection);
+        let err_context = || "failed to write selection to clipboard";
 
         let connected_clients: Vec<ClientId> =
             { self.connected_clients.borrow().iter().copied().collect() };
-        let completion = match self.clipboard_provider.set_content(selection) {
-            Ok(ClipboardWrite::Command(completion)) => ClipboardCopyCompletion::Command(completion),
+        let completion = match self
+            .clipboard_provider
+            .set_content(selection, self.senders.to_plugin.clone())
+        {
+            Ok(ClipboardWrite::Command(completion)) => {
+                return Ok(ClipboardCopyCompletion::Command(completion));
+            },
             Ok(ClipboardWrite::Osc52(vte_instruction)) => {
                 self.senders
                     .send_to_screen(ScreenInstruction::SendVteInstructionToClients(
@@ -9869,7 +9926,10 @@ impl Tab {
     }
     pub fn update_copy_options(&mut self, copy_options: &CopyOptions) {
         self.clipboard_provider = match &copy_options.command {
-            Some(command) => ClipboardProvider::Command(CopyCommand::new(command.clone())),
+            Some(command) => ClipboardProvider::Command(CopyCommand::new(
+                command.clone(),
+                copy_options.command_queue.clone(),
+            )),
             None => ClipboardProvider::Osc52(copy_options.clipboard),
         };
         self.copy_on_select = copy_options.copy_on_select;

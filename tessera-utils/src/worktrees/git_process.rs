@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use crate::windows_job::WindowsJob;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
@@ -10,14 +12,15 @@ const CAPTURE_LIMIT: u64 = 4 * 1024 * 1024;
 pub(super) struct GitControl<'a> {
     pub cancelled: &'a AtomicBool,
     pub deadline: Instant,
+    pub operation: &'static str,
 }
 
 impl GitControl<'_> {
-    pub fn stop_reason(self) -> Option<&'static str> {
+    pub fn stop_reason(self) -> Option<String> {
         if self.cancelled.load(Ordering::Acquire) {
-            Some("Worktree creation was cancelled.")
+            Some(format!("Worktree {} was cancelled.", self.operation))
         } else if Instant::now() >= self.deadline {
-            Some("Worktree creation timed out.")
+            Some(format!("Worktree {} timed out.", self.operation))
         } else {
             None
         }
@@ -51,8 +54,67 @@ pub(super) fn run(
     control: Option<GitControl<'_>>,
 ) -> Result<String, GitFailure> {
     let mut command = Command::new("git");
+    if control.is_some() {
+        // The child changes directory after spawn, so checkout access cannot
+        // stall the parent before it gains control of the Git process.
+        command.arg("-C").arg(cwd);
+    } else {
+        command.current_dir(cwd);
+    }
+    run_command(command, args, control, true)
+}
+
+pub(super) fn query_until(
+    cwd: &Path,
+    args: &[&str],
+    deadline: Instant,
+) -> Result<String, GitFailure> {
+    query(cwd, args, deadline, true)
+}
+
+pub(super) fn server_query_until(
+    cwd: &Path,
+    args: &[&str],
+    deadline: Instant,
+) -> Result<String, GitFailure> {
+    // The Unix client owns the server's new process group. Keep Git in that
+    // group so cancellation also reaches Git if the server cannot poll.
+    query(cwd, args, deadline, false)
+}
+
+fn query(
+    cwd: &Path,
+    args: &[&str],
+    deadline: Instant,
+    separate_group: bool,
+) -> Result<String, GitFailure> {
+    let mut command = Command::new("git");
+    // Let Git enter the checkout after spawn returns. A pre-exec chdir
+    // could block the parent before it can control the Git process.
+    command.arg("-C").arg(cwd);
+    let result = run_command(
+        command,
+        args,
+        Some(GitControl {
+            cancelled: &AtomicBool::new(false),
+            deadline,
+            operation: "validation",
+        }),
+        separate_group,
+    );
+    if Instant::now() >= deadline {
+        return Err(GitFailure::known("Worktree validation timed out."));
+    }
+    result
+}
+
+fn run_command(
+    mut command: Command,
+    args: &[&str],
+    control: Option<GitControl<'_>>,
+    separate_group: bool,
+) -> Result<String, GitFailure> {
     command
-        .current_dir(cwd)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
@@ -60,7 +122,7 @@ pub(super) fn run(
         .stdin(Stdio::null())
         .args(args);
     let output = if let Some(control) = control {
-        controlled_output(command, control)?
+        controlled_output_in_group(command, control, separate_group)?
     } else {
         let child = command
             .stdout(Stdio::piped())
@@ -74,14 +136,18 @@ pub(super) fn run(
             .map_err(GitFailure::effects_uncertain)?
     };
     if !output.status.success() {
-        return Err(GitFailure {
-            message: format!(
-                "Git {} failed: {}",
-                args.first().unwrap_or(&""),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-            effects_known: true,
-        });
+        let command = args.first().unwrap_or(&"");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code().is_none() {
+            return Err(GitFailure::effects_uncertain(format!(
+                "Git {command} was interrupted: {}",
+                stderr.trim(),
+            )));
+        }
+        return Err(GitFailure::known(format!(
+            "Git {command} failed: {}",
+            stderr.trim()
+        )));
     }
     String::from_utf8(output.stdout)
         .map(|mut stdout| {
@@ -98,7 +164,16 @@ pub(super) fn run(
         .map_err(GitFailure::known)
 }
 
-fn controlled_output(mut command: Command, control: GitControl<'_>) -> Result<Output, GitFailure> {
+#[cfg(all(test, unix))]
+fn controlled_output(command: Command, control: GitControl<'_>) -> Result<Output, GitFailure> {
+    controlled_output_in_group(command, control, true)
+}
+
+fn controlled_output_in_group(
+    mut command: Command,
+    control: GitControl<'_>,
+    separate_group: bool,
+) -> Result<Output, GitFailure> {
     // Captured files let the worker poll for cancellation without blocked pipe
     // readers, even if a hook inherited a stream from Git.
     let stdout = tempfile::tempfile().map_err(GitFailure::known)?;
@@ -106,7 +181,7 @@ fn controlled_output(mut command: Command, control: GitControl<'_>) -> Result<Ou
     command.stdout(stdout.try_clone().map_err(GitFailure::known)?);
     command.stderr(stderr.try_clone().map_err(GitFailure::known)?);
 
-    let tree = ProcessTree::prepare(&mut command).map_err(GitFailure::known)?;
+    let tree = ProcessTree::prepare(&mut command, separate_group).map_err(GitFailure::known)?;
     if let Some(reason) = control.stop_reason() {
         return Err(GitFailure::known(reason));
     }
@@ -188,70 +263,44 @@ fn read_captured_output(mut file: std::fs::File) -> io::Result<(Vec<u8>, bool)> 
 }
 
 struct ProcessTree {
+    #[cfg(unix)]
+    separate_group: bool,
     #[cfg(windows)]
-    job: std::os::windows::io::OwnedHandle,
+    job: WindowsJob,
 }
 
 impl ProcessTree {
-    fn prepare(_command: &mut Command) -> io::Result<Self> {
+    fn prepare(_command: &mut Command, _separate_group: bool) -> io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            _command.process_group(0);
+            if _separate_group {
+                _command.process_group(0);
+            }
         }
         #[cfg(windows)]
         {
-            use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-            use std::os::windows::process::CommandExt;
-            use windows_sys::Win32::System::JobObjects::{
-                CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            };
-            use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
-            // SAFETY: Neither optional argument is required for an unnamed job.
-            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if handle.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: CreateJobObjectW gave this process ownership of the handle.
-            let job = unsafe { OwnedHandle::from_raw_handle(handle) };
-            // SAFETY: This structure consists of numeric limits and counters. Zero disables them.
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            // SAFETY: The buffer is the initialized structure for this information class.
-            if unsafe {
-                SetInformationJobObject(
-                    job.as_raw_handle(),
-                    JobObjectExtendedLimitInformation,
-                    std::ptr::from_ref(&limits).cast(),
-                    std::mem::size_of_val(&limits) as u32,
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            _command.creation_flags(CREATE_SUSPENDED);
-            Ok(Self { job })
+            WindowsJob::prepare(_command, true).map(|job| Self { job })
         }
         #[cfg(not(windows))]
-        Ok(Self {})
+        Ok(Self {
+            #[cfg(unix)]
+            separate_group: _separate_group,
+        })
     }
 
     #[cfg(windows)]
     fn start(&self, child: &Child) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        // SAFETY: Both handles are owned and alive throughout this call.
-        if unsafe { AssignProcessToJobObject(self.job.as_raw_handle(), child.as_raw_handle()) } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        resume_initial_thread(child.id())
+        use std::os::windows::io::AsHandle;
+        self.job.start(child.as_handle())
     }
 
     fn try_wait(&self, child: &mut Child) -> io::Result<Option<std::process::ExitStatus>> {
         #[cfg(unix)]
         {
+            if !self.separate_group {
+                return child.try_wait();
+            }
             // Observe exit without reaping so the leader still reserves the
             // group ID while we stop lingering children of the Git hook.
             // SAFETY: siginfo is a writable output buffer for waitid. A zero
@@ -292,106 +341,14 @@ impl ProcessTree {
 
     fn stop(&self, child: &mut Child) {
         #[cfg(unix)]
-        let _ = Self::stop_unix_group(child);
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
-            // SAFETY: The owned job handle remains valid until this call returns.
-            unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
+        if self.separate_group {
+            let _ = Self::stop_unix_group(child);
         }
+        #[cfg(windows)]
+        let _ = self.job.terminate();
         let _ = child.kill();
         let _ = child.wait();
     }
-}
-
-#[cfg(windows)]
-fn resume_initial_thread(pid: u32) -> io::Result<()> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetProcessIdOfThread, OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION,
-        THREAD_SUSPEND_RESUME,
-    };
-
-    // The standard process API keeps the process handle but closes the thread
-    // handle. CREATE_SUSPENDED prevents Git from executing while we recover it.
-    // SAFETY: TH32CS_SNAPTHREAD takes a system-wide thread snapshot and ignores the PID.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: Take ownership of the successful snapshot handle.
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
-    // SAFETY: All fields in the entry are C integers. Only dwSize is an input.
-    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
-    entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
-    // SAFETY: The snapshot handle is alive and entry points to a sized buffer.
-    let mut found = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
-    let mut initial_thread = None;
-    while found != 0 {
-        if entry.th32OwnerProcessID == pid && initial_thread.replace(entry.th32ThreadID).is_some() {
-            return Err(io::Error::other("Suspended Git has multiple threads"));
-        }
-        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
-        // SAFETY: As above, the snapshot and output buffer stay valid.
-        found = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
-        return Err(error);
-    }
-    let tid = initial_thread.ok_or_else(|| io::Error::other("Suspended Git has no thread"))?;
-    // SAFETY: Open the identified thread with only the rights needed to verify and resume it.
-    let thread = unsafe {
-        OpenThread(
-            THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
-            0,
-            tid,
-        )
-    };
-    if thread.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: OpenThread returned an owned thread handle.
-    let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
-    // SAFETY: Verify the thread ID was not reused before resuming the owned thread.
-    if unsafe { GetProcessIdOfThread(thread.as_raw_handle()) } != pid {
-        return Err(io::Error::other("Suspended Git thread changed"));
-    }
-    // SAFETY: Git is already in its job and the handle permits resuming this thread.
-    match unsafe { ResumeThread(thread.as_raw_handle()) } {
-        1 => Ok(()),
-        u32::MAX => Err(io::Error::last_os_error()),
-        _ => Err(io::Error::other("Unexpected Git thread suspend count")),
-    }
-}
-
-#[cfg(all(test, windows))]
-#[test]
-fn suspended_process_is_resumed_inside_its_job() {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
-
-    let mut command = Command::new("cmd.exe");
-    command
-        .args(["/d", "/c", "pause"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null());
-    let tree = ProcessTree::prepare(&mut command).unwrap();
-    let mut child = command.spawn().unwrap();
-    let started = tree.start(&child);
-    let mut in_job = 0;
-    // SAFETY: The process and job handles are live and in_job is a writable BOOL.
-    let queried =
-        unsafe { IsProcessInJob(child.as_raw_handle(), tree.job.as_raw_handle(), &mut in_job) };
-    tree.stop(&mut child);
-    started.unwrap();
-    assert_ne!(queried, 0);
-    assert_ne!(in_job, 0);
 }
 
 #[cfg(all(test, unix))]
@@ -399,6 +356,14 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn signal_terminated_git_leaves_effects_uncertain() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -KILL $$"]);
+        let failure = run_command(command, &[], None, true).unwrap_err();
+        assert!(!failure.effects_known, "{}", failure.message);
+    }
 
     #[test]
     fn controlled_git_capture_rejects_output_over_its_limit() {
@@ -409,6 +374,7 @@ mod tests {
             GitControl {
                 cancelled: &AtomicBool::new(false),
                 deadline: Instant::now() + Duration::from_secs(5),
+                operation: "creation",
             },
         )
         .unwrap_err();
@@ -454,6 +420,7 @@ mod tests {
             Some(GitControl {
                 cancelled: &AtomicBool::new(false),
                 deadline: Instant::now() + Duration::from_secs(5),
+                operation: "creation",
             }),
         )
         .unwrap_or_else(|e| panic!("{}", e.message));

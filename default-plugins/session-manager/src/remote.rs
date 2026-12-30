@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
 use tessera_tile::prelude::remote::{
-    RemoteCommand, RemoteConnections, RemoteServerInfo, RemoteServerStatus, RemoteSessionSummary,
+    RemoteCommand, RemoteConnections, RemoteOperationResult, RemoteServerInfo, RemoteServerStatus,
+    RemoteSessionSummary,
 };
 use tessera_tile::prelude::*;
+use uuid::Uuid;
 
 use crate::panel::truncate_plain;
 
@@ -16,11 +18,24 @@ pub const MANAGE_KEY: &str = "<Ctrl e>";
 pub const MANAGE_HINT: &str = "remote machines: manage SSH hosts";
 pub const TITLE: &str = "Remote machines";
 pub const ATTACH_HINT: &str = "attach in a new SSH tab";
+pub const STALE_SELECTION_HINT: &str = "SSH selection is stale. Ctrl+e refresh";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteSessionRef {
     pub url: String,
     pub session: String,
+    pub session_id: Option<String>,
+}
+
+impl RemoteSessionRef {
+    pub fn open(&self, pane: Option<PaneId>) -> Result<(), String> {
+        let session_id = self
+            .session_id
+            .as_deref()
+            .ok_or_else(|| "SSH attach needs an ID. Use Ctrl+e.".to_owned())?;
+        let command = discovered_ssh_command(&self.url, &self.session, session_id, pane)?;
+        open_ssh_tab(&self.url, &self.session, command)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,8 +180,7 @@ impl Field {
 struct ServerForm {
     url: Option<String>,
     group: FocusGroup<Field>,
-    registration: Option<String>,
-    testing: bool,
+    pending_request: Option<Uuid>,
     error: Option<String>,
     test_message: Option<(bool, String)>,
 }
@@ -186,8 +200,7 @@ impl ServerForm {
         Self {
             url: None,
             group,
-            registration: None,
-            testing: false,
+            pending_request: None,
             error: None,
             test_message: None,
         }
@@ -211,8 +224,7 @@ impl ServerForm {
         Self {
             url: Some(server.host.url.clone()),
             group,
-            registration: None,
-            testing: false,
+            pending_request: None,
             error: None,
             test_message: None,
         }
@@ -279,6 +291,10 @@ pub fn open_remote_session(
     pane: Option<PaneId>,
 ) -> Result<(), String> {
     let command = ssh_command(url, session, create, pane)?;
+    open_ssh_tab(url, session, command)
+}
+
+fn open_ssh_tab(url: &str, session: &str, command: CommandToRun) -> Result<(), String> {
     let (tab, pane) = open_command_pane_in_new_tab(command, Default::default());
     let tab = tab.ok_or_else(|| "Could not open an SSH tab in this workspace.".to_owned())?;
     let alias = url.strip_prefix("ssh://").unwrap_or(url);
@@ -303,7 +319,7 @@ pub struct Remote {
     selected: usize,
     confirm: Option<(Confirm, ConfirmDialog)>,
     row_lines: Vec<(usize, usize)>,
-    seen_outcome: u64,
+    registration_notice: Option<String>,
     page: Page,
     menu: Option<SideMenu>,
     menu_focused: bool,
@@ -327,39 +343,36 @@ impl Remote {
         if self.connections.as_ref() == Some(&connections) {
             return false;
         }
-        let outcome = connections.outcome.clone();
-        let tested = connections.test_result.clone();
+        if self
+            .connections
+            .as_ref()
+            .is_some_and(|previous| previous.notice != connections.notice)
+        {
+            self.registration_notice = None;
+        }
         self.connections = Some(connections);
-        let mut back_to_list = false;
-        if let Some(Dialog::Form(form)) = self.dialog.as_mut() {
-            if let Some(outcome) = outcome.filter(|outcome| {
-                outcome.id > self.seen_outcome
-                    && form.registration.as_deref() == Some(outcome.url.as_str())
-            }) {
-                self.seen_outcome = outcome.id;
-                form.registration = None;
-                if outcome.ok {
-                    back_to_list = true;
-                } else {
-                    form.error = Some(outcome.message);
-                }
-            }
-            if let Some(tested) = tested.filter(|tested| {
-                form.testing
-                    && tested.id > self.seen_outcome
-                    && form.url.as_deref() == Some(tested.url.as_str())
-            }) {
-                self.seen_outcome = tested.id;
-                form.testing = false;
-                form.test_message = Some((tested.ok, tested.message));
-            }
-        }
-        if back_to_list {
-            self.dialog = Some(Dialog::List);
-        }
         let count = self.rows().len();
         if count > 0 && self.selected >= count {
             self.selected = count - 1;
+        }
+        true
+    }
+
+    pub fn update_operation(&mut self, result: RemoteOperationResult) -> bool {
+        let Some(Dialog::Form(form)) = self.dialog.as_mut() else {
+            return false;
+        };
+        if form.pending_request != Some(result.request_id) {
+            return false;
+        }
+        form.pending_request = None;
+        if form.url.is_some() {
+            form.test_message = Some((result.ok, result.message));
+        } else if result.ok {
+            self.registration_notice = Some(result.message);
+            self.dialog = Some(Dialog::List);
+        } else {
+            form.error = Some(result.message);
         }
         true
     }
@@ -450,6 +463,7 @@ impl Remote {
     fn close(&mut self) {
         self.dialog = None;
         self.confirm = None;
+        self.registration_notice = None;
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -491,6 +505,7 @@ impl Remote {
     fn confirmed(&mut self, confirm: Confirm) {
         let Confirm::Forget(url) = confirm;
         remote_connections(RemoteCommand::ForgetServer { url });
+        self.registration_notice = None;
         self.dialog = Some(Dialog::List);
     }
 
@@ -617,26 +632,12 @@ impl Remote {
     }
 
     fn press(&mut self, field: Field) {
-        let latest_outcome = self
-            .connections
-            .as_ref()
-            .into_iter()
-            .flat_map(|connections| {
-                [
-                    connections.outcome.as_ref(),
-                    connections.test_result.as_ref(),
-                ]
-            })
-            .flatten()
-            .map(|outcome| outcome.id)
-            .max()
-            .unwrap_or_default();
         let Some(Dialog::Form(form)) = self.dialog.as_mut() else {
             return;
         };
         match (field, form.url.clone()) {
             (Field::Cancel, _) => self.dialog = Some(Dialog::List),
-            (Field::Add, None) if form.registration.is_none() => {
+            (Field::Add, None) if form.pending_request.is_none() => {
                 let alias = form.text(Field::Alias).trim().to_owned();
                 if alias.is_empty() {
                     form.error = Some("Enter an SSH alias.".to_owned());
@@ -644,9 +645,10 @@ impl Remote {
                     return;
                 }
                 form.error = None;
-                form.registration = Some(format!("ssh://{alias}"));
-                self.seen_outcome = latest_outcome;
-                remote_connections(RemoteCommand::AddServer { alias });
+                self.registration_notice = None;
+                let request_id = Uuid::new_v4();
+                form.pending_request = Some(request_id);
+                remote_connections(RemoteCommand::AddServer { alias, request_id });
             },
             (Field::Attach | Field::Start, Some(url)) => {
                 let session = form.text(Field::Session);
@@ -661,12 +663,12 @@ impl Remote {
                     },
                 }
             },
-            (Field::Test, Some(url)) if !form.testing => {
+            (Field::Test, Some(url)) if form.pending_request.is_none() => {
                 form.error = None;
                 form.test_message = None;
-                form.testing = true;
-                self.seen_outcome = latest_outcome;
-                remote_connections(RemoteCommand::TestServer { url });
+                let request_id = Uuid::new_v4();
+                form.pending_request = Some(request_id);
+                remote_connections(RemoteCommand::TestServer { url, request_id });
             },
             (Field::Forget, Some(url)) => self.ask(Confirm::Forget(url)),
             _ => {},
@@ -1014,9 +1016,13 @@ impl Remote {
             }
         }
 
-        if let Some(notice) = self.connections.as_ref().and_then(|c| c.notice.clone()) {
+        if let Some(notice) = self
+            .registration_notice
+            .as_deref()
+            .or_else(|| self.connections.as_ref().and_then(|c| c.notice.as_deref()))
+        {
             print_text_with_coordinates(
-                Text::from(truncate_plain(&notice, inner).as_str()).color_all(3),
+                Text::from(truncate_plain(notice, inner).as_str()).color_all(3),
                 x + 2,
                 notice_y,
                 Some(inner),
@@ -1122,10 +1128,13 @@ impl Remote {
         row = print_wrapped(description, false, x + 2, row, available_until, inner);
         let status = if let Some(error) = form.error.as_ref() {
             Some((false, error.as_str()))
-        } else if form.registration.is_some() {
-            Some((true, "Saving SSH alias…"))
-        } else if form.testing {
-            Some((true, "Checking SSH connection…"))
+        } else if form.pending_request.is_some() {
+            let message = if form.url.is_some() {
+                "Checking SSH connection…"
+            } else {
+                "Saving SSH alias…"
+            };
+            Some((true, message))
         } else {
             form.test_message
                 .as_ref()
@@ -1271,6 +1280,93 @@ fn render_key_hints(lines: Vec<String>, x: usize, y: usize, width: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tessera_tile::native::{ComponentPaths, Host, HostResponse, HostScope};
+
+    #[derive(Default)]
+    struct RegistrationHost(Option<Uuid>);
+
+    impl Host for RegistrationHost {
+        fn command(&mut self, command: PluginCommand) -> HostResponse {
+            let PluginCommand::RemoteConnections(RemoteCommand::AddServer { alias, request_id }) =
+                command
+            else {
+                panic!("expected an SSH registration command");
+            };
+            assert_eq!(alias, "same-alias");
+            self.0 = Some(request_id);
+            HostResponse::None
+        }
+
+        fn paths(&self) -> ComponentPaths {
+            ComponentPaths::default()
+        }
+
+        fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+            self
+        }
+    }
+
+    fn submit_registration(remote: &mut Remote) -> Uuid {
+        remote.dialog = Some(Dialog::Form(Box::new(ServerForm::add())));
+        assert!(remote.paste("same-alias"));
+        let host = HostScope::new(Box::new(RegistrationHost::default()));
+        remote.press(Field::Add);
+        let (host, _) = host.finish();
+        host.into_any()
+            .downcast::<RegistrationHost>()
+            .unwrap()
+            .0
+            .unwrap()
+    }
+
+    fn assert_registration_ignores_old_reply(old_ok: bool) {
+        let mut remote = Remote::default();
+        let old_request = submit_registration(&mut remote);
+        remote.press(Field::Cancel);
+        assert!(matches!(remote.dialog, Some(Dialog::List)));
+        let current_request = submit_registration(&mut remote);
+        assert_ne!(old_request, current_request);
+
+        assert!(!remote.update_operation(RemoteOperationResult {
+            request_id: old_request,
+            ok: old_ok,
+            message: "old registration reply".to_owned(),
+        }));
+        let Some(Dialog::Form(form)) = remote.dialog.as_ref() else {
+            panic!("old registration success closed the replacement form");
+        };
+        assert_eq!(form.pending_request, Some(current_request));
+        assert_eq!(form.error, None);
+
+        assert!(remote.update_operation(RemoteOperationResult {
+            request_id: current_request,
+            ok: !old_ok,
+            message: "current registration reply".to_owned(),
+        }));
+        if old_ok {
+            let Some(Dialog::Form(form)) = remote.dialog.as_ref() else {
+                panic!("current registration failure closed the form");
+            };
+            assert!(form.pending_request.is_none());
+            assert_eq!(form.error.as_deref(), Some("current registration reply"));
+        } else {
+            assert!(matches!(remote.dialog, Some(Dialog::List)));
+            assert_eq!(
+                remote.registration_notice.as_deref(),
+                Some("current registration reply")
+            );
+        }
+    }
+
+    #[test]
+    fn stale_registration_success_keeps_the_retry_pending() {
+        assert_registration_ignores_old_reply(true);
+    }
+
+    #[test]
+    fn stale_registration_failure_keeps_the_retry_pending() {
+        assert_registration_ignores_old_reply(false);
+    }
 
     #[test]
     fn ssh_keyboard_hints_show_the_list_and_form_chords() {

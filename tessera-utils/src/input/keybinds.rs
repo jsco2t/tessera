@@ -10,6 +10,98 @@ use std::fmt;
 #[derive(Clone, PartialEq, Deserialize, Serialize, Default)]
 pub struct Keybinds(pub HashMap<InputMode, HashMap<KeyWithModifier, Vec<Action>>>);
 
+pub fn unbound_key_writes(mode: InputMode, default_mode: InputMode) -> bool {
+    mode == InputMode::Locked || mode == default_mode
+}
+
+pub fn writes_to_popup(action: &Action) -> bool {
+    match action {
+        Action::Write { .. } | Action::WriteChars { .. } => true,
+        Action::SkipConfirm { action } => writes_to_popup(action),
+        _ => false,
+    }
+}
+
+pub fn popup_ignores_action(action: &Action) -> bool {
+    match action {
+        Action::SearchInput { .. }
+        | Action::Search { .. }
+        | Action::SearchToggleOption { .. }
+        | Action::EditScrollback { .. }
+        | Action::ScrollToPreviousPrompt
+        | Action::ScrollToNextPrompt
+        | Action::SelectCommandAtScrollPosition
+        | Action::CopyLastCommandOutput
+        | Action::ClearScreen
+        | Action::Copy
+        | Action::Paste { pane_id: None, .. }
+        | Action::DumpScreen { pane_id: None, .. }
+        | Action::ToggleFocusFullscreen
+        | Action::ToggleFocusNoUiFullscreen
+        | Action::TogglePaneEmbedOrFloating
+        | Action::TogglePanePinned
+        | Action::ToggleMirrorResize
+        | Action::Resize { .. }
+        | Action::MovePane { .. }
+        | Action::MovePaneBackwards
+        | Action::MoveTab { .. }
+        | Action::BreakPane
+        | Action::BreakPaneRight
+        | Action::BreakPaneLeft
+        | Action::PaneNameInput { .. }
+        | Action::UndoRenamePane
+        | Action::TabNameInput { .. }
+        | Action::UndoRenameTab
+        | Action::SessionNameInput { .. }
+        | Action::UndoRenameSession
+        | Action::TogglePaneInGroup
+        | Action::ToggleGroupMarking => true,
+        Action::SwitchToMode { input_mode } | Action::SwitchModeForAllClients { input_mode }
+            if matches!(
+                input_mode,
+                InputMode::RenamePane
+                    | InputMode::RenameTab
+                    | InputMode::RenameSession
+                    | InputMode::EnterSearch
+            ) =>
+        {
+            true
+        },
+        Action::SkipConfirm { action } => popup_ignores_action(action),
+        _ => false,
+    }
+}
+
+pub enum RenameBindingTarget {
+    Pane,
+    Tab,
+}
+
+/// Recognize a complete interactive rename binding while preserving other
+/// uses of the individual mode and name-input actions.
+pub fn rename_binding_target<'a>(
+    actions: impl IntoIterator<Item = &'a Action>,
+) -> Option<RenameBindingTarget> {
+    let mut actions = actions.into_iter();
+    match (actions.next(), actions.next(), actions.next()) {
+        (
+            Some(Action::SwitchToMode {
+                input_mode: InputMode::RenamePane,
+            }),
+            Some(Action::PaneNameInput { input }),
+            None,
+        ) if input.as_slice() == [0] => Some(RenameBindingTarget::Pane),
+        (
+            Some(Action::SwitchToMode {
+                input_mode: InputMode::RenameTab,
+            }),
+            Some(Action::TabNameInput { input }),
+            None,
+        ) if input.as_slice() == [0] => Some(RenameBindingTarget::Tab),
+        _ => None,
+    }
+}
+
 impl fmt::Debug for Keybinds {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let mut stable_sorted = BTreeMap::new();
@@ -76,12 +168,7 @@ impl Keybinds {
         key_is_kitty_protocol: bool,
     ) -> Action {
         match *mode {
-            InputMode::Locked => Action::Write {
-                key_with_modifier: key_with_modifier.cloned(),
-                bytes: raw_bytes,
-                is_kitty_keyboard_protocol: key_is_kitty_protocol,
-            },
-            mode if mode == default_input_mode => Action::Write {
+            mode if unbound_key_writes(mode, default_input_mode) => Action::Write {
                 key_with_modifier: key_with_modifier.cloned(),
                 bytes: raw_bytes,
                 is_kitty_keyboard_protocol: key_is_kitty_protocol,

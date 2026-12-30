@@ -9,6 +9,7 @@ use crate::{
         SplitDirection, SplitSize, SwapFloatingLayout, SwapTiledLayout, TiledPaneLayout,
     },
     input::{layout::PluginUserConfiguration, options::StackListOrientation},
+    kdl::NAME_FOLLOWS_LAYOUT_ANNOTATION,
     pane_size::{Constraint, PaneGeom},
 };
 
@@ -371,9 +372,8 @@ fn serialize_pane_title_and_attributes(
             .push(KdlEntry::new_prop("name", name.to_owned()));
     }
     if name_follows_layout {
-        kdl_node
-            .entries_mut()
-            .push(KdlEntry::new_prop("name_follows_layout", true));
+        // Older readers ignore node annotations but reject unknown pane properties.
+        kdl_node.set_ty(NAME_FOLLOWS_LAYOUT_ANNOTATION);
     }
     if let Some(cwd) = cwd {
         let path = cwd.display().to_string();
@@ -1006,6 +1006,7 @@ fn get_floating_panes_layout_from_panegeoms(
             }
             FloatingPaneLayout {
                 name: m.title.clone(),
+                is_automatic_onboarding: false,
                 name_follows_layout: m.name_follows_layout,
                 height: Some(at_least_one(m.geom.rows.into())),
                 width: Some(at_least_one(m.geom.cols.into())),

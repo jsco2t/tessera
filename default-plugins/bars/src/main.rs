@@ -165,7 +165,7 @@ impl State {
     }
     fn start_requested_timers(&mut self) {
         // These are queued and flushed within the initiating client's event.
-        for (_, seconds) in self.sidebar.take_management_timers() {
+        for seconds in self.sidebar.take_management_timers() {
             set_timeout_for_client(seconds);
         }
         self.start_sidebar_animation_timers();

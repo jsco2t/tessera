@@ -190,6 +190,73 @@ fn worktree_help_uses_an_available_help_key() {
     session.quit();
 }
 
+#[test]
+fn worktree_popup_help_reflects_nested_key_passthrough() {
+    use tessera_integration_tests::{CliCaller, NestedHarness};
+    use tessera_utils::{cli::CliAction, data::PipePopupPlacement};
+
+    let mut nested = NestedHarness::start_with_host_config(
+        Size {
+            cols: 140,
+            rows: 44,
+        },
+        r#"
+nested_session_handling "descend"
+keybinds { normal { bind "F1" { NewTab; }; }; }
+"#,
+    );
+    nested.wait_for_guest_to_announce();
+    nested.wait_for_host_to_descend_into_guest();
+    nested.guest.wait_for_app_load();
+
+    let _pipe = nested.host.run_cli_pipe(
+        CliAction::Pipe {
+            name: Some("show-worktrees".to_owned()),
+            payload: None,
+            args: None,
+            plugin: Some("tessera:session-manager".to_owned()),
+            plugin_configuration: Some("initial_view=worktrees".parse().unwrap()),
+            force_launch_plugin: true,
+            skip_plugin_cache: false,
+            floating_plugin: None,
+            in_place_plugin: None,
+            plugin_cwd: None,
+            plugin_title: None,
+            popup: Some(PipePopupPlacement::Center),
+            popup_no_focus: false,
+            popup_capture_all_keys: false,
+            popup_outside_click: None,
+        },
+        CliCaller::from_pane(nested.host_pane.terminal_id()),
+    );
+    nested
+        .host
+        .wait_until("popup advertises F1 during passthrough", |g| {
+            g.contains("Git worktrees") && g.contains("<F1> all keys")
+        });
+    nested.host.send_stdin(&keys::F1);
+    nested.host.wait_until("F1 opens the worktree help", |g| {
+        g.contains("Git worktree keys")
+    });
+    nested.host.send_stdin(&keys::F1);
+    nested
+        .host
+        .wait_until("F1 returns to the worktree list", |g| {
+            g.contains("<F1> all keys")
+        });
+    nested.guest.quit();
+    nested
+        .host
+        .wait_until("popup restores F2 after passthrough ends", |g| {
+            g.contains("Git worktrees") && g.contains("<F2> all keys")
+        });
+    nested.host.send_stdin(b"\x1bOQ");
+    nested.host.wait_until("F2 opens the worktree help", |g| {
+        g.contains("Git worktree keys")
+    });
+    nested.host.quit();
+}
+
 fn git(cwd: &std::path::Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .current_dir(cwd)
@@ -403,6 +470,7 @@ fn slow_checkout_keeps_peer_responsive(from_session_manager: bool) {
     let switch = session.follow_switch();
     assert!(switch.managed_worktree_id.is_some());
     session.expect_pty_spawn();
+    session.wait_for_app_load();
     session.quit();
 }
 
@@ -833,6 +901,7 @@ fn sidebar_creates_worktree_in(checkout_parent: Option<(&str, &std::path::Path)>
         git(&record.path, &["branch", "--show-current"]),
         record.branch
     );
+    session.wait_for_app_load();
     session.quit();
 }
 
@@ -1112,7 +1181,9 @@ fn navigator_creates_groups_stops_and_explicitly_removes_owned_worktree_resource
     // Closing help with the create key leaves the branch prompt and does not create anything.
     session.send_stdin(&keys::ENTER);
     session.wait_until("branch entry resumes with the same text", |g| {
-        g.contains("New worktree branch: feature_") && !g.contains("Git worktree keys")
+        g.contains("New worktree branch")
+            && g.contains("feature_")
+            && !g.contains("Git worktree keys")
     });
     assert!(WorktreeStore::open_default()
         .unwrap()
@@ -1212,9 +1283,8 @@ fn navigator_creates_groups_stops_and_explicitly_removes_owned_worktree_resource
         "owned worktree appears with stop and removal guidance",
         |g| {
             g.contains(&record.branch)
-                && g.contains("Open Sessions from the parent or another related session")
-                && g.contains("press Delete, then y to stop it")
-                && g.contains("removes the stopped worktree from disk")
+                && g.contains("Stop the worktree session in Sessions before removing its checkout")
+                && g.contains("remove checkout")
         },
     );
     parent.send_stdin(&keys::F1);
@@ -1227,7 +1297,7 @@ fn navigator_creates_groups_stops_and_explicitly_removes_owned_worktree_resource
                 && g.contains("<Enter>")
                 && g.contains("open selected worktree")
                 && g.contains("<Delete>")
-                && g.contains("request removal")
+                && g.contains("remove checkout")
         },
     );
     parent.send_stdin(&keys::ESC_KEY);
@@ -1236,29 +1306,30 @@ fn navigator_creates_groups_stops_and_explicitly_removes_owned_worktree_resource
     });
     parent.send_stdin(&keys::DELETE);
     parent.wait_until("deliberate removal confirmation", |g| {
-        g.contains("owned branch, checkout and session data?")
+        g.contains("Removes checkout, branch and session data.")
     });
     parent.send_stdin(&keys::F1);
     parent.wait_until("removal help lists confirm and cancellation keys", |g| {
-        g.contains("Git worktree keys")
+        g.contains(&record.name)
             && g.contains("<y>")
-            && g.contains("remove worktree")
+            && g.contains("remove from prompt")
             && g.contains("<n>")
             && g.contains("cancel removal")
     });
     parent.send_stdin(b"y");
     parent.wait_until("leaving removal help keeps the confirmation active", |g| {
-        g.contains("session data?") && !g.contains("Git worktree keys")
+        g.contains("Removes checkout, branch and session data.")
     });
     assert!(record.path.exists());
     parent.send_stdin(b"n");
     parent.wait_until("cancellation retains worktree", |g| {
-        g.contains("new worktree branch") && !g.contains("session data?")
+        g.contains("new worktree branch")
+            && !g.contains("Removes checkout, branch and session data.")
     });
     assert!(record.path.exists());
     parent.send_stdin(b"\x1b[3~");
     parent.wait_until("second removal confirmation", |g| {
-        g.contains("session data?")
+        g.contains("Removes checkout, branch and session data.")
     });
     parent.send_stdin(b"y");
     parent.wait_until("cleanup finished", |g| g.contains("no worktree"));
@@ -1332,7 +1403,9 @@ fn navigator_exposes_interrupted_creation_without_socket_or_layout_for_deliberat
     });
     session.send_stdin(b"\x1b[3~");
     session.wait_until("recovery cleanup confirmation", |g| {
-        g.contains("session data?")
+        g.contains(&format!("Remove {}?", record.name))
+            && g.contains("Removes checkout, branch and session data.")
+            && g.contains("<y> remove checkout")
     });
     session.send_stdin(b"y");
     session.wait_until("pending record cleaned", |g| g.contains("no worktree"));

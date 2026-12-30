@@ -17,13 +17,15 @@ use tessera_utils::remote::{
     clean_remote_text, RemotePaneSummary, RemoteSessionSummary, RemoteTabSummary,
     MAX_REMOTE_ITEMS_PER_SESSION, MAX_REMOTE_SESSIONS,
 };
-use tessera_utils::session_index::SessionIndex;
+use tessera_utils::session_index::{
+    registered_session_name_for_id, registered_session_names_by_id, SessionIndex,
+};
 use tessera_utils::session_link::{self, SessionLink};
 use tessera_utils::sessions::{self, SessionSocketCandidate};
 use tessera_utils::setup::Setup;
 use tessera_utils::ssh::{
     self, PeerRequest, PeerResponse, RemoteTarget, PEER_MISSING_SESSION, PEER_REQUEST_FAILED,
-    PEER_START_FAILED,
+    PEER_STALE_SELECTION, PEER_START_FAILED,
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(12);
@@ -57,13 +59,21 @@ pub fn attach(args: &AttachArgs, background: bool) -> ! {
         .transpose()
         .unwrap_or_else(|error| fail(2, error));
     let terminal = get_client_os_input().unwrap_or_else(|error| fail(2, error));
-    let status = match ssh::attach(&target, args.create, pane, args.remote_registry.as_deref()) {
+    let registry = args.remote_registry.as_deref();
+    let result = match args.remote_session_id.as_deref() {
+        Some(id) => ssh::attach_discovered(&target.alias, id, pane, registry),
+        None => ssh::attach(&target, args.create, pane, registry),
+    };
+    let status = match result {
         Ok(()) => 0,
         Err(error) => {
             if matches!(error, ssh::SshError::Connection(_)) {
                 tessera_client::restore_terminal_after_ssh_loss(&terminal);
             }
             eprintln!("{error}");
+            if args.remote_session_id.is_some() && matches!(error, ssh::SshError::Peer(_)) {
+                eprintln!("Could not attach to the selected workspace. Refresh and select it again. If the SSH peer was downgraded, update Tessera on the host.");
+            }
             2
         },
     };
@@ -77,8 +87,9 @@ pub fn run_peer(opts: &CliArgs, request: &str) -> ! {
     let decoded =
         ssh::decode_request(request).unwrap_or_else(|error| fail(PEER_REQUEST_FAILED, error));
     let reply = match decoded {
-        PeerRequest::Inventory => {
-            inventory().unwrap_or_else(|error| fail(PEER_REQUEST_FAILED, error))
+        PeerRequest::Inventory | PeerRequest::InventoryWithSessionIds => {
+            inventory(matches!(decoded, PeerRequest::InventoryWithSessionIds))
+                .unwrap_or_else(|error| fail(PEER_REQUEST_FAILED, error))
         },
         PeerRequest::Attention(action) => {
             send_attention_actions(
@@ -96,12 +107,7 @@ pub fn run_peer(opts: &CliArgs, request: &str) -> ! {
             create,
             pane,
         } => {
-            if !io::stdin().is_terminal() {
-                fail(
-                    PEER_REQUEST_FAILED,
-                    "The remote attach command requires a PTY.",
-                );
-            }
+            require_attach_terminal();
             ssh::validate_session(&session)
                 .unwrap_or_else(|error| fail(PEER_REQUEST_FAILED, error));
             sessions::validate_session_name(&session)
@@ -112,6 +118,18 @@ pub fn run_peer(opts: &CliArgs, request: &str) -> ! {
             let id =
                 exact_live_id(&session).unwrap_or_else(|error| fail(PEER_MISSING_SESSION, error));
             crate::commands::start_ssh_client(opts.clone(), session, id, pane);
+            process::exit(0);
+        },
+        PeerRequest::AttachById { session_id, pane } => {
+            require_attach_terminal();
+            ssh::validate_session_id(&session_id)
+                .unwrap_or_else(|error| fail(PEER_REQUEST_FAILED, error));
+            if !session_is_ready(&session_id_socket_path(&session_id)) {
+                process::exit(PEER_STALE_SELECTION);
+            }
+            let session = registered_session_name_for_id(&session_id)
+                .unwrap_or_else(|| process::exit(PEER_STALE_SELECTION));
+            crate::commands::start_ssh_client(opts.clone(), session, session_id, pane);
             process::exit(0);
         },
         PeerRequest::Mirror { session } => {
@@ -130,6 +148,15 @@ pub fn run_peer(opts: &CliArgs, request: &str) -> ! {
         .flush()
         .unwrap_or_else(|error| fail(PEER_REQUEST_FAILED, error));
     process::exit(0);
+}
+
+fn require_attach_terminal() {
+    if !io::stdin().is_terminal() {
+        fail(
+            PEER_REQUEST_FAILED,
+            "The remote attach command requires a PTY.",
+        );
+    }
 }
 
 fn start_initializer(request: &str) -> Result<(), String> {
@@ -371,7 +398,7 @@ fn collect_inventory_replies<T: Send + 'static, R: Send + 'static>(
     replies
 }
 
-fn inventory() -> Result<PeerResponse, String> {
+fn inventory(with_session_ids: bool) -> Result<PeerResponse, String> {
     let candidates = sessions::session_socket_candidates()
         .map_err(sessions::session_listing_error_message)?
         .into_iter()
@@ -402,10 +429,20 @@ fn inventory() -> Result<PeerResponse, String> {
                 .map(|attention| (name, attention))
         },
     );
+    if !with_session_ids {
+        // Clients using the old request can consume Status but cannot safely open Sessions rows.
+        return Ok(PeerResponse::Inventory {
+            sessions: vec![],
+            attention,
+        });
+    }
+    let registered = registered_session_names_by_id();
     let sessions = live
         .into_iter()
         .map(|SessionSocketCandidate { id, name, age }| {
             let mut summary = RemoteSessionSummary {
+                session_id: (ssh::validate_session_id(&id).is_ok() && registered.contains_key(&id))
+                    .then(|| id.clone()),
                 creation_secs_ago: age.as_secs(),
                 ..Default::default()
             };

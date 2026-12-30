@@ -514,13 +514,26 @@ impl Screen {
             .and_then(|(tab, pane_id)| tab.get_pane_with_id(pane_id))
             .and_then(|pane| match pane.invoked_with() {
                 Some(Run::Command(command)) => {
-                    tessera_utils::ssh_command::attached_ssh_pane(command)
+                    tessera_utils::ssh_command::attached_ssh_pane_target(command)
                 },
                 _ => None,
             });
         let next = match ssh_pane {
-            Some((host, session, pane)) => {
-                global.next_counted_after_on(Some(host), &session, Some(&pane))
+            Some(target) => {
+                let name = match target.session_id {
+                    Some(id) => self
+                        .remote_session_names_by_id
+                        .get(target.host)
+                        .and_then(|names| names.get(id))
+                        .map(String::as_str),
+                    None => Some(target.session.as_str()),
+                };
+                match name {
+                    Some(name) => {
+                        global.next_counted_after_on(Some(target.host), name, Some(&target.pane))
+                    },
+                    None => global.next_counted_after(&self.session_name, None),
+                }
             },
             None => global.next_counted_after(&self.session_name, focused.map(Into::into).as_ref()),
         };
@@ -528,12 +541,21 @@ impl Screen {
             return false;
         };
         if let Some(host) = next.host.as_ref() {
-            let Ok(command) = tessera_utils::ssh_command::ssh_command(
-                &host.url,
-                &next.session,
-                false,
-                Some(next.item.pane_id),
-            ) else {
+            use tessera_utils::ssh_command::{discovered_ssh_command, ssh_command};
+            let session_id = self
+                .remote_session_names_by_id
+                .get(&host.url)
+                .and_then(|names| {
+                    names
+                        .iter()
+                        .find_map(|(id, name)| (name == &next.session).then_some(id))
+                });
+            let pane = Some(next.item.pane_id);
+            let command = match session_id {
+                Some(id) => discovered_ssh_command(&host.url, &next.session, id, pane),
+                None => ssh_command(&host.url, &next.session, false, pane),
+            };
+            let Ok(command) = command else {
                 return false;
             };
             let run = tessera_utils::input::command::RunCommandAction {

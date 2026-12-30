@@ -53,4 +53,6 @@ pub use ::prost;
 // Vendored libraries
 pub mod vendored;
 
+#[cfg(windows)]
+pub mod windows_job;
 pub mod worktrees;

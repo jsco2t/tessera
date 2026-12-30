@@ -31,7 +31,7 @@ fn server_message_name(msg: &ServerToClientMsg) -> String {
         ServerToClientMsg::Render { .. } => "Render",
         ServerToClientMsg::UnblockInputThread => "UnblockInputThread",
         ServerToClientMsg::Exit { .. } => "Exit",
-        ServerToClientMsg::Connected => "Connected",
+        ServerToClientMsg::Connected | ServerToClientMsg::ConnectedWithHostPaste => "Connected",
         ServerToClientMsg::Log { .. } => "Log",
         ServerToClientMsg::LogError { .. } => "LogError",
         ServerToClientMsg::SwitchSession { .. } => "SwitchSession",
@@ -302,6 +302,19 @@ impl ClientOsApi for FakeClientOsApi {
             server_spawner(socket_path.to_path_buf());
         }
         Ok(())
+    }
+    fn spawn_worktree_server(
+        &self,
+        socket_path: &Path,
+        _debug: bool,
+        deadline: tessera_utils::worktrees::WorktreeHandoffDeadline,
+    ) -> std::io::Result<Option<std::process::Child>> {
+        deadline.git_deadline()?;
+        let server_spawner = self.server_spawner.lock().unwrap().take().ok_or_else(|| {
+            std::io::Error::other("The native test has no in-process worktree server launcher")
+        })?;
+        server_spawner(socket_path.to_path_buf());
+        Ok(None)
     }
     fn load_palette(&self) -> Palette {
         default_palette()

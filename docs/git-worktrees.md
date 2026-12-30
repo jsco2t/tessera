@@ -8,14 +8,34 @@ With a content pane focused and the stock TMUX keymap, press **Ctrl+Space**,
 then **Ctrl+g**, to open **Git worktrees**. The TMUX help popup lists this
 command under **Session**.
 From the Session Manager, switch to **Sessions** with **Tab** if needed,
-then press **Ctrl+g**. The Sessions footer shows this shortcut. **Alt+g**
-also works when your terminal sends it as a modified key.
-When the panel displays a help key, press it to see the shortcuts for the
-current list or prompt. The stock bindings use **F1** for this help.
+then press **Ctrl+g**. If the keymap takes **Ctrl+g** for another action,
+the Sessions footer shows **Alt+g** when it can reach the manager.
+Press **Esc** to return to the previous Session Manager tab or close
+**Git worktrees** when you opened it directly from a content pane.
 
-Press **n**, enter a branch suffix, and press **Enter**. Tessera creates a new
-`tessera/<session-id>/<suffix>` branch from the source session's HEAD and opens
-a session in its checkout. Its generated name includes `-wt-`.
+The shortcuts on this page use the stock bindings. The worktree footer and
+help show the controls available in the current view and input mode.
+If a control is marked **unavailable**, return to your usual input mode.
+If a binding still blocks the control, remove the conflict. The hints refresh
+when Tessera reloads the keymap.
+Press the function key beside **all keys** for shortcuts in the current list or
+prompt. The stock key is **F1**. If the keymap sends it to another action, the
+footer shows the first usable function key through **F12**, when there is one.
+Press that key again to return from help. **Esc** also cancels branch entry
+from its help view. In removal help, use a displayed cancel key to cancel
+the confirmation.
+Return to the prompt before confirming removal.
+
+The content-pane shortcut opens a floating pane. From Session Manager,
+**Git worktrees** opens inside the existing pane or popup. The sidebar's **o**
+shortcut opens Session Manager in a popup that captures all keys. A focused
+CLI popup receives plain **Esc** and **Enter** directly, or every physical key
+when opened with `--popup-capture-all-keys`.
+
+Press **n** for **New worktree branch**, enter a branch suffix, and press
+**Enter**. Use **Backspace** to edit the suffix or **Esc** to cancel. Tessera
+creates a new `tessera/<session-id>/<suffix>` branch from the source session's
+HEAD and opens a session in its checkout. Its generated name includes `-wt-`.
 Existing branches and the source checkout are preserved. Changes in the source
 checkout are not copied into the new worktree.
 
@@ -23,12 +43,28 @@ Press **Esc** to leave the Session Manager's worktree panel during a checkout.
 If the request was accepted, the checkout continues in the background. Reopen
 **Git worktrees** and select the finished worktree to open it.
 
+When you press **Enter** on a ready checkout, Session Manager validates it in
+the background and shows that Open is pending. Press **Esc** to leave the view
+and cancel the session switch. If validation fails, the view shows the error
+and you can retry. The 30-second Git deadline starts when the session queues
+the request, including time spent waiting in the queue.
+
+When a new checkout is ready or Open validates an existing one, Tessera has
+up to five seconds to reload the opener's configuration, recheck the checkout,
+connect, and receive the first terminal frame. If the handoff times out,
+Tessera returns control to your shell and keeps the ready checkout and its
+branch. Return to the source session, open **Git worktrees**, select the ready
+entry, and press **Enter** to reopen the same worktree once its storage is
+available. If Git creation fails before the checkout reaches `ready`, see
+[Interrupted operations](#interrupted-operations) for the recorded state.
+
 With the sidebar focused, **Ctrl+g** goes directly to the branch-suffix prompt
 in Normal or TMUX mode.
 
-The worktree list shows each related session's branch, checkout path, parent
-session and operation state. Use Up/Down to select a worktree and Enter to open
-one in the `ready` state. The session navigator also marks worktree sessions
+Use **Up** and **Down** to highlight a checkout in the worktree list. Its row
+shows its state, and the details show its branch, checkout path and parent
+session as space allows. Press **Enter** to open a ready worktree or retry opening
+an unavailable ready checkout. The session navigator also marks worktree sessions
 with their branch, parent and path. The sidebar groups running worktree sessions
 beneath their parent. The expanded sidebar marks them with a `[wt]` indicator.
 The relationship follows session identities when a parent is renamed. If a
@@ -76,9 +112,13 @@ Stopping a worktree session retains its checkout and branch. To remove them:
 2. Select the running worktree session. Press **Delete**, then **y** to stop
    it. The checkout and branch stay on disk.
 3. Press **Ctrl+g** from **Sessions** to open **Git worktrees**. Select the
-   stopped worktree and press **Delete**.
-4. Press **y** to remove the checkout from disk. Press **n** or **Esc** to
-   cancel removal.
+   stopped worktree and use **Delete** for **remove checkout**.
+4. Check the target name or session ID in the confirmation. Press **y** to
+   remove the checkout, generated branch and saved session data. Press **n** or
+   **Esc** to cancel. After Tessera accepts removal, **Esc** leaves
+   the view and the operation continues in the background. Reopen **Git
+   worktrees** to check the result. The 30-second Git deadline starts when the
+   session queues the request, including time spent waiting in the queue.
 
 Removal requires exclusive ownership of the worktree. If the session is running
 or shutting down, stop it and retry after it exits. Successful removal
@@ -109,8 +149,8 @@ record identifies an empty directory created before Git creation starts.
 Tessera removes an empty reservation only when its recorded identity still
 matches the directory.
 Inspect any replacement, unrecognized, or nonempty directory before retrying.
-A `materialized` record means
-Git creation finished but the session handoff did not. A `removed-git` record
+A `materialized` record means Git created the checkout, but Tessera did not
+finish preparing it for session startup. A `removed-git` record
 means Git removal finished but session-data release did not. The
 `materialization-failed` and `removal-failed` states mean the operation stopped
 at a point where Tessera can check ownership before cleanup. Inspect the recorded

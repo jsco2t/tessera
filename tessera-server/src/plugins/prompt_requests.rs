@@ -1,6 +1,6 @@
 use super::PluginId;
 use crate::ClientId;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tessera_utils::data::{Event, PipeMessage};
 use tessera_utils::prompt::PromptResult;
 
@@ -13,6 +13,7 @@ pub struct PromptCaller {
 
 pub const SERVER_NOTICE_CALLER_ID: PluginId = u32::MAX;
 pub const CLOSE_DIALOGUE_CALLER_ID: PluginId = u32::MAX - 1;
+const RENAME_DIALOGUE_CALLER_ID: PluginId = u32::MAX - 3;
 
 impl PromptCaller {
     pub fn close_dialogue(client_id: ClientId, request_id: u64) -> Self {
@@ -24,6 +25,16 @@ impl PromptCaller {
     }
     pub fn is_close_dialogue(&self) -> bool {
         self.plugin_id == CLOSE_DIALOGUE_CALLER_ID
+    }
+    pub fn rename_dialogue(client_id: ClientId, request_id: u64) -> Self {
+        PromptCaller {
+            plugin_id: RENAME_DIALOGUE_CALLER_ID,
+            client_id,
+            request_id,
+        }
+    }
+    pub fn is_rename_dialogue(&self) -> bool {
+        self.plugin_id == RENAME_DIALOGUE_CALLER_ID
     }
     pub fn result_event(
         &self,
@@ -107,6 +118,21 @@ impl PromptRequests {
             Some(_) => vec![PromptAction::Deliver(caller, PromptResult::Error(error))],
             None => vec![],
         }
+    }
+    pub fn fail_rename_load(
+        &mut self,
+        prompt_plugin_id: PluginId,
+        initialized_clients: &HashSet<ClientId>,
+    ) -> Vec<PromptAction> {
+        let caller = self.pending.iter().find_map(|(caller, pending)| {
+            (caller.is_rename_dialogue()
+                && !initialized_clients.contains(&caller.client_id)
+                && matches!(pending.state, PromptState::Open(id) if id == prompt_plugin_id))
+            .then_some(*caller)
+        });
+        caller.map_or_else(Vec::new, |caller| {
+            self.fail(caller, "The rename prompt failed to load".into())
+        })
     }
     pub fn reply(
         &mut self,

@@ -49,6 +49,7 @@ mod hidden_bars;
 mod live_view;
 mod mirror;
 mod popups;
+mod rename_dialogue;
 
 use log::{debug, warn};
 use tessera_utils::data::{
@@ -66,6 +67,7 @@ use tessera_utils::input::actions::Action;
 use tessera_utils::input::command::RunCommand;
 use tessera_utils::input::config::Config;
 use tessera_utils::input::context_menu::ContextMenuConfig;
+use tessera_utils::input::keybinds::RenameBindingTarget;
 use tessera_utils::input::keybinds::{shortcut_for_action, Keybinds};
 use tessera_utils::input::mouse::{MouseEvent, MouseEventType};
 use tessera_utils::input::mousebinds::Mousebinds;
@@ -97,6 +99,7 @@ use crate::panes::terminal_character::AnsiCode;
 use crate::panes::terminal_pane::{BRACKETED_PASTE_BEGIN, BRACKETED_PASTE_END};
 use crate::session_layout_metadata::{PaneLayoutMetadata, SessionLayoutMetadata};
 
+use self::rename_dialogue::PendingRename;
 use crate::{
     nested_guest::NestedGuestTracker,
     output::{HostKittyState, Output},
@@ -108,7 +111,10 @@ use crate::{
     },
     pty::{get_default_shell, ClientTabIndexOrPaneId, PtyInstruction, VteBytes},
     pty_writer::PtyWriteInstruction,
-    tab::{GuestChoiceIndicator, Pane, PaneLocation, PaneNotCreatedReason, SuppressedPanes, Tab},
+    tab::{
+        ClipboardCommandQueue, GuestChoiceIndicator, Pane, PaneLocation, PaneNotCreatedReason,
+        SuppressedPanes, Tab,
+    },
     thread_bus::Bus,
     ui::loading_indication::LoadingIndication,
     ClientId, ServerInstruction,
@@ -375,12 +381,19 @@ pub struct TabOverrideResult {
 }
 
 /// Instructions that can be sent to the [`Screen`].
+pub struct ResolvedContextualHelpBinding {
+    pub(crate) actions: Vec<Action>,
+    pub(crate) base_mode: InputMode,
+    pub(crate) rename_popup: Option<RenameBindingTarget>,
+}
+
 #[derive(Debug, Clone)]
 pub enum ScreenInstruction {
     PtyBytes(u32, VteBytes),
     PluginBytes(Vec<PluginRenderAsset>),
     Render,
     RenderToClients,
+    CloseCompletedEmptyTabs,
     SendVteInstructionToClients(Vec<ClientId>, String),
     NewPane(
         PaneId,
@@ -634,6 +647,12 @@ pub enum ScreenInstruction {
         request_id: u64,
         result: tessera_utils::prompt::PromptResult,
     },
+    RenameDialogueAnswer {
+        client_id: ClientId,
+        request_id: u64,
+        result: tessera_utils::prompt::PromptResult,
+    },
+    RenameDialogueAttached(PromptCaller, PluginId),
     /// The client observed the host's reply to a previously forwarded
     /// query (closed by the Primary-DA barrier or the 500 ms timeout).
     /// The reply bytes are written verbatim to the originating pane.
@@ -823,6 +842,7 @@ pub enum ScreenInstruction {
         BTreeMap<String, SessionInfo>, // String is the session name
         BTreeMap<String, Duration>,    // resurrectable sessions - <name, created>
         Option<(u32, ClientId)>,
+        Instant, // time the inventory scan began
     ),
     ReplacePane(
         PaneId,
@@ -867,6 +887,7 @@ pub enum ScreenInstruction {
     EditScrollbackForPaneWithId(PaneId, Option<NotificationEnd>),
     WriteToPaneId(Vec<u8>, PaneId, Option<NotificationEnd>),
     Paste(Vec<u8>, Option<PaneId>, ClientId, Option<NotificationEnd>),
+    PasteFromHost(Vec<u8>, ClientId, Option<NotificationEnd>),
     SetPaneColor(
         PaneId,
         Option<String>,
@@ -943,8 +964,8 @@ pub enum ScreenInstruction {
     InterceptKeyPresses(PluginId, ClientId),
     ClearKeyPressesIntercepts(ClientId),
     TogglePaneIdInGroup(PaneId, ClientId, Option<NotificationEnd>),
-    StartRenamePaneWithPaneId(PaneId, ClientId),
-    StartRenameTabWithTabId(usize, ClientId),
+    StartRenamePane(Option<PaneId>, ClientId, Option<NotificationEnd>),
+    StartRenameTab(Option<usize>, ClientId, Option<NotificationEnd>),
     OpenContextMenuFromPlugin {
         plugin_id: u32,
         client_id: ClientId,
@@ -992,6 +1013,7 @@ pub enum ScreenInstruction {
             tessera_utils::attention::SessionAttention,
         )>,
         Vec<String>,
+        crate::remote_service::RemoteSessionNamesById,
     ),
     ClientSessionHistory {
         client_id: ClientId,
@@ -1038,7 +1060,7 @@ pub enum ScreenInstruction {
         popup_id: u32,
         client_id: ClientId,
         binding: tessera_utils::data::ContextualHelpBinding,
-        response: crossbeam::channel::Sender<Option<(Vec<Action>, InputMode)>>,
+        response: crossbeam::channel::Sender<Option<ResolvedContextualHelpBinding>>,
     },
     PageContextualHelp {
         client_id: ClientId,
@@ -1254,6 +1276,7 @@ impl From<&ScreenInstruction> for ScreenContext {
             ScreenInstruction::PluginBytes(..) => ScreenContext::PluginBytes,
             ScreenInstruction::Render => ScreenContext::Render,
             ScreenInstruction::RenderToClients => ScreenContext::RenderToClients,
+            ScreenInstruction::CloseCompletedEmptyTabs => ScreenContext::CloseTab,
             ScreenInstruction::SendVteInstructionToClients(..) => {
                 ScreenContext::SendVteInstructionToClients
             },
@@ -1413,6 +1436,8 @@ impl From<&ScreenInstruction> for ScreenContext {
             ScreenInstruction::ConfirmQuit(..) => ScreenContext::ConfirmQuit,
             ScreenInstruction::SetOnQuit(..) => ScreenContext::SetOnQuit,
             ScreenInstruction::CloseDialogueAnswer { .. } => ScreenContext::CloseDialogueAnswer,
+            ScreenInstruction::RenameDialogueAnswer { .. } => ScreenContext::RenameDialogueAnswer,
+            ScreenInstruction::RenameDialogueAttached(..) => ScreenContext::RenameDialogueAttached,
             ScreenInstruction::ForwardedReplyFromHost { .. } => {
                 ScreenContext::ForwardedReplyFromHost
             },
@@ -1524,7 +1549,9 @@ impl From<&ScreenInstruction> for ScreenContext {
                 ScreenContext::EditScrollbackForPaneWithId
             },
             ScreenInstruction::WriteToPaneId(..) => ScreenContext::WriteToPaneId,
-            ScreenInstruction::Paste(..) => ScreenContext::Paste,
+            ScreenInstruction::Paste(..) | ScreenInstruction::PasteFromHost(..) => {
+                ScreenContext::Paste
+            },
             ScreenInstruction::SetPaneColor(..) => ScreenContext::SetPaneColor,
             ScreenInstruction::WriteKeyToPaneId(..) => ScreenContext::WriteKeyToPaneId,
             ScreenInstruction::CopyTextToClipboard(..)
@@ -1585,12 +1612,8 @@ impl From<&ScreenInstruction> for ScreenContext {
                 ScreenContext::ClearKeyPressesIntercepts
             },
             ScreenInstruction::TogglePaneIdInGroup(..) => ScreenContext::TogglePaneIdInGroup,
-            ScreenInstruction::StartRenamePaneWithPaneId(..) => {
-                ScreenContext::StartRenamePaneWithPaneId
-            },
-            ScreenInstruction::StartRenameTabWithTabId(..) => {
-                ScreenContext::StartRenameTabWithTabId
-            },
+            ScreenInstruction::StartRenamePane(..) => ScreenContext::StartRenamePane,
+            ScreenInstruction::StartRenameTab(..) => ScreenContext::StartRenameTab,
             ScreenInstruction::OpenContextMenuFromPlugin { .. } => {
                 ScreenContext::OpenContextMenuFromPlugin
             },
@@ -1793,6 +1816,7 @@ pub(crate) struct CopyOptions {
     pub command: Option<String>,
     pub clipboard: Clipboard,
     pub copy_on_select: bool,
+    pub command_queue: ClipboardCommandQueue,
 }
 
 impl CopyOptions {
@@ -1805,6 +1829,7 @@ impl CopyOptions {
             command: copy_command,
             clipboard: copy_clipboard,
             copy_on_select,
+            command_queue: ClipboardCommandQueue::default(),
         }
     }
 
@@ -1814,6 +1839,7 @@ impl CopyOptions {
             command: None,
             clipboard: Clipboard::default(),
             copy_on_select: true,
+            command_queue: ClipboardCommandQueue::default(),
         }
     }
 }
@@ -2064,7 +2090,7 @@ pub(crate) struct Screen {
     sixel_host_capabilities: Rc<RefCell<HashMap<ClientId, bool>>>,
     client_kitty_host_state: Rc<RefCell<HashMap<ClientId, HostKittyState>>>,
     pending_client_vte_instructions: HashMap<ClientId, Vec<String>>,
-    clipboard_notice_requests: HashMap<ClientId, (PromptCaller, usize)>,
+    clipboard_notice_requests: HashMap<ClientId, (PromptCaller, usize, Option<Instant>)>,
     next_clipboard_notice_request_id: u64,
     terminal_emulator_colors: Rc<RefCell<Palette>>,
     terminal_emulator_color_codes: Rc<RefCell<HashMap<usize, String>>>,
@@ -2090,8 +2116,8 @@ pub(crate) struct Screen {
     open_context_menus: HashMap<ClientId, (ContextMenuContext, Vec<ContextMenuEntry>)>,
     last_client_input: HashMap<ClientId, std::time::Instant>,
     last_mouse_positions: HashMap<ClientId, Position>,
-    rename_pane_targets: HashMap<ClientId, PaneId>,
-    rename_tab_targets: HashMap<ClientId, usize>,
+    rename_prompts: HashMap<ClientId, PendingRename>,
+    next_rename_prompt_id: u64,
     session_rename_drafts: HashMap<ClientId, String>,
     style: Style,
     pane_frame_style: PaneFrameStyle,
@@ -2110,6 +2136,8 @@ pub(crate) struct Screen {
     current_session_info_snapshot: Option<SessionInfo>,
     peer_sessions_cache: BTreeMap<String, SessionInfo>, // String is the session name, can
     // also be this session
+    last_session_inventory_scan: Option<Instant>,
+    last_saved_session_inventory_scan: Option<Instant>,
     resurrectable_sessions_cache: BTreeMap<String, Duration>, // String is the session name,
     // duration is its creation time
     default_layout: Box<Layout>,
@@ -2139,6 +2167,7 @@ pub(crate) struct Screen {
     context_menu_enabled: bool,
     currently_marking_pane_group: Rc<RefCell<HashMap<ClientId, bool>>>,
     render_blocker: RenderBlocker,
+    empty_tab_cleanup_pending: bool,
     watcher_clients: HashMap<ClientId, WatcherState>,
     followed_client_id: Option<ClientId>,
     watcher_followed_content: Option<(ClientId, Option<Size>)>,
@@ -2216,6 +2245,7 @@ pub(crate) struct Screen {
         tessera_utils::attention::SessionAttention,
     )>,
     pub(crate) remote_problems: Vec<String>,
+    pub(crate) remote_session_names_by_id: crate::remote_service::RemoteSessionNamesById,
     pub(crate) client_session_histories: HashMap<ClientId, attention::ClientSessionHistory>,
     last_session_history_infos:
         HashMap<ClientId, tessera_utils::session_history::SessionHistoryInfo>,
@@ -2378,6 +2408,115 @@ mod typed_input_tests {
 }
 
 impl Screen {
+    fn write_client_input(
+        &mut self,
+        client_id: ClientId,
+        key_with_modifier: Option<KeyWithModifier>,
+        raw_bytes: Vec<u8>,
+        is_kitty_keyboard_protocol: bool,
+        allow_pane_input: bool,
+    ) -> Result<()> {
+        let screen = self;
+        if screen.write_to_live_view(
+            client_id,
+            &key_with_modifier,
+            &raw_bytes,
+            is_kitty_keyboard_protocol,
+        ) {
+            screen.render(None)?;
+            return Ok(());
+        }
+        if key_with_modifier.is_none()
+            && screen.capture_rename_dialogue_paste(client_id, &raw_bytes)
+        {
+            return Ok(());
+        }
+        if !allow_pane_input {
+            if let Ok(tab) = screen.get_active_tab_mut(client_id) {
+                tab.send_key_to_popup(
+                    client_id,
+                    key_with_modifier,
+                    raw_bytes,
+                    is_kitty_keyboard_protocol,
+                );
+            }
+            return Ok(());
+        }
+        let mut state_changed = false;
+        let client_input_mode = screen.get_client_input_mode(client_id);
+        match client_input_mode {
+            Some(InputMode::RenameTab) => {
+                if !(raw_bytes == BRACKETED_PASTE_BEGIN || raw_bytes == BRACKETED_PASTE_END) {
+                    screen.update_active_tab_name(raw_bytes, client_id)?;
+                    state_changed = true;
+                }
+            },
+            Some(InputMode::RenameSession) => {
+                if !(raw_bytes == BRACKETED_PASTE_BEGIN || raw_bytes == BRACKETED_PASTE_END) {
+                    screen.update_session_name_draft(raw_bytes, client_id)?;
+                    state_changed = true;
+                }
+            },
+            _ => {
+                active_tab_and_connected_client_id!(
+                    screen,
+                    client_id,
+                    |tab: &mut Tab, client_id: ClientId| {
+                        match client_input_mode {
+                            Some(InputMode::EnterSearch) => {
+                                if !(raw_bytes == BRACKETED_PASTE_BEGIN
+                                    || raw_bytes == BRACKETED_PASTE_END)
+                                {
+                                    if let Err(e) = tab.update_search_term(raw_bytes, client_id) {
+                                        log::error!("{}", e);
+                                    }
+                                }
+                                state_changed = true;
+                            },
+                            Some(InputMode::RenamePane) => {
+                                if !(raw_bytes == BRACKETED_PASTE_BEGIN
+                                    || raw_bytes == BRACKETED_PASTE_END)
+                                {
+                                    if let Err(e) =
+                                        tab.update_active_pane_name(raw_bytes, client_id)
+                                    {
+                                        log::error!("{}", e);
+                                    }
+                                    state_changed = true;
+                                }
+                            },
+                            _ => {
+                                let write_result = match tab.is_sync_panes_active() {
+                                    true => tab.write_to_terminals_on_current_tab(
+                                        &key_with_modifier,
+                                        raw_bytes,
+                                        is_kitty_keyboard_protocol,
+                                        client_id,
+                                    ),
+                                    false => tab.write_to_active_terminal(
+                                        &key_with_modifier,
+                                        raw_bytes,
+                                        is_kitty_keyboard_protocol,
+                                        client_id,
+                                    ),
+                                };
+                                if let Ok(true) = write_result {
+                                    state_changed = true;
+                                }
+                            },
+                        }
+                    }
+                );
+            },
+        };
+        screen.note_attention_input();
+        if state_changed {
+            screen.log_and_report_session_state()?;
+        }
+        screen.render(None)?;
+        Ok(())
+    }
+
     /// Creates and returns a new [`Screen`].
     pub fn new(
         bus: Bus<ScreenInstruction>,
@@ -2474,8 +2613,8 @@ impl Screen {
             open_context_menus: HashMap::new(),
             last_client_input: HashMap::new(),
             last_mouse_positions: HashMap::new(),
-            rename_pane_targets: HashMap::new(),
-            rename_tab_targets: HashMap::new(),
+            rename_prompts: HashMap::new(),
+            next_rename_prompt_id: 0,
             session_rename_drafts: HashMap::new(),
             default_mode_info: mode_info,
             pane_frame_style,
@@ -2488,6 +2627,8 @@ impl Screen {
             runtime_id: None,
             current_session_info_snapshot: None,
             peer_sessions_cache,
+            last_session_inventory_scan: None,
+            last_saved_session_inventory_scan: None,
             default_layout,
             default_layout_name,
             default_shell,
@@ -2516,6 +2657,7 @@ impl Screen {
             mouse_click_through,
             context_menu_enabled: true,
             render_blocker: RenderBlocker::new(100),
+            empty_tab_cleanup_pending: false,
             watcher_clients: HashMap::new(),
             followed_client_id: None,
             watcher_followed_content: None,
@@ -2593,6 +2735,7 @@ impl Screen {
             global_attention: None,
             remote_attention: vec![],
             remote_problems: vec![],
+            remote_session_names_by_id: BTreeMap::new(),
             client_session_histories: HashMap::new(),
             last_session_history_infos: HashMap::new(),
             remote_actions: crate::session_link::RemoteActions::default(),
@@ -3010,6 +3153,30 @@ impl Screen {
         self.switch_active_tab_name(name, client_id)
     }
 
+    fn completed_empty_tabs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.tabs
+            .iter()
+            .filter(|(_, tab)| !tab.is_pending() && !tab.has_selectable_content_panes())
+            .map(|(&id, _)| id)
+    }
+
+    fn request_empty_tab_cleanup(&mut self) {
+        if !self.empty_tab_cleanup_pending && self.completed_empty_tabs().next().is_some() {
+            self.empty_tab_cleanup_pending = true;
+            self.bus
+                .senders
+                .send_to_screen(ScreenInstruction::CloseCompletedEmptyTabs)
+                .non_fatal();
+        }
+    }
+
+    fn close_completed_empty_tabs(&mut self) {
+        let empty_tabs: Vec<_> = self.completed_empty_tabs().collect();
+        for tab_id in empty_tabs {
+            self.close_tab_by_id(tab_id).non_fatal();
+        }
+    }
+
     fn close_tab_by_id(&mut self, tab_id: usize) -> Result<()> {
         let err_context = || format!("failed to close tab at index {tab_id:?}");
 
@@ -3049,6 +3216,16 @@ impl Screen {
             .with_context(err_context)?;
         if self.tabs.is_empty() {
             self.active_tab_ids.clear();
+            // Pane removals can still have notifications queued on Screen.
+            // Resolve every remaining subscription before shutdown closes its socket.
+            let subscribed_panes: BTreeSet<_> = self
+                .pane_render_subscribers
+                .values()
+                .flat_map(|subscription| subscription.pane_ids.iter().copied())
+                .collect();
+            for pane_id in subscribed_panes {
+                self.notify_pane_closed_to_subscribers(pane_id);
+            }
             self.end_event_subscriptions();
             self.bus
                 .senders
@@ -5313,8 +5490,6 @@ impl Screen {
         // Track whether non-watcher output was dirty for conditional watcher rendering
         let non_watcher_output_was_dirty;
 
-        let mut tabs_to_close = vec![];
-
         // === PHASE 1: Render for regular clients ===
         if has_regular_clients {
             let mut output = Output::new(
@@ -5336,14 +5511,11 @@ impl Screen {
             output.collect_ansi_pane_contents =
                 self.pane_render_subscribers.values().any(|s| s.ansi);
 
-            for (tab_index, tab) in &mut self.tabs {
+            for tab in self.tabs.values_mut() {
                 if tab.has_selectable_content_panes() {
-                    // Pass None for normal client rendering
                     tab.render(&mut output, None)
                         .context(err_context)
                         .non_fatal();
-                } else if !tab.is_pending() {
-                    tabs_to_close.push(*tab_index);
                 }
             }
 
@@ -5595,12 +5767,6 @@ impl Screen {
                 }
             }
         }
-        for tab_index in tabs_to_close {
-            self.close_tab_by_id(tab_index)
-                .context(err_context)
-                .non_fatal();
-        }
-
         Ok(())
     }
 
@@ -6370,8 +6536,7 @@ impl Screen {
         self.set_client_dimmed(client_id, false, None);
         self.close_popup_for_client(client_id);
         self.withdraw_clipboard_copy_notice(client_id);
-        self.rename_pane_targets.remove(&client_id);
-        self.rename_tab_targets.remove(&client_id);
+        self.withdraw_rename_prompt(client_id);
         self.session_rename_drafts.remove(&client_id);
         self.context_menu_configs.remove(&client_id);
         self.client_mousebinds.remove(&client_id);
@@ -6986,8 +7151,7 @@ impl Screen {
     }
     fn dump_layout_to_hd(&mut self) -> Result<()> {
         let err_context = || "Failed to log and report session state".to_string();
-        let session_layout_metadata =
-            self.get_layout_metadata(Some(self.default_shell.clone()), None);
+        let session_layout_metadata = self.get_saved_layout_metadata();
         self.bus
             .senders
             .send_to_plugin(PluginInstruction::LogLayoutToHd(session_layout_metadata))
@@ -6997,18 +7161,56 @@ impl Screen {
     }
     pub fn update_session_infos(
         &mut self,
-        new_session_infos: BTreeMap<String, SessionInfo>,
+        mut new_session_infos: BTreeMap<String, SessionInfo>,
         resurrectable_sessions: BTreeMap<String, Duration>,
         requesting_plugin: Option<(u32, ClientId)>,
+        scan_started: Instant,
     ) -> Result<()> {
-        self.peer_sessions_cache = new_session_infos;
-        self.resurrectable_sessions_cache = resurrectable_sessions;
-        if let Some((plugin_id, client_id)) = requesting_plugin {
+        let mut changed = false;
+        if self
+            .last_session_inventory_scan
+            .is_none_or(|previous| scan_started >= previous)
+        {
+            self.last_session_inventory_scan = Some(scan_started);
+            new_session_infos.remove(&self.session_name);
+            new_session_infos
+                .retain(|_, info| info.session_id.as_deref() != Some(self.session_id.as_str()));
+            if let Some(current) = self.current_session_info() {
+                new_session_infos.insert(current.name.clone(), current);
+            }
+            changed = new_session_infos.len() != self.peer_sessions_cache.len()
+                || new_session_infos.iter_mut().any(|(name, next)| {
+                    let Some(previous) = self.peer_sessions_cache.get(name) else {
+                        return true;
+                    };
+                    // The socket age advances even when nothing in the tree has changed.
+                    let age = std::mem::replace(&mut next.creation_time, previous.creation_time);
+                    let changed = *next != *previous;
+                    next.creation_time = age;
+                    changed
+                });
+            self.peer_sessions_cache = new_session_infos;
+        }
+        if requesting_plugin.is_some()
+            && self
+                .last_saved_session_inventory_scan
+                .is_none_or(|previous| scan_started >= previous)
+        {
+            self.last_saved_session_inventory_scan = Some(scan_started);
+            self.resurrectable_sessions_cache = resurrectable_sessions;
+        }
+        if changed || requesting_plugin.is_some() {
+            // Any scan can discover a change before the next background scan.
+            // Send changed live state to every subscriber even for an explicit read.
+            let (plugin_id, client_id) = match (changed, requesting_plugin) {
+                (false, Some((plugin_id, client_id))) => (Some(plugin_id), Some(client_id)),
+                _ => (None, None),
+            };
             self.bus
                 .senders
                 .send_to_plugin(PluginInstruction::Update(vec![(
-                    Some(plugin_id),
-                    Some(client_id),
+                    plugin_id,
+                    client_id,
                     Event::SessionUpdate(
                         self.peer_sessions_cache.values().cloned().collect(),
                         self.resurrectable_sessions_cache
@@ -7031,94 +7233,9 @@ impl Screen {
         self.cached_layout_errors = errors;
     }
 
-    pub fn start_rename_pane_with_pane_id(&mut self, pane_id: PaneId, client_id: ClientId) {
-        let already_focused = self.get_active_pane_id(&client_id) == Some(pane_id);
-        if !already_focused {
-            self.focus_pane_with_id(pane_id, true, false, client_id)
-                .non_fatal();
-        }
-        let mut found = false;
-        for tab in self.tabs.values_mut() {
-            if let Some(pane) = tab.get_pane_with_id_mut(pane_id) {
-                pane.store_pane_name();
-                pane.update_name("\0");
-                pane.set_should_render(true);
-                found = true;
-                break;
-            }
-        }
-        if found {
-            self.rename_pane_targets.insert(client_id, pane_id);
-            self.log_and_report_session_state().non_fatal();
-        }
-    }
-    pub fn start_rename_tab_with_tab_id(&mut self, tab_id: usize, client_id: ClientId) {
-        if let Some(tab) = self.tabs.get_mut(&tab_id) {
-            tab.prev_name = tab.name.clone();
-            tab.name = String::new();
-            self.rename_tab_targets.insert(client_id, tab_id);
-            self.log_and_report_session_state().non_fatal();
-        }
-    }
-    fn update_rename_target_pane_name(&mut self, buf: Vec<u8>, client_id: ClientId) -> bool {
-        let Some(pane_id) = self.rename_pane_targets.get(&client_id).copied() else {
-            return false;
-        };
-        let Ok(s) = str::from_utf8(&buf) else {
-            return true;
-        };
-        let to_update = match s {
-            "\0" | "\u{007F}" | "\u{0008}" => s.to_owned(),
-            _ => clean_string_from_control_and_linebreak(s).to_string(),
-        };
-        for tab in self.tabs.values_mut() {
-            if let Some(pane) = tab.get_pane_with_id_mut(pane_id) {
-                pane.update_name(&to_update);
-                pane.set_should_render(true);
-                break;
-            }
-        }
-        true
-    }
-    fn undo_rename_of_target_pane(&mut self, client_id: ClientId) -> bool {
-        let Some(pane_id) = self.rename_pane_targets.get(&client_id).copied() else {
-            return false;
-        };
-        for tab in self.tabs.values_mut() {
-            if let Some(pane) = tab.get_pane_with_id_mut(pane_id) {
-                pane.load_pane_name();
-                pane.set_should_render(true);
-                break;
-            }
-        }
-        true
-    }
     pub fn update_active_tab_name(&mut self, buf: Vec<u8>, client_id: ClientId) -> Result<()> {
         let err_context =
             || format!("failed to update active tabs name for client id: {client_id:?}");
-        if let Some(tab_id) = self.rename_tab_targets.get(&client_id).copied() {
-            let s = str::from_utf8(&buf)
-                .with_context(|| format!("failed to construct tab name from buf: {buf:?}"))
-                .with_context(err_context)?;
-            if let Some(tab) = self.tabs.get_mut(&tab_id) {
-                match s {
-                    "\0" => {
-                        tab.name = String::new();
-                    },
-                    "\u{007F}" | "\u{0008}" => {
-                        tessera_utils::graphemes::pop_cluster(&mut tab.name);
-                    },
-                    c => {
-                        tab.name
-                            .push_str(&clean_string_from_control_and_linebreak(c));
-                    },
-                }
-            }
-            return self
-                .log_and_report_session_state()
-                .with_context(err_context);
-        }
-
         let client_id = if self.get_active_tab(client_id).is_ok() {
             Some(client_id)
         } else {
@@ -7160,17 +7277,6 @@ impl Screen {
     }
     pub fn undo_active_rename_tab(&mut self, client_id: ClientId) -> Result<()> {
         let err_context = || format!("failed to undo active tab rename for client {}", client_id);
-        if let Some(tab_id) = self.rename_tab_targets.get(&client_id).copied() {
-            if let Some(tab) = self.tabs.get_mut(&tab_id) {
-                if tab.name != tab.prev_name {
-                    tab.name = tab.prev_name.clone();
-                }
-            }
-            return self
-                .log_and_report_session_state()
-                .context("failed to undo renaming of target tab");
-        }
-
         let client_id = if self.get_active_tab(client_id).is_ok() {
             Some(client_id)
         } else {
@@ -7425,24 +7531,13 @@ impl Screen {
             active_tab!(self, client_id, |tab: &mut Tab| tab.clear_search(client_id));
         }
 
-        if mode_info.mode != InputMode::RenameTab {
-            self.rename_tab_targets.remove(&client_id);
-        }
-        if mode_info.mode != InputMode::RenamePane {
-            self.rename_pane_targets.remove(&client_id);
-        }
-
-        if mode_info.mode == InputMode::RenameTab
-            && !self.rename_tab_targets.contains_key(&client_id)
-        {
+        if mode_info.mode == InputMode::RenameTab {
             if let Ok(active_tab) = self.get_active_tab_mut(client_id) {
                 active_tab.prev_name = active_tab.name.clone();
             }
         }
 
-        if mode_info.mode == InputMode::RenamePane
-            && !self.rename_pane_targets.contains_key(&client_id)
-        {
+        if mode_info.mode == InputMode::RenamePane {
             if let Ok(active_tab) = self.get_active_tab_mut(client_id) {
                 if let Some(active_pane) =
                     active_tab.get_active_pane_or_floating_pane_mut(client_id)
@@ -7468,11 +7563,7 @@ impl Screen {
         use tessera_utils::attention::sanitize_display_text;
         let (target, draft) = match self.mode_info.get(&client_id)?.mode {
             InputMode::RenamePane => {
-                let pane_id = self
-                    .rename_pane_targets
-                    .get(&client_id)
-                    .copied()
-                    .or_else(|| self.get_active_pane_id(&client_id))?;
+                let pane_id = self.get_active_pane_id(&client_id)?;
                 let pane = self
                     .tabs
                     .values()
@@ -7487,12 +7578,8 @@ impl Screen {
                 )
             },
             InputMode::RenameTab => {
-                let tab_id = self
-                    .rename_tab_targets
-                    .get(&client_id)
-                    .copied()
-                    .or_else(|| self.active_tab_ids.get(&client_id).copied())?;
-                let tab = self.tabs.get(&tab_id)?;
+                let tab_id = self.active_tab_ids.get(&client_id)?;
+                let tab = self.tabs.get(tab_id)?;
                 (
                     format!("Rename tab #{} (id {})", tab.position + 1, tab.id),
                     tab.name.clone(),
@@ -9422,8 +9509,27 @@ impl Screen {
             },
         }
     }
+    fn rename_popup_for_actions(
+        &self,
+        actions: &[Action],
+        client_id: ClientId,
+    ) -> Option<RenameBindingTarget> {
+        let keybinds = self
+            .client_keybinds
+            .get(&client_id)
+            .unwrap_or(&self.default_keybinds);
+        crate::route::rename_popup_target(actions, |mode| {
+            keybinds
+                .iter()
+                .find(|(candidate, _)| *candidate == mode)
+                .into_iter()
+                .flat_map(|(_, bindings)| bindings)
+                .map(|(key, actions)| (key, actions))
+        })
+    }
     fn run_mouse_bound_actions(&self, actions: Vec<Action>, client_id: ClientId) {
         let senders = self.bus.senders.clone();
+        let rename_popup = self.rename_popup_for_actions(&actions, client_id);
         let default_mode = self
             .mode_info
             .get(&client_id)
@@ -9437,6 +9543,11 @@ impl Screen {
             })
         });
         std::thread::spawn(move || {
+            if let Some(target) = rename_popup {
+                crate::route::route_rename_keybinding(target, client_id, &senders, default_mode)
+                    .non_fatal();
+                return;
+            }
             for action in actions {
                 if let Err(e) = crate::route::route_bound_mouse_action(
                     action,
@@ -9489,6 +9600,27 @@ impl Screen {
         }
         Ok(())
     }
+    fn get_saved_layout_metadata(&self) -> SessionLayoutMetadata {
+        let mut metadata = self.get_layout_metadata(Some(self.default_shell.clone()), None);
+        for tab in self.tabs.values() {
+            let onboarding_panes = tab
+                .get_tiled_panes()
+                .chain(tab.get_floating_panes())
+                .map(|(_, pane)| pane.as_ref())
+                .chain(
+                    tab.get_suppressed_panes()
+                        .map(|(_, (_, pane))| pane.as_ref()),
+                )
+                .filter(|pane| pane.is_automatic_onboarding());
+            for pane in onboarding_panes {
+                if let PaneId::Plugin(plugin_id) = pane.pid() {
+                    metadata.remove_plugin_from_layout(plugin_id);
+                }
+            }
+        }
+        metadata
+    }
+
     fn get_layout_metadata(
         &self,
         default_shell: Option<PathBuf>,
@@ -10409,6 +10541,19 @@ pub(crate) fn screen_thread_main(
                 .set_session_muted(true, crate::attention::now_ms());
         }
     }
+    #[cfg(not(test))]
+    {
+        // The listener has already accepted the initial client. Seed this Screen
+        // before its first UI update when the manifests are ready. A slow peer
+        // cache must not keep this session from starting.
+        let (send, receive) = crossbeam::channel::bounded(1);
+        crate::global_async_runtime::get_tokio_runtime().spawn_blocking(move || {
+            let _ = send.send(crate::background_jobs::scan_live_session_inventory());
+        });
+        if let Ok((scan_started, sessions)) = receive.recv_timeout(Duration::from_millis(150)) {
+            screen.update_session_infos(sessions, BTreeMap::new(), None, scan_started)?;
+        }
+    }
     if explicit_theme_hue.is_some() {
         screen
             .apply_configured_explicit_theme_hue(explicit_theme_hue)
@@ -10506,8 +10651,17 @@ pub(crate) fn screen_thread_main(
                 // that a 100ms timeout has been reached (more info in the RenderBlocker comment)
                 if screen.render_blocker.can_render() {
                     screen.render_to_clients()?;
+                    screen.request_empty_tab_cleanup();
                 } else {
                     screen.render(None)?;
+                }
+            },
+            ScreenInstruction::CloseCompletedEmptyTabs => {
+                // Deferred focus can refer to these positions, and an existing tab
+                // can still be waiting for replacement panes from a layout override.
+                screen.empty_tab_cleanup_pending = false;
+                if pending_tab_ids.is_empty() && !layout_override_in_flight {
+                    screen.close_completed_empty_tabs();
                 }
             },
             ScreenInstruction::NewPane(
@@ -10827,17 +10981,24 @@ pub(crate) fn screen_thread_main(
                 raw_bytes,
                 is_kitty_keyboard_protocol,
                 client_id,
-                completion,
+                mut completion,
             ) => {
                 screen.record_client_input(client_id);
                 screen.release_live_view_if_unreachable(client_id);
+                if screen.cancel_rename_dialogue_on_key(
+                    client_id,
+                    &key_with_modifier,
+                    &mut completion,
+                )? {
+                    continue;
+                }
                 if screen.send_key_to_popup(
                     client_id,
                     key_with_modifier.clone(),
                     raw_bytes.clone(),
                     is_kitty_keyboard_protocol,
                 ) {
-                    drop(completion);
+                    screen.hold_rename_confirmation(client_id, &key_with_modifier, completion);
                     screen.render(None)?;
                 } else {
                     let _ = screen
@@ -10878,100 +11039,55 @@ pub(crate) fn screen_thread_main(
                         continue;
                     }
                 }
-                if screen.write_to_live_view(
+                screen.write_client_input(
                     client_id,
-                    &key_with_modifier,
-                    &raw_bytes,
+                    key_with_modifier,
+                    raw_bytes,
                     is_kitty_keyboard_protocol,
-                ) {
-                    screen.render(None)?;
-                    continue;
+                    true,
+                )?;
+            },
+            ScreenInstruction::PasteFromHost(bytes, client_id, _completion) => {
+                screen.record_client_input(client_id);
+                let input_mode = screen.get_client_input_mode(client_id);
+                let base_mode = screen
+                    .mode_info
+                    .get(&client_id)
+                    .and_then(|mode_info| mode_info.base_mode)
+                    .unwrap_or_else(|| screen.base_input_mode());
+                let writes_to_pane = input_mode.is_some_and(|mode| {
+                    tessera_utils::input::keybinds::unbound_key_writes(mode, base_mode)
+                });
+                let accepts_paste = matches!(
+                    input_mode,
+                    Some(
+                        InputMode::EnterSearch
+                            | InputMode::RenamePane
+                            | InputMode::RenameTab
+                            | InputMode::RenameSession
+                    )
+                ) || writes_to_pane;
+                let has_focused_popup = screen
+                    .get_active_tab(client_id)
+                    .is_ok_and(|tab| tab.has_focused_popup_for_client(client_id));
+                let allow_pane_input = accepts_paste && !has_focused_popup;
+                if writes_to_pane && !has_focused_popup {
+                    let was_scrolled = screen.active_pane_is_scrolled(client_id);
+                    active_tab_and_connected_client_id!(
+                        screen,
+                        client_id,
+                        |tab: &mut Tab, client_id: ClientId| tab.clear_active_terminal_scroll(client_id),
+                        ?
+                    );
+                    screen.sync_scroll_mode_if_scroll_changed(client_id, was_scrolled)?;
                 }
-                let mut state_changed = false;
-                let client_input_mode = screen.get_client_input_mode(client_id);
-                match client_input_mode {
-                    Some(InputMode::RenameTab) => {
-                        if !(raw_bytes == BRACKETED_PASTE_BEGIN || raw_bytes == BRACKETED_PASTE_END)
-                        {
-                            screen.update_active_tab_name(raw_bytes, client_id)?;
-                            state_changed = true;
-                        }
-                    },
-                    Some(InputMode::RenameSession) => {
-                        if !(raw_bytes == BRACKETED_PASTE_BEGIN || raw_bytes == BRACKETED_PASTE_END)
-                        {
-                            screen.update_session_name_draft(raw_bytes, client_id)?;
-                            state_changed = true;
-                        }
-                    },
-                    Some(InputMode::RenamePane)
-                        if screen.rename_pane_targets.contains_key(&client_id) =>
-                    {
-                        if !(raw_bytes == BRACKETED_PASTE_BEGIN || raw_bytes == BRACKETED_PASTE_END)
-                        {
-                            screen.update_rename_target_pane_name(raw_bytes, client_id);
-                            state_changed = true;
-                        }
-                    },
-                    _ => {
-                        active_tab_and_connected_client_id!(
-                            screen,
-                            client_id,
-                            |tab: &mut Tab, client_id: ClientId| {
-                                match client_input_mode {
-                                    Some(InputMode::EnterSearch) => {
-                                        if !(raw_bytes == BRACKETED_PASTE_BEGIN
-                                            || raw_bytes == BRACKETED_PASTE_END)
-                                        {
-                                            if let Err(e) =
-                                                tab.update_search_term(raw_bytes, client_id)
-                                            {
-                                                log::error!("{}", e);
-                                            }
-                                        }
-                                        state_changed = true;
-                                    },
-                                    Some(InputMode::RenamePane) => {
-                                        if !(raw_bytes == BRACKETED_PASTE_BEGIN
-                                            || raw_bytes == BRACKETED_PASTE_END)
-                                        {
-                                            if let Err(e) =
-                                                tab.update_active_pane_name(raw_bytes, client_id)
-                                            {
-                                                log::error!("{}", e);
-                                            }
-                                            state_changed = true;
-                                        }
-                                    },
-                                    _ => {
-                                        let write_result = match tab.is_sync_panes_active() {
-                                            true => tab.write_to_terminals_on_current_tab(
-                                                &key_with_modifier,
-                                                raw_bytes,
-                                                is_kitty_keyboard_protocol,
-                                                client_id,
-                                            ),
-                                            false => tab.write_to_active_terminal(
-                                                &key_with_modifier,
-                                                raw_bytes,
-                                                is_kitty_keyboard_protocol,
-                                                client_id,
-                                            ),
-                                        };
-                                        if let Ok(true) = write_result {
-                                            state_changed = true;
-                                        }
-                                    },
-                                }
-                            }
-                        );
-                    },
-                };
-                screen.note_attention_input();
-                if state_changed {
-                    screen.log_and_report_session_state()?;
+                for bytes in [
+                    BRACKETED_PASTE_BEGIN.to_vec(),
+                    bytes,
+                    BRACKETED_PASTE_END.to_vec(),
+                ] {
+                    screen.write_client_input(client_id, None, bytes, false, allow_pane_input)?;
                 }
-                screen.render(None)?;
             },
             ScreenInstruction::Resize(client_id, strategy, mut completion_tx) => {
                 let mut resize_result = Ok(());
@@ -11924,6 +12040,9 @@ pub(crate) fn screen_thread_main(
                 screen.sync_scroll_mode_on_focus(client_id)?;
                 screen.render(None)?;
                 screen.log_and_report_session_state()?;
+                if old_pane_id.is_some() {
+                    screen.request_empty_tab_cleanup();
+                }
             },
             ScreenInstruction::SetSelectable(pid, selectable) => {
                 let all_tabs = screen.get_tabs_mut();
@@ -12051,25 +12170,24 @@ pub(crate) fn screen_thread_main(
                         continue;
                     }
                 }
+                let mut closed_pane = false;
                 let mut closed_pane_was_never_created = false;
                 match client_id {
                     Some(client_id) => {
-                        active_tab!(screen, client_id, |tab: &mut Tab| tab.close_pane(
-                            id,
-                            false,
-                            exit_status
-                        ));
+                        active_tab!(screen, client_id, |tab: &mut Tab| {
+                            closed_pane = tab.get_all_pane_ids().contains(&id);
+                            tab.close_pane(id, false, exit_status);
+                        });
                     },
                     None => {
-                        let mut found = false;
                         for tab in screen.tabs.values_mut() {
                             if tab.get_all_pane_ids().contains(&id) {
                                 tab.close_pane(id, false, exit_status);
-                                found = true;
+                                closed_pane = true;
                                 break;
                             }
                         }
-                        if !found {
+                        if !closed_pane {
                             if screen.pane_ids_never_created.remove(&id) {
                                 pending_events_waiting_for_pane.remove(&id);
                                 closed_pane_was_never_created = true;
@@ -12104,6 +12222,9 @@ pub(crate) fn screen_thread_main(
                 }
                 screen.log_and_report_session_state().non_fatal();
                 screen.retain_only_existing_panes_in_pane_groups();
+                if closed_pane {
+                    screen.request_empty_tab_cleanup();
+                }
             },
             ScreenInstruction::HoldPane(id, exit_status, run_command) => {
                 let is_first_run = false;
@@ -12135,11 +12256,6 @@ pub(crate) fn screen_thread_main(
                 _completion_tx, // the action ends here, dropping this will release anything
                                 // waiting for it
             ) => {
-                if screen.update_rename_target_pane_name(c.clone(), client_id) {
-                    screen.render(None)?;
-                    screen.log_and_report_session_state()?;
-                    continue;
-                }
                 active_tab_and_connected_client_id!(
                     screen,
                     client_id,
@@ -12153,21 +12269,14 @@ pub(crate) fn screen_thread_main(
                 _completion_tx, // the action ends here, dropping this will release anything
                                 // waiting for it
             ) => {
-                let renamed_pane_id = screen
-                    .rename_pane_targets
-                    .get(&client_id)
-                    .copied()
-                    .or_else(|| screen.get_active_pane_id(&client_id));
+                let renamed_pane_id = screen.get_active_pane_id(&client_id);
                 let title_before = renamed_pane_id.and_then(|p| screen.pane_title(p));
-                if !screen.undo_rename_of_target_pane(client_id) {
-                    active_tab_and_connected_client_id!(
-                        screen,
-                        client_id,
-                        |tab: &mut Tab, client_id: ClientId| tab
-                            .undo_active_rename_pane(client_id),
-                        ?
-                    );
-                }
+                active_tab_and_connected_client_id!(
+                    screen,
+                    client_id,
+                    |tab: &mut Tab, client_id: ClientId| tab.undo_active_rename_pane(client_id),
+                    ?
+                );
                 screen.render(None)?;
                 if renamed_pane_id.and_then(|p| screen.pane_title(p)) != title_before {
                     screen.log_and_report_session_state()?;
@@ -12455,6 +12564,9 @@ pub(crate) fn screen_thread_main(
                 }
 
                 screen.render(None)?;
+                if pending_tab_ids.is_empty() {
+                    screen.request_empty_tab_cleanup();
+                }
             },
             ScreenInstruction::GoToTab(
                 tab_index,
@@ -12675,6 +12787,16 @@ pub(crate) fn screen_thread_main(
                 result,
             } => {
                 screen.close_dialogue_answer(client_id, request_id, result);
+            },
+            ScreenInstruction::RenameDialogueAnswer {
+                client_id,
+                request_id,
+                result,
+            } => {
+                screen.rename_dialogue_answer(client_id, request_id, result)?;
+            },
+            ScreenInstruction::RenameDialogueAttached(caller, plugin_id) => {
+                screen.rename_dialogue_attached(caller, plugin_id);
             },
             ScreenInstruction::ForwardedReplyFromHost { token, reply_bytes } => {
                 screen.handle_forwarded_reply_from_host(token, reply_bytes)?;
@@ -13288,6 +13410,7 @@ pub(crate) fn screen_thread_main(
                 screen.log_and_report_session_state()?;
                 let _ = screen.render(None);
                 layout_override_in_flight = false;
+                screen.request_empty_tab_cleanup();
                 drop(completion_tx); // action ends here, notify the action initiator
             },
             ScreenInstruction::QueryTabNames(client_id, completion_tx) => {
@@ -14004,7 +14127,7 @@ pub(crate) fn screen_thread_main(
                     }
                 }
             },
-            ScreenInstruction::RenameTabWithId(tab_id, new_name, _completion_tx) => {
+            ScreenInstruction::RenameTabWithId(tab_id, new_name, mut completion_tx) => {
                 // Use get_tab_by_id_mut() helper method
                 if let Some(tab) = screen.get_tab_by_id_mut(tab_id) {
                     tab.name = clean_string_from_control_and_linebreak(&String::from_utf8_lossy(
@@ -14012,7 +14135,12 @@ pub(crate) fn screen_thread_main(
                     ));
                     screen.log_and_report_session_state()?;
                 } else {
-                    log::error!("Failed to find tab with ID: {}", tab_id);
+                    let message = format!("Failed to find tab with ID: {tab_id}");
+                    log::error!("{message}");
+                    if let Some(completion) = completion_tx.as_mut() {
+                        completion.set_exit_status(1);
+                        completion.set_error_message(message);
+                    }
                 }
             },
             ScreenInstruction::CloseTabWithId(tab_id, _completion_tx) => {
@@ -14087,11 +14215,13 @@ pub(crate) fn screen_thread_main(
                 new_session_infos,
                 resurrectable_sessions,
                 requesting_plugin,
+                scan_started,
             ) => {
                 screen.update_session_infos(
                     new_session_infos,
                     resurrectable_sessions,
                     requesting_plugin,
+                    scan_started,
                 )?;
             },
             ScreenInstruction::UpdateAvailableLayouts(layouts, errors) => {
@@ -14179,7 +14309,7 @@ pub(crate) fn screen_thread_main(
                 };
 
                 let session_layout_metadata = if screen.session_serialization {
-                    screen.get_layout_metadata(Some(screen.default_shell.clone()), None)
+                    screen.get_saved_layout_metadata()
                 } else {
                     // Create empty metadata if serialization is disabled
                     SessionLayoutMetadata::new(screen.default_layout.clone())
@@ -14846,12 +14976,12 @@ pub(crate) fn screen_thread_main(
                 screen.log_and_report_session_state().non_fatal();
                 screen.render(None)?;
             },
-            ScreenInstruction::StartRenamePaneWithPaneId(pane_id, client_id) => {
-                screen.start_rename_pane_with_pane_id(pane_id, client_id);
+            ScreenInstruction::StartRenamePane(pane_id, client_id, completion) => {
+                screen.open_pane_rename_dialogue(pane_id, client_id, completion);
                 screen.render(None)?;
             },
-            ScreenInstruction::StartRenameTabWithTabId(tab_id, client_id) => {
-                screen.start_rename_tab_with_tab_id(tab_id, client_id);
+            ScreenInstruction::StartRenameTab(tab_id, client_id, completion) => {
+                screen.open_tab_rename_dialogue(tab_id, client_id, completion);
                 screen.render(None)?;
             },
             ScreenInstruction::OpenContextMenuFromPlugin {
@@ -14957,8 +15087,9 @@ pub(crate) fn screen_thread_main(
             ScreenInstruction::GlobalAttentionUpdate(global) => {
                 screen.set_global_attention(global);
             },
-            ScreenInstruction::RemoteAttentionUpdate(remote, problems) => {
+            ScreenInstruction::RemoteAttentionUpdate(remote, problems, names_by_id) => {
                 screen.remote_problems = problems;
+                screen.remote_session_names_by_id = names_by_id;
                 screen.set_remote_attention(remote);
             },
             ScreenInstruction::ClientSessionHistory {
@@ -15024,6 +15155,8 @@ pub(crate) fn screen_thread_main(
                 runtime_id,
                 command,
             } => {
+                use crate::session_link::{SessionManagementCreatedItem, SessionManagementError};
+
                 if tessera_utils::data::session_management_id_is_valid(&session_id) {
                     // Capture the immutable endpoint before queueing; display names can be reused.
                     let socket_path = tessera_utils::consts::session_id_socket_path(&session_id);
@@ -15037,7 +15170,9 @@ pub(crate) fn screen_thread_main(
                     let senders = screen.bus.senders.clone();
                     std::thread::spawn(move || {
                         let result = completion.recv_timeout(timeout).unwrap_or_else(|_| {
-                            Err("Session management completion was not received".into())
+                            Err(SessionManagementError::Unconfirmed(
+                                "Session management completion was not received.".into(),
+                            ))
                         });
                         let mut context = BTreeMap::from([
                             (
@@ -15051,8 +15186,30 @@ pub(crate) fn screen_thread_main(
                                 if result.is_ok() { "ok" } else { "error" }.to_owned(),
                             ),
                         ]);
-                        if let Err(error) = result {
-                            context.insert("session_management_error".to_owned(), error);
+                        match result {
+                            Ok(Some(SessionManagementCreatedItem::Tab(id))) => {
+                                context
+                                    .insert("session_management_tab_id".to_owned(), id.to_string());
+                            },
+                            Ok(Some(SessionManagementCreatedItem::Pane(id))) => {
+                                context.insert(
+                                    "session_management_pane_id".to_owned(),
+                                    id.to_string(),
+                                );
+                            },
+                            Ok(None) => {},
+                            Err(error) => {
+                                if matches!(error, SessionManagementError::Unconfirmed(_)) {
+                                    context.insert(
+                                        "session_management_error_kind".to_owned(),
+                                        "unconfirmed".to_owned(),
+                                    );
+                                }
+                                context.insert(
+                                    "session_management_error".to_owned(),
+                                    error.to_string(),
+                                );
+                            },
                         }
                         let _ = senders.send_to_plugin(PluginInstruction::Update(vec![(
                             Some(plugin_id),
@@ -15105,8 +15262,14 @@ pub(crate) fn screen_thread_main(
                 binding,
                 response,
             } => {
-                let actions = screen.contextual_help_actions(popup_id, client_id, &binding);
-                let _ = response.send(actions);
+                let resolved = screen
+                    .contextual_help_actions(popup_id, client_id, &binding)
+                    .map(|(actions, base_mode)| ResolvedContextualHelpBinding {
+                        rename_popup: screen.rename_popup_for_actions(&actions, client_id),
+                        actions,
+                        base_mode,
+                    });
+                let _ = response.send(resolved);
             },
             ScreenInstruction::PageContextualHelp {
                 client_id,
@@ -15875,6 +16038,9 @@ pub(crate) fn screen_thread_main(
                 }
                 screen.render(None)?;
                 screen.log_and_report_session_state()?;
+                if found {
+                    screen.request_empty_tab_cleanup();
+                }
             },
             ScreenInstruction::RenamePaneWithPaneId(pane_id, name, mut _completion_tx) => {
                 let all_tabs = screen.get_tabs_mut();

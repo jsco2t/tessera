@@ -86,6 +86,51 @@ fn profile(name: &str) -> RunPlugin {
 }
 
 #[test]
+fn a_failed_async_rename_load_releases_the_waiting_dialogue() {
+    use tessera_utils::prompt::PromptResult;
+
+    let dir = tempdir().unwrap();
+    let (screen, instructions) = channels::unbounded();
+    let mut bridge = bridge_sending_to(
+        dir.path(),
+        ThreadSenders {
+            to_screen: Some(SenderWithContext::new(screen)),
+            should_silently_fail: true,
+            ..Default::default()
+        },
+    );
+    let caller = PromptCaller::rename_dialogue(1, 4);
+    let plugin_id = 7;
+    bridge.start_prompt_popup(
+        caller,
+        PipeMessage::new(
+            PipeSource::PromptRequest {
+                caller_plugin_id: caller.plugin_id,
+                request_id: caller.request_id,
+            },
+            "rename",
+            &None,
+            &None,
+            true,
+        ),
+        false,
+    );
+    bridge.attach_prompt_popup(caller, plugin_id, caller.client_id, BTreeMap::new());
+
+    bridge.load_failed(plugin_id);
+
+    assert!(matches!(
+        instructions.try_recv().unwrap().0,
+        ScreenInstruction::RenameDialogueAnswer {
+            client_id: 1,
+            request_id: 4,
+            result: PromptResult::Error(_),
+        }
+    ));
+    assert!(!bridge.prompt_requests.is_waiting_for(&caller));
+}
+
+#[test]
 fn a_load_that_fails_while_its_plugin_waits_on_a_permission_answer_ends_with_the_answer() {
     // As before the failure was reported: what waited for the plugin, and a
     // retry, are the answer's to let go, for the instances that wait on it.

@@ -65,7 +65,7 @@ message ExitMsg {
 }
 
 message ConnectedMsg {
-  // Empty message
+  bool routes_host_paste = 1;
 }
 
 message LogMsg {

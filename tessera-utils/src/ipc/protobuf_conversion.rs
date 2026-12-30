@@ -477,7 +477,14 @@ impl From<ServerToClientMsg> for ProtoServerToClientMsg {
                 })
             },
             ServerToClientMsg::Connected => {
-                server_to_client_msg::Message::Connected(ConnectedMsg {})
+                server_to_client_msg::Message::Connected(ConnectedMsg {
+                    routes_host_paste: false,
+                })
+            },
+            ServerToClientMsg::ConnectedWithHostPaste => {
+                server_to_client_msg::Message::Connected(ConnectedMsg {
+                    routes_host_paste: true,
+                })
             },
             ServerToClientMsg::Log { lines } => {
                 server_to_client_msg::Message::Log(LogMsg { lines })
@@ -614,7 +621,13 @@ impl TryFrom<ProtoServerToClientMsg> for ServerToClientMsg {
 
                 Ok(ServerToClientMsg::Exit { exit_reason })
             },
-            Some(server_to_client_msg::Message::Connected(_)) => Ok(ServerToClientMsg::Connected),
+            Some(server_to_client_msg::Message::Connected(connected)) => {
+                Ok(if connected.routes_host_paste {
+                    ServerToClientMsg::ConnectedWithHostPaste
+                } else {
+                    ServerToClientMsg::Connected
+                })
+            },
             Some(server_to_client_msg::Message::Log(log)) => {
                 Ok(ServerToClientMsg::Log { lines: log.lines })
             },
@@ -5334,6 +5347,7 @@ impl TryFrom<crate::client_server_contract::client_server_contract::FloatingPane
 
         Ok(crate::input::layout::FloatingPaneLayout {
             name: layout.name,
+            is_automatic_onboarding: false,
             name_follows_layout: layout.name_follows_layout,
             height,
             width,

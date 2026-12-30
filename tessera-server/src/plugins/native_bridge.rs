@@ -35,7 +35,7 @@ use tessera_utils::consts::{TESSERA_CACHE_DIR, TESSERA_SESSION_CACHE_DIR};
 use tessera_utils::data::{
     FloatingPaneCoordinates, HostTerminalThemeMode, InputMode, KeybindPresetInfo,
     KeybindPresetWithError, KeybindsVec, LayoutInfo, LayoutWithError, PaneContents,
-    PaneRenderReport, PermissionStatus, PermissionType, PipeMessage, PipeSource,
+    PaneRenderReport, PermissionStatus, PermissionType, PipeMessage, PipeSource, PluginKeyRouting,
 };
 use tessera_utils::diagnostics::{DiagnosticsReport, DiagnosticsSection, PluginErrorLog};
 use tessera_utils::input::permission::PermissionCache;
@@ -222,7 +222,8 @@ fn shared_event_context(
         | Event::PastedText(..)
         | Event::Visible(..)
         | Event::PermissionRequestResult(..)
-        | Event::PluginConfigurationChanged(..) => slot_id,
+        | Event::PluginConfigurationChanged(..)
+        | Event::RemoteOperationResult(..) => slot_id,
         _ => None,
     };
     let client_id = match event {
@@ -298,6 +299,8 @@ pub struct NativeBridge {
         HashMap<RunPluginLocation, HashMap<PluginUserConfiguration, Vec<(PluginId, ClientId)>>>,
     pending_pipes: PendingPipes,
     pipe_popups: HashMap<String, PipePopup>,
+    popup_key_routing: HashMap<PluginId, (ClientId, PluginKeyRouting)>,
+    key_passthrough_clients: HashSet<ClientId>,
     prompt_requests: PromptRequests,
     layout_dir: Option<PathBuf>,
     available_layouts: Vec<LayoutInfo>,
@@ -371,6 +374,8 @@ impl NativeBridge {
             cached_plugin_map: HashMap::new(),
             pending_pipes: Default::default(),
             pipe_popups: HashMap::new(),
+            popup_key_routing: HashMap::new(),
+            key_passthrough_clients: HashSet::new(),
             prompt_requests: PromptRequests::default(),
             layout_dir,
             available_layouts,
@@ -451,6 +456,7 @@ impl NativeBridge {
         run: &Option<RunPlugin>,
         options: PluginLoadOptions,
         client_id: Option<ClientId>,
+        routing: PluginKeyRouting,
     ) -> Result<(PluginId, ClientId)> {
         let PluginLoadOptions {
             tab_index,
@@ -458,7 +464,7 @@ impl NativeBridge {
             cwd,
             skip_cache,
         } = options;
-        self.load_plugin_internal(
+        let loaded = self.load_plugin_internal(
             run,
             crate::plugins::native_bridge::PluginLoadOptions {
                 tab_index,
@@ -469,7 +475,10 @@ impl NativeBridge {
             client_id,
             false,
             true,
-        )
+        )?;
+        let (plugin_id, owner) = loaded;
+        self.popup_key_routing.insert(plugin_id, (owner, routing));
+        Ok(loaded)
     }
     fn load_plugin_internal(
         &mut self,
@@ -666,7 +675,12 @@ impl NativeBridge {
         if let Some(run_plugin) = self.run_plugin_of_loading_plugin_id(plugin_id).cloned() {
             self.failed_loads.insert(plugin_id, run_plugin);
         }
-        self.release_pipes_of_failed_load(plugin_id);
+        let running_for = self.clients_with_instance_of(plugin_id);
+        self.release_unanswerable_cli_pipes(plugin_id, &running_for);
+        let actions = self
+            .prompt_requests
+            .fail_rename_load(plugin_id, &running_for);
+        self.apply_prompt_actions(actions);
     }
     /// A reload queued for `run_plugin` while `pid` loaded it, once `pid`'s
     /// pane closed. Another plugin of the same location and configuration
@@ -698,12 +712,6 @@ impl NativeBridge {
         self.pending_plugin_reloads
             .retain(|pending| !same_plugin(pending, run_plugin));
         self.pending_plugin_reloads.len() != queued
-    }
-    /// A CLI pipe waiting on a failed load, for a client with no instance of
-    /// the plugin to answer it.
-    fn release_pipes_of_failed_load(&mut self, plugin_id: PluginId) {
-        let running_for = self.clients_with_instance_of(plugin_id);
-        self.release_unanswerable_cli_pipes(plugin_id, &running_for);
     }
     fn clients_with_instance_of(&self, plugin_id: PluginId) -> HashSet<ClientId> {
         self.plugin_map
@@ -809,6 +817,7 @@ impl NativeBridge {
         self.plugin_errors.forget(pid);
         self.unresolved_aliases.remove(&pid);
         self.failed_loads.remove(&pid);
+        self.popup_key_routing.remove(&pid);
         let _ = self
             .senders
             .send_to_screen(ScreenInstruction::ClearLiveViewsOfPlugin(pid));
@@ -1973,6 +1982,7 @@ impl NativeBridge {
             .retain(|c| c != &client_id);
         self.keybinds.remove(&client_id);
         self.base_modes.remove(&client_id);
+        self.key_passthrough_clients.remove(&client_id);
         self.remove_client_from_shared_instances(client_id);
 
         // Remove client from cached pane render report
@@ -2214,6 +2224,67 @@ impl NativeBridge {
             Event::SessionHistoryUpdate(info),
             shutdown_sender,
         )
+    }
+
+    pub fn send_popup_key_routing_to_plugin(
+        &mut self,
+        plugin_id: PluginId,
+        client_id: ClientId,
+        shutdown_sender: Sender<()>,
+    ) -> Result<()> {
+        let Some((owner, routing)) = self.popup_key_routing.get(&plugin_id).copied() else {
+            return Ok(());
+        };
+        if client_id != owner {
+            return Ok(());
+        }
+        let routing = if self.key_passthrough_clients.contains(&owner) {
+            PluginKeyRouting::CapturingPopup
+        } else {
+            routing
+        };
+        self.send_initial_state_to_plugin(
+            plugin_id,
+            client_id,
+            Event::PluginKeyRouting(routing),
+            shutdown_sender,
+        )
+    }
+
+    pub fn update_client_key_passthrough(
+        &mut self,
+        client_id: ClientId,
+        active: bool,
+        shutdown_sender: Sender<()>,
+    ) -> Result<()> {
+        let changed = if active {
+            self.key_passthrough_clients.insert(client_id)
+        } else {
+            self.key_passthrough_clients.remove(&client_id)
+        };
+        if !changed {
+            return Ok(());
+        }
+        let routing = if active {
+            PluginKeyRouting::CapturingPopup
+        } else {
+            PluginKeyRouting::Popup
+        };
+        let updates = self
+            .popup_key_routing
+            .iter()
+            .filter(|(_, (owner, configured))| {
+                *owner == client_id && *configured == PluginKeyRouting::Popup
+            })
+            .map(|(&plugin_id, _)| {
+                (
+                    Some(plugin_id),
+                    Some(client_id),
+                    Event::PluginKeyRouting(routing),
+                )
+            })
+            .collect();
+        self.update_plugins(updates, shutdown_sender)
     }
 
     fn send_initial_state_to_plugin(
@@ -3083,6 +3154,15 @@ impl NativeBridge {
                             result,
                         });
                 },
+                PromptAction::Deliver(caller, result) if caller.is_rename_dialogue() => {
+                    let _ = self
+                        .senders
+                        .send_to_screen(ScreenInstruction::RenameDialogueAnswer {
+                            client_id: caller.client_id,
+                            request_id: caller.request_id,
+                            result,
+                        });
+                },
                 PromptAction::Deliver(caller, result) => {
                     let _ = self.senders.send_to_plugin(PluginInstruction::Update(vec![
                         caller.result_event(result)
@@ -3107,6 +3187,7 @@ impl NativeBridge {
         pipe_messages
     }
     pub fn popup_became_pane(&mut self, plugin_id: PluginId) {
+        self.popup_key_routing.remove(&plugin_id);
         self.forget_pipe_popups_of_plugin(plugin_id);
         let running_plugins: Vec<Arc<Mutex<RunningPlugin>>> = self
             .plugin_map
@@ -4023,7 +4104,9 @@ pub fn check_event_permission(
         Event::PaneRenderReport(..) => PermissionType::ReadPaneContents,
         Event::LiveViewStateChanged { .. } => PermissionType::ReadPaneContents,
         Event::UserAction(..) => PermissionType::InterceptInput,
-        Event::RemoteConnectionsUpdate(..) => PermissionType::ManageRemoteConnections,
+        Event::RemoteConnectionsUpdate(..) | Event::RemoteOperationResult(..) => {
+            PermissionType::ManageRemoteConnections
+        },
         Event::Diagnostics(..) | Event::PluginApiTrace(..) => PermissionType::ReadDiagnostics,
         _ => return (PermissionStatus::Granted, None),
     };
@@ -4142,9 +4225,12 @@ pub(crate) fn drops_stale_diagnostics(
     }
 }
 
-/// Loading components keep application events; live trace batches are never replayed.
+/// Loading components keep application events, except for transient traces and SSH replies.
 pub(crate) fn kept_for_replay(event: &Event) -> bool {
-    !matches!(event, Event::PluginApiTrace(..))
+    !matches!(
+        event,
+        Event::PluginApiTrace(..) | Event::RemoteOperationResult(..)
+    )
 }
 
 /// Returns whether the plugin got the event: not when it can't read it,
@@ -4392,5 +4478,42 @@ mod contextual_client_timer_context_tests {
                 client_id: None
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod remote_operation_result_tests {
+    use super::*;
+    use crate::plugins::plugin_tests::plugin_env_with_permissions;
+    use tessera_utils::remote::RemoteOperationResult;
+
+    #[test]
+    fn remote_operation_result_retains_its_slot_and_requires_remote_permission() {
+        let event = Event::RemoteOperationResult(RemoteOperationResult {
+            request_id: uuid::Uuid::nil(),
+            ok: true,
+            message: "fixture result".to_owned(),
+        });
+        let denied = plugin_env_with_permissions(&[]);
+        let granted = plugin_env_with_permissions(&[PermissionType::ManageRemoteConnections]);
+        assert_eq!(
+            check_event_permission(&denied, &event),
+            (
+                PermissionStatus::Denied,
+                Some(PermissionType::ManageRemoteConnections)
+            )
+        );
+        assert_eq!(
+            check_event_permission(&granted, &event).0,
+            PermissionStatus::Granted
+        );
+        assert_eq!(
+            shared_event_context(&event, Some(42), Some(7)),
+            EventContext {
+                slot_id: Some(42),
+                client_id: Some(7)
+            }
+        );
+        assert!(!kept_for_replay(&event));
     }
 }

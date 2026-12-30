@@ -888,9 +888,6 @@ impl InputScreen {
         self.error.as_deref()
     }
     pub fn handle_key(&mut self, key: &KeyWithModifier) -> Step {
-        if is_key(key, BareKey::Esc) {
-            return Step::Done(Outcome::Cancelled);
-        }
         if is_key(key, BareKey::Enter) {
             self.tried = true;
             return if self.check() {
@@ -902,10 +899,24 @@ impl InputScreen {
             };
         }
         let response = self.input.handle_key(key);
+        if response == UiResponse::Cancelled {
+            return Step::Done(Outcome::Cancelled);
+        }
         if self.tried {
             self.check();
         }
         Step::redraw_if(response.is_handled())
+    }
+    pub fn handle_paste(&mut self, text: &str) -> Step {
+        let text = tessera_utils::shared::clean_string_from_control_and_linebreak(text);
+        if text.is_empty() {
+            return Step::Nothing;
+        }
+        self.input.insert_text(&text);
+        if self.tried {
+            self.check();
+        }
+        Step::Redraw
     }
     fn handle_mouse(&mut self, mouse: Mouse) -> Step {
         Step::redraw_if(self.input.handle_mouse(mouse).is_handled())
@@ -1670,6 +1681,16 @@ mod tests {
 
     fn key(bare_key: BareKey) -> KeyWithModifier {
         KeyWithModifier::new(bare_key)
+    }
+
+    #[test]
+    fn input_ctrl_c_cancels_a_draft() {
+        let mut screen = InputScreen::new(None, None, None, true, Some("existing".into()));
+        screen.handle_key(&key(BareKey::Char('x')));
+        assert!(matches!(
+            screen.handle_key(&key(BareKey::Char('c')).with_ctrl_modifier()),
+            Step::Done(Outcome::Cancelled)
+        ));
     }
 
     fn items(values: &[&str]) -> Vec<ChoiceItem> {

@@ -225,6 +225,20 @@ fn bidirectional_communication_via_fd_duplication() {
     server.join().expect("server thread panicked");
 }
 
+#[cfg(unix)]
+#[test]
+fn client_send_reports_failure_when_the_socket_closed_before_flush() {
+    let (_guard, name) = new_ipc();
+    let listener = bind_listener(&name);
+    let stream = connect_stream(&name);
+    let peer = listener.incoming().next().unwrap().unwrap();
+    drop(peer);
+    let mut sender = IpcSenderWithContext::<ClientToServerMsg>::new(stream);
+    assert!(sender
+        .send_client_msg(ClientToServerMsg::ConnStatus)
+        .is_err());
+}
+
 #[test]
 fn multiple_messages_in_sequence() {
     let (_guard, name) = new_ipc();

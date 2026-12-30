@@ -33,10 +33,11 @@ use crate::{ClientId, ServerInstruction};
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub enum BackgroundJob {
     DisplayPaneError(Vec<PaneId>, String),
-    AnimatePluginLoading(u32),                            // u32 - plugin_id
-    StopPluginLoadingAnimation(u32),                      // u32 - plugin_id
-    ReportSessionInfo(String, SessionInfo),               // String - session name
-    ReportPluginList(BTreeMap<PluginId, RunPlugin>),      // String - session name
+    AnimatePluginLoading(u32),              // u32 - plugin_id
+    StopPluginLoadingAnimation(u32),        // u32 - plugin_id
+    ReportSessionInfo(String, SessionInfo), // String - session name
+    SetLiveInventoryPolling(bool),
+    ReportPluginList(BTreeMap<PluginId, RunPlugin>), // String - session name
     ReportLayoutInfo((String, BTreeMap<String, String>)), // BTreeMap<file_name, pane_contents>
     RunCommand(
         PluginId,
@@ -118,6 +119,7 @@ impl From<&BackgroundJob> for BackgroundJobContext {
                 BackgroundJobContext::StopPluginLoadingAnimation
             },
             BackgroundJob::ReportSessionInfo(..) => BackgroundJobContext::ReportSessionInfo,
+            BackgroundJob::SetLiveInventoryPolling(..) => BackgroundJobContext::LiveInventory,
             BackgroundJob::ReportLayoutInfo(..) => BackgroundJobContext::ReportLayoutInfo,
             BackgroundJob::RunCommand(..) => BackgroundJobContext::RunCommand,
             BackgroundJob::RunInBackground { .. } => BackgroundJobContext::RunInBackground,
@@ -172,6 +174,7 @@ fn trim_allocator() {}
 static FLASH_DURATION_MS: u64 = 400; // Doherty threshold
 static PLUGIN_ANIMATION_OFFSET_DURATION_MD: u64 = 500;
 static SESSION_METADATA_WRITE_INTERVAL_MS: u64 = 1000;
+const SESSION_METADATA_UPDATE_DELAY: Duration = Duration::from_millis(25);
 static UPDATE_AND_REPORT_CWDS_INTERVAL_MS: u64 = 1000;
 static DEFAULT_SERIALIZATION_INTERVAL: u64 = 60000;
 const SESSION_SUGGESTIONS_EXIT_WAIT: Duration = Duration::from_secs(3);
@@ -427,34 +430,89 @@ pub(crate) fn background_jobs_main(
     }
 
     let session_metadata_writer_stopped = Arc::new(Mutex::new(false));
+    let session_metadata_changed = Arc::new(tokio::sync::Notify::new());
+    let (live_inventory_polling, mut has_inventory_view) = tokio::sync::watch::channel(false);
+    {
+        let stopped = session_metadata_writer_stopped.clone();
+        let senders = bus.senders.clone();
+        runtime.spawn(async move {
+            while has_inventory_view.wait_for(|active| *active).await.is_ok() {
+                if *stopped.lock().unwrap() {
+                    break;
+                }
+                if let Ok((scan_started, sessions)) =
+                    tokio::task::spawn_blocking(scan_live_session_inventory).await
+                {
+                    if *has_inventory_view.borrow()
+                        && senders
+                            .send_to_screen(ScreenInstruction::UpdateSessionInfos(
+                                sessions,
+                                BTreeMap::new(),
+                                None,
+                                scan_started,
+                            ))
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(SESSION_METADATA_WRITE_INTERVAL_MS)) => {},
+                    changed = has_inventory_view.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    },
+                }
+            }
+        });
+    }
     if !disable_session_metadata {
         let current_session_name = current_session_name.clone();
         let current_session_info = current_session_info.clone();
         let current_session_layout = current_session_layout.clone();
         let session_id = session_id.clone();
         let stopped = session_metadata_writer_stopped.clone();
+        let changed = session_metadata_changed.clone();
         runtime.spawn(async move {
             let mut ticker = tokio::time::interval(std::time::Duration::from_millis(
                 SESSION_METADATA_WRITE_INTERVAL_MS,
             ));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             ticker.tick().await;
             loop {
-                ticker.tick().await;
-                let keep_running = {
-                    let stopped_guard = stopped.lock().unwrap();
-                    if *stopped_guard {
+                let write_layout = tokio::select! {
+                    _ = ticker.tick() => true,
+                    _ = changed.notified() => {
+                        // Allow a burst of structural updates to settle without
+                        // postponing publication on every subsequent change.
+                        tokio::time::sleep(SESSION_METADATA_UPDATE_DELAY).await;
                         false
-                    } else {
-                        let name = current_session_name.lock().unwrap().clone();
-                        if !name.is_empty() && !session_id.is_empty() {
-                            let info = current_session_info.lock().unwrap().clone();
-                            let layout = current_session_layout.lock().unwrap().clone();
-                            write_session_state_to_disk(session_id.clone(), info, layout);
-                        }
-                        true
                     }
                 };
-                if !keep_running {
+                let name = current_session_name.clone();
+                let info = current_session_info.clone();
+                let layout = current_session_layout.clone();
+                let session_id = session_id.clone();
+                let stopped = stopped.clone();
+                let keep_running = tokio::task::spawn_blocking(move || {
+                    let stopped_guard = stopped.lock().unwrap();
+                    if *stopped_guard {
+                        return false;
+                    }
+                    if !name.lock().unwrap().is_empty() && !session_id.is_empty() {
+                        let info = info.lock().unwrap().clone();
+                        if write_layout {
+                            let layout = layout.lock().unwrap().clone();
+                            write_session_state_to_disk(session_id, info, layout);
+                        } else {
+                            publish_live_session_metadata(&session_id, &info);
+                        }
+                    }
+                    true
+                })
+                .await;
+                if matches!(keep_running, Ok(false)) {
                     return;
                 }
             }
@@ -520,7 +578,19 @@ pub(crate) fn background_jobs_main(
             },
             BackgroundJob::ReportSessionInfo(session_name, session_info) => {
                 *current_session_name.lock().unwrap() = session_name;
-                *current_session_info.lock().unwrap() = session_info;
+                let changed = {
+                    let mut current = current_session_info.lock().unwrap();
+                    let changed = !disable_session_metadata
+                        && sidebar_inventory_changed(&current, &session_info);
+                    *current = session_info;
+                    changed
+                };
+                if changed {
+                    session_metadata_changed.notify_one();
+                }
+            },
+            BackgroundJob::SetLiveInventoryPolling(has_view) => {
+                live_inventory_polling.send_replace(has_view);
             },
             BackgroundJob::ReportPluginList(plugin_list) => {
                 *current_session_plugin_list.lock().unwrap() = plugin_list;
@@ -1203,10 +1273,63 @@ fn job_already_running(
     }
 }
 
+pub(crate) fn scan_live_session_inventory() -> (Instant, BTreeMap<String, SessionInfo>) {
+    let scan_started = Instant::now();
+    let sessions = tessera_utils::sessions::read_live_session_states_default_dirs("");
+    (scan_started, sessions)
+}
+
 fn file_content_changed(path: &std::path::Path, new_content: &[u8]) -> bool {
     match std::fs::read(path) {
         Ok(existing) => existing != new_content,
         Err(_) => true,
+    }
+}
+
+fn write_session_metadata(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let directory = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Missing session metadata directory",
+        )
+    })?;
+    fs::create_dir_all(directory)?;
+    // Other sessions read the manifest while this one is running. Publish
+    // a complete replacement so they never see a partially written record.
+    let mut pending = tempfile::NamedTempFile::new_in(directory)?;
+    pending.write_all(contents)?;
+    // std retries replacement on Windows with a rename that allows open readers.
+    let pending = pending.into_temp_path();
+    fs::rename(&pending, path)
+}
+
+fn sidebar_inventory_changed(previous: &SessionInfo, next: &SessionInfo) -> bool {
+    previous.session_id != next.session_id
+        || previous.runtime_id != next.runtime_id
+        || previous.name != next.name
+        || previous.tabs.len() != next.tabs.len()
+        || previous.tabs.iter().zip(&next.tabs).any(|(old, new)| {
+            old.tab_id != new.tab_id || old.position != new.position || old.name != new.name
+        })
+        || previous.panes.panes.len() != next.panes.panes.len()
+        || next.panes.panes.iter().any(|(tab, panes)| {
+            previous.panes.panes.get(tab).is_none_or(|old_panes| {
+                old_panes.len() != panes.len()
+                    || old_panes.iter().zip(panes).any(|(old, new)| {
+                        old.id != new.id
+                            || old.is_plugin != new.is_plugin
+                            || old.is_suppressed != new.is_suppressed
+                            || old.title != new.title
+                    })
+            })
+        })
+}
+
+fn publish_live_session_metadata(session_id: &str, info: &SessionInfo) {
+    let file_name = session_info_cache_file_name(session_id);
+    let metadata = info.to_string();
+    if file_content_changed(&file_name, metadata.as_bytes()) {
+        let _ = write_session_metadata(&file_name, metadata.as_bytes());
     }
 }
 
@@ -1215,15 +1338,8 @@ pub fn write_session_state_to_disk(
     current_session_info: SessionInfo,
     current_session_layout: (String, BTreeMap<String, String>),
 ) {
-    let metadata_cache_file_name = session_info_cache_file_name(&session_id);
     let (current_session_layout, layout_files_to_write) = current_session_layout;
-    let new_metadata = current_session_info.to_string();
-    if file_content_changed(&metadata_cache_file_name, new_metadata.as_bytes()) {
-        let _wrote_metadata_file =
-            std::fs::create_dir_all(session_info_folder_for_session(&session_id).as_path())
-                .and_then(|_| std::fs::File::create(&metadata_cache_file_name))
-                .and_then(|mut f| write!(f, "{}", new_metadata));
-    }
+    publish_live_session_metadata(&session_id, &current_session_info);
 
     if !current_session_layout.is_empty() {
         let layout_cache_file_name = session_layout_cache_file_name(&session_id);
@@ -1340,12 +1456,38 @@ fn find_resurrectable_sessions(
 }
 
 #[cfg(test)]
-#[cfg(unix)]
+#[test]
+fn session_metadata_replacement_preserves_an_open_readers_snapshot() {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session-id/session-metadata.kdl");
+    let previous = SessionInfo::new("old".to_owned());
+    let next = SessionInfo::new("new".to_owned());
+    write_session_metadata(&path, previous.to_string().as_bytes()).unwrap();
+    let mut open_reader = fs::File::open(&path).unwrap();
+
+    write_session_metadata(&path, next.to_string().as_bytes()).unwrap();
+
+    let mut old_contents = String::new();
+    open_reader.read_to_string(&mut old_contents).unwrap();
+    assert_eq!(
+        SessionInfo::from_string(&old_contents, "local").unwrap(),
+        previous
+    );
+    let new_contents = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        SessionInfo::from_string(&new_contents, "local").unwrap(),
+        next
+    );
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
     use tempfile::tempdir;
-    use tessera_utils::data::SessionInfo;
+    use tessera_utils::data::{PaneInfo, SessionInfo, TabInfo};
 
     fn make_socket(dir: &std::path::Path, name: &str) -> UnixListener {
         UnixListener::bind(dir.join(name)).expect("bind unix socket")
@@ -1361,6 +1503,50 @@ mod tests {
         let folder = info_dir.join(session);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("session-layout.kdl"), "layout { }").unwrap();
+    }
+
+    #[test]
+    fn early_sidebar_metadata_tracks_structure_and_titles_not_view_state() {
+        let mut previous = SessionInfo::new("work".into());
+        previous.tabs.push(TabInfo {
+            tab_id: 7,
+            name: "tab-old".into(),
+            ..Default::default()
+        });
+        previous.panes.panes.insert(
+            0,
+            vec![PaneInfo {
+                id: 24,
+                title: "pane-old".into(),
+                ..Default::default()
+            }],
+        );
+
+        let mut view = previous.clone();
+        view.creation_time = Duration::from_secs(41);
+        view.attention_muted = true;
+        view.tabs[0].active = true;
+        view.tabs[0].viewport_columns = 80;
+        let pane = &mut view.panes.panes.get_mut(&0).unwrap()[0];
+        pane.is_focused = true;
+        pane.pane_columns = 40;
+        assert!(!sidebar_inventory_changed(&previous, &view));
+
+        let mut renamed = view.clone();
+        renamed.panes.panes.get_mut(&0).unwrap()[0].title = "pane-new".into();
+        assert!(sidebar_inventory_changed(&view, &renamed));
+        view.tabs[0].name = "tab-new".into();
+        assert!(sidebar_inventory_changed(&previous, &view));
+        let mut created = previous.clone();
+        created.tabs.push(TabInfo {
+            tab_id: 8,
+            position: 1,
+            ..Default::default()
+        });
+        assert!(sidebar_inventory_changed(&previous, &created));
+        created.tabs.pop();
+        created.runtime_id = Some("another-runtime".into());
+        assert!(sidebar_inventory_changed(&previous, &created));
     }
 
     #[test]

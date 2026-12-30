@@ -1,4 +1,4 @@
-use crate::plugins::PluginInstruction;
+use crate::plugins::{ComponentLifetime, PluginId, PluginInstruction};
 use crate::screen::ScreenInstruction;
 use crate::thread_bus::ThreadSenders;
 use crate::ClientId;
@@ -10,45 +10,62 @@ use std::time::{Duration, Instant};
 use tessera_utils::attention::{AttentionItem, SessionAttention};
 use tessera_utils::data::Event;
 use tessera_utils::remote::{
-    clean_remote_text, RemoteCommand, RemoteConnections, RemoteHost, RemoteOutcome,
+    clean_remote_text, RemoteCommand, RemoteConnections, RemoteHost, RemoteOperationResult,
     RemoteServerInfo, RemoteServerStatus, MAX_REMOTE_ITEMS_PER_SESSION, MAX_REMOTE_SESSIONS,
+    SSH_DISCOVERY_REQUIRES_UPGRADE,
 };
-use tessera_utils::ssh::{self, PeerRequest, PeerResponse};
+use tessera_utils::ssh::{self, PeerRequest, PeerResponse, RemoteRegistration};
+use uuid::Uuid;
 
 const REMOTE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const REMOTE_WORKERS: usize = 4;
+
+pub(crate) type RemoteSessionNamesById = BTreeMap<String, BTreeMap<String, String>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RemoteJob {
     Clients(usize),
     Command {
-        client_id: ClientId,
+        requester: RemoteRequester,
         command: RemoteCommand,
     },
     Exit,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RemoteRequester {
+    pub plugin_id: PluginId,
+    pub client_id: ClientId,
+    pub lifetime: ComponentLifetime,
+}
+
 enum ServiceMessage {
     Job(RemoteJob),
-    Polled(Vec<PolledRemote>),
-    Tested(RemoteOutcome),
+    Polled(PolledRemote),
+    PollFinished,
+    Tested {
+        requester: RemoteRequester,
+        request_id: Uuid,
+        result: Result<String, String>,
+    },
     AttentionResult(Result<(), String>),
 }
 
 struct PolledRemote {
-    alias: String,
+    registration: RemoteRegistration,
     info: RemoteServerInfo,
     attention: Vec<(String, SessionAttention)>,
 }
 
 impl PolledRemote {
-    fn new(alias: String) -> Self {
+    fn new(registration: RemoteRegistration) -> Self {
+        let alias = &registration.alias;
         Self {
             info: RemoteServerInfo {
-                host: RemoteHost::new(format!("ssh://{alias}"), &alias),
+                host: RemoteHost::new(format!("ssh://{alias}"), alias),
                 ..Default::default()
             },
-            alias,
+            registration,
             attention: Vec::new(),
         }
     }
@@ -82,12 +99,10 @@ struct RemoteService {
     refresh_requested: bool,
     remotes: BTreeMap<String, PolledRemote>,
     notice: Option<String>,
-    outcome: Option<RemoteOutcome>,
-    test_result: Option<RemoteOutcome>,
-    next_outcome: u64,
     last_connections: Option<RemoteConnections>,
     last_attention: Vec<(RemoteHost, String, SessionAttention)>,
     last_problems: Vec<String>,
+    last_session_names_by_id: RemoteSessionNamesById,
 }
 
 impl RemoteService {
@@ -101,12 +116,10 @@ impl RemoteService {
             refresh_requested: false,
             remotes: BTreeMap::new(),
             notice: None,
-            outcome: None,
-            test_result: None,
-            next_outcome: 0,
             last_connections: None,
             last_attention: Vec::new(),
             last_problems: Vec::new(),
+            last_session_names_by_id: BTreeMap::new(),
         }
     }
 
@@ -138,26 +151,27 @@ impl RemoteService {
                     self.request_refresh();
                 }
             },
-            ServiceMessage::Job(RemoteJob::Command { command, .. }) => self.command(command),
+            ServiceMessage::Job(RemoteJob::Command { requester, command }) => {
+                self.command(requester, command);
+            },
             ServiceMessage::Job(RemoteJob::Exit) => {},
-            ServiceMessage::Polled(remotes) => {
-                self.polling = false;
-                self.sync_registry();
-                for remote in remotes {
-                    if let Some(current) = self.remotes.get_mut(&remote.alias) {
-                        *current = remote;
-                    }
-                }
-                self.publish(false);
-                if std::mem::take(&mut self.refresh_requested) {
-                    self.next_poll = Some(Instant::now());
-                } else if self.clients > 0 {
-                    self.next_poll = Some(Instant::now() + REMOTE_POLL_INTERVAL);
+            ServiceMessage::Polled(remote) => {
+                if self.sync_registry() {
+                    self.apply_polled(remote);
+                } else {
+                    self.publish(false);
                 }
             },
-            ServiceMessage::Tested(outcome) => {
-                self.test_result = Some(outcome);
-                self.publish(false);
+            ServiceMessage::PollFinished => {
+                self.polling = false;
+                self.schedule_next_poll();
+            },
+            ServiceMessage::Tested {
+                requester,
+                request_id,
+                result,
+            } => {
+                self.reply(requester, request_id, result);
             },
             ServiceMessage::AttentionResult(Ok(())) => self.request_refresh(),
             ServiceMessage::AttentionResult(Err(error)) => {
@@ -167,20 +181,35 @@ impl RemoteService {
         }
     }
 
+    fn apply_polled(&mut self, remote: PolledRemote) {
+        let current = self.remotes.get_mut(&remote.registration.alias);
+        if let Some(current) = current.filter(|current| current.registration == remote.registration)
+        {
+            *current = remote;
+        }
+        self.publish(false);
+    }
+
     fn sync_registry(&mut self) -> bool {
-        let aliases = match ssh::list_remotes() {
-            Ok(aliases) => aliases,
+        let registrations = match ssh::list_remote_registrations() {
+            Ok(registrations) => registrations,
             Err(error) => {
                 self.notice = Some(clean_remote_text(&error.to_string()));
                 return false;
             },
         };
-        self.remotes.retain(|alias, _| aliases.contains(alias));
-        for alias in aliases {
-            self.remotes
-                .entry(alias.clone())
-                .or_insert_with(|| PolledRemote::new(alias));
-        }
+        let mut previous = std::mem::take(&mut self.remotes);
+        self.remotes = registrations
+            .into_iter()
+            .map(|registration| {
+                let alias = registration.alias.clone();
+                let remote = previous
+                    .remove(&alias)
+                    .filter(|remote| remote.registration == registration)
+                    .unwrap_or_else(|| PolledRemote::new(registration));
+                (alias, remote)
+            })
+            .collect();
         true
     }
 
@@ -192,68 +221,95 @@ impl RemoteService {
         }
     }
 
+    fn refresh_registry(&mut self, force: bool) {
+        self.sync_registry();
+        self.publish(force);
+        self.request_refresh();
+    }
+
+    fn schedule_next_poll(&mut self) {
+        if std::mem::take(&mut self.refresh_requested) {
+            self.next_poll = Some(Instant::now());
+        } else if self.clients > 0 {
+            self.next_poll = Some(Instant::now() + REMOTE_POLL_INTERVAL);
+        }
+    }
+
     fn start_poll(&mut self) {
         self.next_poll = None;
         if !self.sync_registry() || self.remotes.is_empty() {
             self.publish(false);
-            if self.clients > 0 {
-                self.next_poll = Some(Instant::now() + REMOTE_POLL_INTERVAL);
-            }
+            self.schedule_next_poll();
             return;
         }
-        let aliases: Vec<String> = self.remotes.keys().cloned().collect();
+        let registrations = self
+            .remotes
+            .values()
+            .map(|remote| remote.registration.clone())
+            .collect();
         self.publish(false);
         let sender = self.sender.clone();
-        self.polling = thread::Builder::new()
+        match thread::Builder::new()
             .name("ssh_remote_poll".to_owned())
             .spawn(move || {
-                let _ = sender.send(ServiceMessage::Polled(poll_remotes(aliases)));
-            })
-            .is_ok();
+                poll_remotes(registrations, &sender);
+                let _ = sender.send(ServiceMessage::PollFinished);
+            }) {
+            Ok(_) => self.polling = true,
+            Err(error) => {
+                log::warn!("Could not start SSH discovery: {error}");
+                self.schedule_next_poll();
+            },
+        }
     }
 
-    fn command(&mut self, command: RemoteCommand) {
+    fn command(&mut self, requester: RemoteRequester, command: RemoteCommand) {
         match command {
-            RemoteCommand::Refresh => {
-                self.sync_registry();
-                self.publish(true);
-                self.request_refresh();
-            },
-            RemoteCommand::AddServer { alias } => {
-                let outcome = ssh::add_remote(&alias)
+            RemoteCommand::Refresh => self.refresh_registry(true),
+            RemoteCommand::AddServer { alias, request_id } => {
+                let result = ssh::add_remote(&alias)
                     .map(|()| format!("Added SSH alias {alias}."))
                     .map_err(|error| error.to_string());
-                self.finish(format!("ssh://{alias}"), outcome);
+                if result.is_ok() {
+                    self.notice = None;
+                }
+                self.refresh_registry(false);
+                self.reply(requester, request_id, result);
             },
             RemoteCommand::ForgetServer { url } => {
-                let outcome = ssh::alias_from_url(&url).and_then(ssh::remove_remote);
-                let outcome = outcome
-                    .map(|_| format!("Removed {} from Tessera.", clean_remote_text(&url)))
-                    .map_err(|error| error.to_string());
-                self.finish(url, outcome);
+                let message = match ssh::alias_from_url(&url).and_then(ssh::remove_remote) {
+                    Ok(_) => format!("Removed {url} from Tessera."),
+                    Err(error) => error.to_string(),
+                };
+                self.notice = Some(clean_remote_text(&message));
+                self.refresh_registry(false);
             },
-            RemoteCommand::TestServer { url } => {
-                self.next_outcome += 1;
-                let id = self.next_outcome;
+            RemoteCommand::TestServer { url, request_id } => {
                 let sender = self.sender.clone();
-                let original = url.clone();
+                let worker_requester = requester.clone();
                 let spawn = thread::Builder::new()
                     .name("ssh_remote_test".to_owned())
                     .spawn(move || {
                         let result = ssh::alias_from_url(&url)
-                            .and_then(|alias| ssh::query(alias, &PeerRequest::Inventory))
+                            .and_then(ssh::query_inventory)
                             .map_err(|error| error.to_string())
                             .and_then(|response| match response {
-                                PeerResponse::Inventory { .. } => {
+                                (PeerResponse::Inventory { .. }, true) => {
                                     Ok("SSH discovery connected.".to_owned())
+                                },
+                                (PeerResponse::Inventory { .. }, false) => {
+                                    Ok(SSH_DISCOVERY_REQUIRES_UPGRADE.to_owned())
                                 },
                                 _ => Err("The SSH peer did not return a session list.".to_owned()),
                             });
-                        let _ = sender.send(ServiceMessage::Tested(outcome(id, url, result)));
+                        let _ = sender.send(ServiceMessage::Tested {
+                            requester: worker_requester,
+                            request_id,
+                            result,
+                        });
                     });
                 if let Err(error) = spawn {
-                    self.test_result = Some(outcome(id, original, Err(error.to_string())));
-                    self.publish(false);
+                    self.reply(requester, request_id, Err(error.to_string()));
                 }
             },
             RemoteCommand::Attention { url, action } => {
@@ -281,19 +337,28 @@ impl RemoteService {
         }
     }
 
-    fn finish(&mut self, url: String, result: Result<String, String>) {
-        self.next_outcome += 1;
-        let outcome = outcome(self.next_outcome, url, result);
-        self.notice = Some(outcome.message.clone());
-        self.outcome = Some(outcome);
-        self.sync_registry();
-        self.publish(false);
-        self.request_refresh();
+    fn reply(&self, requester: RemoteRequester, request_id: Uuid, result: Result<String, String>) {
+        let event = Event::RemoteOperationResult(RemoteOperationResult {
+            request_id,
+            ok: result.is_ok(),
+            message: clean_remote_text(&result.unwrap_or_else(|error| error)),
+        });
+        let _ = self
+            .senders
+            .send_to_plugin(PluginInstruction::FromComponent {
+                lifetime: requester.lifetime,
+                instruction: Box::new(PluginInstruction::Update(vec![(
+                    Some(requester.plugin_id),
+                    Some(requester.client_id),
+                    event,
+                )])),
+            });
     }
 
     fn publish(&mut self, force: bool) {
         let mut attention = Vec::new();
         let mut problems = Vec::new();
+        let mut session_names_by_id = BTreeMap::new();
         for remote in self.remotes.values() {
             let host = &remote.info.host;
             match remote.info.status {
@@ -303,18 +368,36 @@ impl RemoteService {
                             (host.clone(), name.clone(), attention.clone())
                         }),
                     );
+                    session_names_by_id.insert(
+                        host.url.clone(),
+                        remote
+                            .info
+                            .sessions
+                            .iter()
+                            .filter_map(|session| {
+                                let id = session.session_id.as_ref()?;
+                                Some((id.clone(), session.name.clone()))
+                            })
+                            .collect(),
+                    );
                 },
                 RemoteServerStatus::Connecting => {},
                 status => problems.push(format!("{} {}", host.label(), status.label())),
             }
         }
-        if attention != self.last_attention || problems != self.last_problems {
+        if attention != self.last_attention
+            || problems != self.last_problems
+            || session_names_by_id != self.last_session_names_by_id
+        {
             self.last_attention = attention.clone();
             self.last_problems = problems.clone();
+            self.last_session_names_by_id = session_names_by_id.clone();
             let _ = self
                 .senders
                 .send_to_screen(ScreenInstruction::RemoteAttentionUpdate(
-                    attention, problems,
+                    attention,
+                    problems,
+                    session_names_by_id,
                 ));
         }
 
@@ -325,8 +408,6 @@ impl RemoteService {
                 .map(|remote| remote.info.clone())
                 .collect(),
             notice: self.notice.clone(),
-            outcome: self.outcome.clone(),
-            test_result: self.test_result.clone(),
         };
         if force || self.last_connections.as_ref() != Some(&connections) {
             self.last_connections = Some(connections.clone());
@@ -339,52 +420,68 @@ impl RemoteService {
     }
 }
 
-fn outcome(id: u64, url: String, result: Result<String, String>) -> RemoteOutcome {
-    let ok = result.is_ok();
-    RemoteOutcome {
-        id,
-        url,
-        ok,
-        message: clean_remote_text(&result.unwrap_or_else(|error| error)),
-    }
-}
-
-fn poll_remotes(aliases: Vec<String>) -> Vec<PolledRemote> {
-    let workers = REMOTE_WORKERS.min(aliases.len());
-    let queue = Mutex::new(aliases.into_iter());
-    let results = Mutex::new(Vec::new());
+fn poll_remotes(registrations: Vec<RemoteRegistration>, sender: &Sender<ServiceMessage>) {
+    let workers = REMOTE_WORKERS.min(registrations.len());
+    let queue = Mutex::new(registrations.into_iter());
     thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
-            scope.spawn(|| {
-                while let Some(alias) = queue.lock().ok().and_then(|mut queue| queue.next()) {
-                    let remote = poll_remote(alias);
-                    if let Ok(mut results) = results.lock() {
-                        results.push(remote);
+            match thread::Builder::new().spawn_scoped(scope, || {
+                while let Some(registration) = queue.lock().ok().and_then(|mut queue| queue.next())
+                {
+                    if sender
+                        .send(ServiceMessage::Polled(poll_remote(registration)))
+                        .is_err()
+                    {
+                        break;
                     }
                 }
-            });
+            }) {
+                Ok(handle) => handles.push(handle),
+                Err(error) => log::warn!("Could not start an SSH discovery worker: {error}"),
+            }
+        }
+        for handle in handles {
+            if handle.join().is_err() {
+                log::warn!("An SSH discovery worker panicked");
+            }
         }
     });
-    results.into_inner().unwrap_or_default()
 }
 
 fn visible_session_name(name: &str) -> bool {
     ssh::validate_session(name).is_ok() && clean_remote_text(name) == name
 }
 
-fn poll_remote(alias: String) -> PolledRemote {
-    let mut polled = PolledRemote::new(alias);
-    match ssh::query(&polled.alias, &PeerRequest::Inventory) {
-        Ok(PeerResponse::Inventory {
-            sessions,
-            attention,
-        }) => {
+fn poll_remote(registration: RemoteRegistration) -> PolledRemote {
+    let mut polled = PolledRemote::new(registration);
+    match ssh::query_inventory(&polled.registration.alias) {
+        Ok((
+            PeerResponse::Inventory {
+                sessions,
+                attention,
+            },
+            with_session_ids,
+        )) => {
             polled.info.status = RemoteServerStatus::Online;
+            if !with_session_ids {
+                polled.info.last_error = Some(SSH_DISCOVERY_REQUIRES_UPGRADE.to_owned());
+            }
             polled.info.sessions = sessions
                 .into_iter()
                 .take(MAX_REMOTE_SESSIONS)
                 .filter(|session| visible_session_name(&session.name))
-                .map(|session| session.cleaned())
+                .map(|mut session| {
+                    if !with_session_ids
+                        || session
+                            .session_id
+                            .as_deref()
+                            .is_some_and(|id| ssh::validate_session_id(id).is_err())
+                    {
+                        session.session_id = None;
+                    }
+                    session.cleaned()
+                })
                 .collect();
             polled.attention = attention
                 .into_iter()
@@ -438,7 +535,147 @@ pub fn clean_attention(mut attention: SessionAttention) -> SessionAttention {
 mod tests {
     use super::*;
     use tessera_utils::attention::{AttentionStatus, PaneAttention};
+    use tessera_utils::channels::{self, SenderWithContext};
     use tessera_utils::data::PaneId;
+    use tessera_utils::remote::RemoteSessionSummary;
+
+    #[test]
+    fn one_completed_reply_publishes_the_host_sessions_and_attention() {
+        let (plugin_sender, plugin_updates) = channels::unbounded();
+        let (screen_sender, screen_updates) = channels::unbounded();
+        let senders = ThreadSenders {
+            to_plugin: Some(SenderWithContext::new(plugin_sender)),
+            to_screen: Some(SenderWithContext::new(screen_sender)),
+            ..Default::default()
+        };
+        let mut service = RemoteService::new(senders, channel().0);
+        for (id, alias) in [(1, "fast"), (2, "slow")] {
+            service.remotes.insert(
+                alias.to_owned(),
+                PolledRemote::new(RemoteRegistration {
+                    alias: alias.to_owned(),
+                    id,
+                }),
+            );
+        }
+        service.polling = true;
+        let mut completed = PolledRemote::new(service.remotes["fast"].registration.clone());
+        completed.info.status = RemoteServerStatus::Online;
+        completed.info.sessions.push(RemoteSessionSummary {
+            name: "work".to_owned(),
+            session_id: Some("0123456789ab".to_owned()),
+            ..Default::default()
+        });
+        completed.attention.push((
+            "work".to_owned(),
+            SessionAttention {
+                status: AttentionStatus::NeedsYou,
+                ..Default::default()
+            },
+        ));
+        let expected = completed.info.clone();
+        let attention = completed.attention[0].1.clone();
+
+        service.apply_polled(completed);
+
+        let (plugin_instruction, _) = plugin_updates.try_recv().unwrap();
+        let PluginInstruction::Update(events) = plugin_instruction else {
+            panic!("a completed host must update Sessions");
+        };
+        assert_eq!(
+            events,
+            vec![(
+                None,
+                None,
+                Event::RemoteConnectionsUpdate(RemoteConnections {
+                    servers: vec![expected.clone(), service.remotes["slow"].info.clone()],
+                    notice: None,
+                })
+            )]
+        );
+        let (screen_instruction, _) = screen_updates.try_recv().unwrap();
+        let ScreenInstruction::RemoteAttentionUpdate(items, problems, names_by_id) =
+            screen_instruction
+        else {
+            panic!("a completed host must update Status");
+        };
+        assert_eq!(names_by_id[&expected.host.url]["0123456789ab"], "work");
+        assert_eq!(items, vec![(expected.host, "work".to_owned(), attention)]);
+        assert!(problems.is_empty());
+        assert_eq!(
+            service.remotes["slow"].info.status,
+            RemoteServerStatus::Connecting
+        );
+        assert!(service.polling);
+    }
+
+    #[test]
+    fn reverse_order_test_results_keep_their_client_request_and_lifetime() {
+        let (plugin_sender, updates) = channels::unbounded();
+        let senders = ThreadSenders {
+            to_plugin: Some(SenderWithContext::new(plugin_sender)),
+            ..Default::default()
+        };
+        let mut service = RemoteService::new(senders, channel().0);
+        let first_request = Uuid::new_v4();
+        let second_request = Uuid::new_v4();
+        for (client_id, request_id, result, ok, message) in [
+            (
+                2,
+                second_request,
+                Err("fixture failure".to_owned()),
+                false,
+                "fixture failure",
+            ),
+            (
+                1,
+                first_request,
+                Ok("fixture success".to_owned()),
+                true,
+                "fixture success",
+            ),
+        ] {
+            let lifetime = ComponentLifetime::default();
+            service.handle(ServiceMessage::Tested {
+                requester: RemoteRequester {
+                    plugin_id: 12,
+                    client_id,
+                    lifetime: lifetime.clone(),
+                },
+                request_id,
+                result,
+            });
+            let (instruction, _) = updates.try_recv().unwrap();
+            assert!(instruction.clone().for_active_component().is_some());
+            lifetime.invalidate();
+            assert!(instruction.clone().for_active_component().is_none());
+            let PluginInstruction::FromComponent {
+                lifetime: actual,
+                instruction,
+            } = instruction
+            else {
+                panic!("a Test connection result must be bound to its component lifetime");
+            };
+            assert!(actual.same_instance(&lifetime));
+            let PluginInstruction::Update(events) = *instruction else {
+                panic!("a Test connection result must deliver a plugin event");
+            };
+            assert_eq!(
+                events,
+                vec![(
+                    Some(12),
+                    Some(client_id),
+                    Event::RemoteOperationResult(RemoteOperationResult {
+                        request_id,
+                        ok,
+                        message: message.to_owned(),
+                    })
+                )]
+            );
+        }
+        assert!(updates.is_empty());
+        assert!(service.last_connections.is_none());
+    }
 
     #[test]
     fn remote_attention_is_cleaned_and_bounded() {

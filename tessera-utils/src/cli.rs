@@ -81,6 +81,10 @@ pub struct CliArgs {
     #[clap(long, value_parser, hide = true, overrides_with = "server")]
     pub server: Option<PathBuf>,
 
+    /// Internal cutoff for a server owned by a managed worktree handoff.
+    #[clap(long, hide = true, requires = "server")]
+    pub managed_startup_cutoff_ms: Option<u64>,
+
     /// Specify name of a new session
     #[clap(long, short, overrides_with = "session", value_parser = validate_session)]
     pub session: Option<String>,
@@ -577,6 +581,9 @@ pub struct AttachArgs {
 
     #[clap(long, hide = true)]
     pub remote_pane: Option<String>,
+
+    #[clap(long, hide = true, conflicts_with = "create")]
+    pub remote_session_id: Option<String>,
 
     #[clap(long, hide = true)]
     pub remote_registry: Option<PathBuf>,

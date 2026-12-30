@@ -19327,7 +19327,7 @@ fn a_held_back_popup_is_hidden_until_its_plugin_draws_something() {
     let (mut tab, _plugin_receiver) =
         create_new_tab_with_plugin_receiver(size, ModeInfo::default());
     open_test_prompt_popup(&mut tab, client_id, 42, 3);
-    tab.hold_back_popup(42);
+    tab.hold_back_popup(42, None);
     let hidden = render_snapshot_for_client(&mut tab, client_id, size);
     assert!(!hidden.contains("held back text"), "{}", hidden);
     tab.handle_plugin_bytes(42, client_id, vec![]).unwrap();
@@ -19351,13 +19351,39 @@ fn a_held_back_popup_is_shown_when_revealed_without_drawing() {
     open_test_prompt_popup(&mut tab, client_id, 42, 3);
     tab.handle_plugin_bytes(42, client_id, b"fallback text".to_vec())
         .unwrap();
-    tab.hold_back_popup(42);
+    tab.hold_back_popup(42, None);
     let hidden = render_snapshot_for_client(&mut tab, client_id, size);
     assert!(!hidden.contains("fallback text"), "{}", hidden);
     assert!(tab.reveal_popup(42));
     assert!(!tab.reveal_popup(42));
     let shown = render_snapshot_for_client(&mut tab, client_id, size);
     assert!(shown.contains("fallback text"), "{}", shown);
+}
+
+#[test]
+fn a_clipboard_notice_cannot_first_render_after_expiry() {
+    let size = Size {
+        cols: 121,
+        rows: 20,
+    };
+    let client_id = 1;
+    let (mut tab, _plugin_receiver) =
+        create_new_tab_with_plugin_receiver(size, ModeInfo::default());
+    tab.handle_pty_bytes(1, b"\x1b[5;6Hunderneath".to_vec())
+        .unwrap();
+    open_test_prompt_popup(&mut tab, client_id, 42, 3);
+    tab.handle_plugin_bytes(42, client_id, b"late copy".to_vec())
+        .unwrap();
+    // The plugin already drew, but the debounced terminal frame is late.
+    tab.hold_back_popup(
+        42,
+        Some(std::time::Instant::now() - std::time::Duration::from_millis(1)),
+    );
+    tab.popups.get_mut(&client_id).unwrap()[0].held_back = false;
+    let snapshot = render_snapshot_for_client(&mut tab, client_id, size);
+    assert!(!snapshot.contains("late copy"), "{snapshot}");
+    assert!(!tab.has_popup_plugin(42));
+    assert!(snapshot.contains("underneath"), "{snapshot}");
 }
 
 #[test]
@@ -19381,7 +19407,7 @@ fn a_held_back_popup_asking_for_permissions_is_shown() {
         String::from("prompt"),
     )
     .unwrap();
-    tab.hold_back_popup(42);
+    tab.hold_back_popup(42, None);
     tab.request_plugin_permissions(
         42,
         Some(tessera_utils::data::PluginPermission::new(
@@ -20341,7 +20367,7 @@ fn explicit_layout_title_replaces_a_generated_plugin_name_in_saved_layouts() {
     pane.set_generated_name("tool-01");
     assert_eq!(pane.custom_title().as_deref(), Some("tool-01"));
 
-    pane.set_title("Layout title".to_owned());
+    pane.set_title("Layout title".to_owned(), false);
 
     assert_eq!(pane.current_title(), "Layout title");
     assert_eq!(pane.custom_title().as_deref(), Some("Layout title"));

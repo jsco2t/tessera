@@ -20,8 +20,9 @@ import time
 
 
 class TerminalClient:
-    def __init__(self, command, env, cwd):
+    def __init__(self, command, env, cwd, on_output=None):
         self.output = bytearray()
+        self.on_output = on_output
         self.master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
 
@@ -45,6 +46,8 @@ class TerminalClient:
                 chunk = os.read(self.master, 65536)
                 if not chunk:
                     break
+                if self.on_output is not None:
+                    self.on_output(time.monotonic_ns(), chunk)
                 self.output.extend(chunk)
                 if b"\x1b[c" in chunk:
                     os.write(self.master, b"\x1b[?1;2c")

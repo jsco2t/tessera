@@ -947,6 +947,12 @@ impl PromptRequest {
             required: false,
         })
     }
+    pub fn rename_item(kind: &str, current_name: &str) -> Self {
+        Self::input(format!("New {kind} name"))
+            .title(format!("Rename {kind}: {current_name}"))
+            .default(current_name)
+            .capture_all_keys(true)
+    }
     /// A whole number. The answer is `PromptValue::Number`.
     pub fn number(message: impl Into<StyledText>) -> Self {
         PromptRequest::new(PromptSpec::Number {

@@ -4266,9 +4266,10 @@ pub struct ExitMsg {
     #[prost(string, optional, tag = "2")]
     pub payload: ::core::option::Option<::prost::alloc::string::String>,
 }
-/// Empty message
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ConnectedMsg {
+    #[prost(bool, tag = "1")]
+    pub routes_host_paste: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LogMsg {

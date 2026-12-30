@@ -817,6 +817,9 @@ pub fn read_live_session_states(
         let session_cache_file_name = session_info_cache_dir
             .join(&session_id)
             .join("session-metadata.kdl");
+        if !fs::metadata(&session_cache_file_name).is_ok_and(|metadata| metadata.is_file()) {
+            continue;
+        }
         if let Ok(raw_session_info) = fs::read_to_string(&session_cache_file_name) {
             if let Ok(mut session_info) =
                 SessionInfo::from_string(&raw_session_info, current_session_name)

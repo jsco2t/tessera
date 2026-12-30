@@ -1,3 +1,4 @@
+use super::NAME_FOLLOWS_LAYOUT_ANNOTATION;
 use crate::input::{
     command::RunCommand,
     config::ConfigError,
@@ -665,11 +666,7 @@ impl<'a> KdlLayoutParser<'a> {
             ignore_output,
             focus,
             name,
-            name_follows_layout: kdl_get_bool_property_or_child_value_with_error!(
-                kdl_node,
-                "name_follows_layout"
-            )
-            .unwrap_or_default(),
+            name_follows_layout: Self::parse_name_follows_layout(kdl_node)?.unwrap_or_default(),
             split_size,
             run,
             children_split_direction,
@@ -722,11 +719,7 @@ impl<'a> KdlLayoutParser<'a> {
             kdl_get_bool_property_or_child_value_with_error!(kdl_node, "ignore_output");
         Ok(FloatingPaneLayout {
             name,
-            name_follows_layout: kdl_get_bool_property_or_child_value_with_error!(
-                kdl_node,
-                "name_follows_layout"
-            )
-            .unwrap_or_default(),
+            name_follows_layout: Self::parse_name_follows_layout(kdl_node)?.unwrap_or_default(),
             attention_muted,
             ignore_output,
             height,
@@ -820,14 +813,24 @@ impl<'a> KdlLayoutParser<'a> {
         }
         Ok(None)
     }
+    fn parse_name_follows_layout(kdl_node: &KdlNode) -> Result<Option<bool>, ConfigError> {
+        let inline =
+            kdl_get_bool_property_or_child_value_with_error!(kdl_node, "name_follows_layout");
+        Ok(inline.or_else(|| {
+            kdl_node
+                .ty()
+                .is_some_and(|ty| ty.value() == NAME_FOLLOWS_LAYOUT_ANNOTATION)
+                .then_some(true)
+        }))
+    }
+
     fn merge_pane_template_title(
         kdl_node: &KdlNode,
         template_name: &mut Option<String>,
         template_name_follows_layout: &mut bool,
     ) -> Result<(), ConfigError> {
         let name = kdl_get_string_property_or_child_value_with_error!(kdl_node, "name");
-        let name_follows_layout =
-            kdl_get_bool_property_or_child_value_with_error!(kdl_node, "name_follows_layout");
+        let name_follows_layout = Self::parse_name_follows_layout(kdl_node)?;
         if let Some(name) = name {
             *template_name = Some(name.to_string());
             *template_name_follows_layout = name_follows_layout.unwrap_or(false);
@@ -1242,9 +1245,7 @@ impl<'a> KdlLayoutParser<'a> {
         self.assert_legal_node_name(&template_name, kdl_node)?;
         self.assert_legal_template_name(&template_name, kdl_node)?;
         let focus = kdl_get_bool_property_or_child_value_with_error!(kdl_node, "focus");
-        let name_follows_layout =
-            kdl_get_bool_property_or_child_value_with_error!(kdl_node, "name_follows_layout")
-                .unwrap_or(false);
+        let name_follows_layout = Self::parse_name_follows_layout(kdl_node)?.unwrap_or_default();
         let run = self.parse_command_plugin_or_edit_block(kdl_node)?;
 
         let is_floating = self.differentiate_pane_and_floating_pane_template(kdl_node)?;

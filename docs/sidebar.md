@@ -14,7 +14,9 @@ explicitly in your configuration, use `default_layout "sidebar"`.
 
 With the stock TMUX bindings, press **Ctrl+Space**, then **h** or **Left** to focus
 the sidebar. Up/Down pane movements, including custom bindings, move
-through its entries. Right moves focus back into the content panes. In normal or
+through its entries. The Normal-mode shortcut popup shows physical keys bound
+to a single `MoveFocus` action up or down. Right moves focus back into the
+content panes. In normal or
 locked mode, Up/Down and `j`/`k` move through entries. The hierarchy stays expanded;
 Left or `h` leaves it unchanged. Right or `l` returns to content. Home/End and PageUp/PageDown navigate longer lists.
 
@@ -46,6 +48,7 @@ These stock shortcuts apply with sidebar focus in Normal or TMUX mode.
 | Key | Action |
 | --- | --- |
 | **n** | Start a new session in the hosting session's startup directory with an automatically generated name. |
+| **o** | Open the Session Manager on its Sessions tab. |
 | **Ctrl+g** | Enter a branch suffix and start a Git worktree session under the session hosting the sidebar. |
 | **c** | Create a tab in the session that owns the selected row. |
 | **p** | Create a tiled content pane in the selected tab or the tab that owns the selected pane. |
@@ -59,6 +62,9 @@ By default, **Shift+Space** opens help even if your Normal keymap binds it.
 Custom Normal bindings take precedence over the other management shortcuts.
 A custom `toggle_key` takes precedence over sidebar-local shortcuts in Normal
 mode, including **Shift+Space** when you assign it to the width toggle.
+If you assign an otherwise unbound **Alt+PageDown** or **Alt+PageUp** to the
+width toggle, that key still changes width while sidebar help is open. It
+returns to paging when a content pane has focus and help is shown there.
 
 Creating a tab or pane keeps keyboard focus in the sidebar. You can target a tab
 in another live session from the same sidebar. Rename opens with the target's
@@ -68,8 +74,11 @@ must publish its stable identity. Creating a pane, renaming, and closing also
 require a current session manifest. If a session restarts while a prompt is open,
 select the item again.
 
-If Tessera cannot confirm a change, reopen help to refresh the session information
-before trying again. The original change may already have completed.
+The sidebar tracks each command's result. If you start another command for the
+same session while a change is pending, Tessera can still show an error from
+the earlier command. Reopen sidebar help if Tessera cannot show the updated
+session information. If Tessera cannot tell whether a command completed, check
+for the change before trying again.
 
 In TMUX mode, **j** or **Down** selects the next item, **k** or **Up** selects
 the previous item, **l** or **Right** returns to content, and **Enter** activates
@@ -83,11 +92,17 @@ Help keeps keyboard focus in the sidebar. If your terminal sends **Shift+Space**
 as **Space**, use the stock **Ctrl+Shift+Space** toggle or
 [configure a different help key](contextual-keybinding-help.md#configuration).
 
-When you start a global tab, pane, or session rename from content, a small editing
-cue identifies the target and shows the proposed name. An empty name shows
-`Enter name...`. The cue stays visible even with a collapsed sidebar or hidden
-pane frames and does not take keyboard focus. Enter confirms; your configured
-Esc or Ctrl-C cancellation restores the original name.
+The sidebar **r** action and the stock content shortcuts open the same tab and
+pane rename dialog. In the dialog, press **Enter** to save or **Esc** or
+**Ctrl+c** to cancel. The selected tab or pane keeps its name while you edit.
+Sidebar **r** requires a name. To clear a custom name, open the dialog from
+content, clear the field, and press **Enter**. Adding custom actions to a rename
+mode or remapping its save or cancel keys keeps the content shortcut in the
+inline editor.
+
+When you rename a session from content, a small cue shows the proposed name
+even when the sidebar is collapsed or pane frames are hidden. **Enter** saves
+the name. The stock **Esc** and **Ctrl+c** bindings cancel the session rename.
 
 ## Status and row indicators
 

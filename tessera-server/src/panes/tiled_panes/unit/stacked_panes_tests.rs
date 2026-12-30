@@ -1254,7 +1254,7 @@ impl Pane for MockPane {
     fn invoked_with(&self) -> &Option<Run> {
         unimplemented!()
     }
-    fn set_title(&mut self, _title: String) {
+    fn set_title(&mut self, _title: String, _name_follows_layout: bool) {
         unimplemented!()
     }
     fn current_title(&self) -> String {

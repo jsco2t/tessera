@@ -8,6 +8,7 @@ The full check needs OpenSSH client and server binaries, ss, Linux PTYs,
 and permission to bind disposable loopback and local IPC sockets.
 """
 import argparse
+import base64
 import contextlib
 import errno
 import getpass
@@ -216,7 +217,7 @@ def executable(name, fallback=None):
 
 
 class SshFixture:
-    def __init__(self, stack, root, local, peer):
+    def __init__(self, stack, root, local, peer, legacy_binary=None):
         self.root = root
         root.mkdir(mode=0o700)
         ssh = executable("ssh")
@@ -233,7 +234,7 @@ class SshFixture:
         # Keep the remote configuration and command fixtures off the caller's SSH
         # files. ForceCommand restores the usual remote shell execution semantics
         # after selecting this test workspace and its Tessera binary.
-        self._write_remote_command(peer)
+        self._write_remote_command(peer, legacy_binary)
         with socket.socket() as reservation:
             reservation.bind((LOOPBACK, 0))
             self.port = reservation.getsockname()[1]
@@ -274,7 +275,7 @@ ForceCommand {root / "remote-command"}
         self._write_client_config(ssh, local)
         self.ssh = ssh
 
-    def _write_remote_command(self, peer):
+    def _write_remote_command(self, peer, legacy_binary):
         environment = {variable: peer.env[variable] for variable in
                        ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
                         "XDG_RUNTIME_DIR", "TMPDIR", "TESSERA_CONFIG_FILE",
@@ -282,6 +283,10 @@ ForceCommand {root / "remote-command"}
         bindir = self.root / "peer-bin"
         bindir.mkdir()
         (bindir / "tessera").symlink_to(peer.binary)
+        legacy_bindir = self.root / "legacy-peer-bin"
+        if legacy_binary:
+            legacy_bindir.mkdir()
+            (legacy_bindir / "tessera").symlink_to(legacy_binary)
         empty_bin = self.root / "empty-bin"
         empty_bin.mkdir()
         broken_config = self.root / "bad-config.kdl"
@@ -289,8 +294,10 @@ ForceCommand {root / "remote-command"}
         self.gated_config = self.root / "startup-config.kdl"
         command = self.root / "remote-command"
         command.write_text(f"""#!{sys.executable}
+import base64
 import os
 from pathlib import Path
+import shlex
 import time
 
 root = Path({str(self.root)!r})
@@ -317,6 +324,19 @@ if case == "lost-reply":
             if time.monotonic() >= expires:
                 raise SystemExit("test fixture start gate timed out")
             time.sleep(0.03)
+if "SSH_TTY" in env and (root / "track-identity-attach").exists():
+    request = shlex.split(os.environ["SSH_ORIGINAL_COMMAND"])[-1]
+    with (root / "identity-attaches").open("ab") as requests:
+        requests.write(base64.urlsafe_b64decode(request + "=" * (-len(request) % 4)) + b"\\n")
+    if (root / "hold-identity-attach").exists():
+        (root / "identity-attach-entered").touch()
+        expires = time.monotonic() + 25
+        while (root / "hold-identity-attach").exists():
+            if time.monotonic() >= expires:
+                raise SystemExit("test fixture attach gate timed out")
+            time.sleep(0.03)
+if (root / "use-legacy-peer").exists():
+    env["PATH"] = {str(legacy_bindir) + ":/usr/bin:/bin"!r}
 os.chdir({str(peer.root)!r})
 os.execve("/bin/sh", ["/bin/sh", "-c", os.environ["SSH_ORIGINAL_COMMAND"]], env)
 """)
@@ -685,6 +705,164 @@ def select_tab(client, local, name):
                          for tab in local.tabs(LOCAL_SESSION)))
 
 
+def select_discovered_workspace(client, label, tab=None, pane=None):
+    before = len(client.output)
+    send(client, b"\x00o")
+    expect_text(client, "<F1> all keys", after=before)
+    expect_text(client, label, after=before)
+    send(client, label.encode())
+    expect_text(client, "attach in a new SSH tab", after=before)
+    send(client, b"\x1b[B")
+    if tab:
+        before = len(client.output)
+        send(client, b"\x1b[C")
+        expect_text(client, tab, after=before)
+        send(client, b"\x1b[C")
+    if pane:
+        before = len(client.output)
+        send(client, b"\x1b[C")
+        expect_text(client, pane, after=before)
+        send(client, b"\x1b[C")
+
+
+def verify_discovered_identity(stack, local, peer, fixture, legacy_binary):
+    client = local.terminal(stack, "--session", LOCAL_SESSION)
+    await_workspace(local, LOCAL_SESSION)
+    local.action(LOCAL_SESSION, "rename-tab", "Original workspace")
+    (fixture.root / "track-identity-attach").touch()
+    recorded = fixture.root / "identity-attaches"
+    last_request_count = 0
+
+    def assert_attach(identity, pane):
+        nonlocal last_request_count
+        def observed():
+            requests = recorded.read_text().splitlines() if recorded.exists() else []
+            return requests if len(requests) > last_request_count else None
+        requests = wait_for("one new SSH attach request", observed)
+        assert len(requests) == last_request_count + 1, requests
+        assert json.loads(requests[-1]) == {"AttachById": {"session_id": identity, "pane": pane}}, requests
+        last_request_count += 1
+
+    def return_to_origin(label):
+        select_tab(client, local, "Original workspace")
+        tab = next(tab for tab in local.tabs(LOCAL_SESSION) if tab["name"] == label)
+        local.action(LOCAL_SESSION, "close-tab", "--tab-id", str(tab["tab_id"]))
+
+    for stop_before_attach in (False, True):
+        name = "stopped-selection" if stop_before_attach else "renamed-selection"
+        renamed = f"original-{name}"
+        label = f"{HOST}/{name}"
+        focused_tab = f"focus-{name}"
+        focused_pane = f"pane-{name}"
+        peer.terminal(stack, "--session", name)
+        original_id = await_workspace(peer, name)
+        peer.action(name, "rename-tab", focused_tab)
+        pane = next(pane for pane in peer.panes(name) if not pane["is_plugin"])
+        peer.action(name, "rename-pane", focused_pane,
+                    "--pane-id", f"terminal_{pane['id']}")
+
+        select_discovered_workspace(client, label, focused_tab,
+                                    focused_pane if stop_before_attach else None)
+        gate = fixture.root / "hold-identity-attach"
+        entered = fixture.root / "identity-attach-entered"
+        entered.unlink(missing_ok=True)
+        gate.touch()
+        before = len(client.output)
+        try:
+            send(client, b"\r")
+            wait_for("selected Sessions command reaches the gated SSH peer", entered.exists)
+            peer.action(name, "rename-session", renamed)
+            assert await_workspace(peer, renamed) == original_id
+            if stop_before_attach:
+                peer.cli("kill-session", renamed)
+                wait_for("the selected workspace socket disappears", lambda: not peer.live_socket(original_id))
+            peer.terminal(stack, "--session", name)
+            replacement_id = await_workspace(peer, name)
+            assert original_id != replacement_id, original_id
+        finally:
+            gate.unlink(missing_ok=True)
+
+        if not stop_before_attach:
+            focus_remote_guest(client, after=before)
+            attached = shell_identity(client, fixture.root / "renamed-attach", after=before)
+            assert attached.split()[0] == original_id, (original_id, replacement_id, attached)
+            assert_attach(original_id, {"Terminal": pane["id"]})
+            fixture.relay.disconnect()
+            assert wait_for_held_pane(local, label)["exit_status"] not in (None, 0)
+            if legacy_binary:
+                downgrade = fixture.root / "use-legacy-peer"
+                downgrade.touch()
+                try:
+                    before = len(client.output)
+                    send(client, b"\r")
+                    expect_text(client, "update Tessera on the host", after=before)
+                    assert wait_for_held_pane(local, label)["exit_status"] not in (None, 0)
+                    assert_attach(original_id, {"Terminal": pane["id"]})
+                finally:
+                    downgrade.unlink()
+            peer.cli("kill-session", renamed)
+            wait_for("the originally attached workspace stops", lambda: not peer.live_socket(original_id))
+        else:
+            assert wait_for_held_pane(local, label)["exit_status"] not in (None, 0)
+            expect_text(client, "SSH selection is stale", after=before)
+            assert_attach(original_id, {"Terminal": pane["id"]})
+
+        before = len(client.output)
+        send(client, b"\r")
+        expect_text(client, "SSH selection is stale", after=before)
+        expect_text(client, "refresh", after=before)
+        assert wait_for_held_pane(local, label)["exit_status"] not in (None, 0)
+        assert_attach(original_id, {"Terminal": pane["id"]})
+
+        return_to_origin(label)
+        select_discovered_workspace(client, label)
+        before = len(client.output)
+        send(client, b"\r")
+        focus_remote_guest(client, after=before)
+        attached = shell_identity(client, fixture.root / f"replacement-{name}", after=before)
+        assert attached.split()[0] == replacement_id, (original_id, replacement_id, attached)
+        assert_attach(replacement_id, None)
+        send(client, b"\x04")
+        assert wait_for_held_pane(local, label)["exit_status"] == 0
+        return_to_origin(label)
+
+    request = base64.urlsafe_b64encode(b'"Inventory"').decode().rstrip("=")
+    old_inventory = subprocess.run(
+        [fixture.ssh, "-F", str(fixture.client_config), "-o", "BatchMode=yes", "-T",
+         HOST, "tessera", "ssh-peer", request],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=10,
+    )
+    inventory = json.loads(old_inventory.stdout)["Inventory"]
+    assert not inventory["sessions"], inventory
+    assert any(entry[0] == name for entry in inventory["attention"]), inventory
+
+    if legacy_binary:
+        downgrade = fixture.root / "use-legacy-peer"
+        downgrade.touch()
+        try:
+            before = len(client.output)
+            send(client, b"\x00o")
+            expect_text(client, "<F1> all keys", after=before)
+            send(client, b"\x05")
+            expect_text(client, "updated Tessera", after=before)
+            send(client, b"\x05")
+            before = len(client.output)
+            send(client, label.encode())
+            expect_text(client, "attach in a new SSH tab", after=before)
+            before = len(client.output)
+            send(client, b"\r")
+            expect_text(client, "SSH attach needs an ID", after=before)
+            assert all(tab["name"] != label for tab in local.tabs(LOCAL_SESSION))
+            assert len(recorded.read_text().splitlines()) == last_request_count
+
+            manual = local.terminal(stack, "attach", session_url(name))
+            attached = shell_identity(manual, fixture.root / "legacy-manual-attach")
+            assert attached.split()[0] == replacement_id, (replacement_id, attached)
+            detached(manual)
+        finally:
+            downgrade.unlink()
+
+
 def verify_manager(stack, local, peer, fixture):
     client = local.terminal(stack, "--session", LOCAL_SESSION)
     await_workspace(local, LOCAL_SESSION)
@@ -805,11 +983,15 @@ def verify_no_http(local, peer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", default="target/debug/tessera", type=Path)
+    parser.add_argument("--legacy-binary", type=Path,
+                        help="test held retries against a peer predating identity-aware discovery")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--registry-only", action="store_true",
                        help="exercise alias registration without starting an SSH server")
     modes.add_argument("--fixture-only", action="store_true",
                        help="exercise the isolated SSH server and transport without Tessera's remote CLI")
+    modes.add_argument("--identity-only", action="store_true",
+                       help="exercise discovered Sessions attach and held retry over disposable SSH")
     args = parser.parse_args()
     binary = args.binary.resolve()
     with tempfile.TemporaryDirectory(prefix="tessera-ssh-") as scratch:
@@ -818,17 +1000,28 @@ def main():
         if not args.fixture_only:
             verify_registry(local)
             print("PASS: persisted SSH alias registration and listing")
+            invalid_local_attach = local.cli(
+                "attach", "local-only",
+                "--remote-session-id", "0123456789ab", check=False,
+            )
+            assert invalid_local_attach.returncode == 2, invalid_local_attach
+            assert "Remote attach options require an SSH target." in invalid_local_attach.stderr
         if args.registry_only:
             return
         peer = Workspace(root / "peer", binary, remote_peer=True)
         with contextlib.ExitStack() as stack:
-            fixture = SshFixture(stack, root / "ssh", local, peer)
+            legacy_binary = args.legacy_binary.resolve() if args.legacy_binary else None
+            fixture = SshFixture(stack, root / "ssh", local, peer, legacy_binary)
             fixture.verify()
             print("PASS: isolated loopback OpenSSH with verified host and user keys", flush=True)
             if args.fixture_only:
                 return
             stack.callback(local.stop)
             stack.callback(peer.stop)
+            if args.identity_only:
+                verify_discovered_identity(stack, local, peer, fixture, legacy_binary)
+                print("PASS: discovered SSH attach, stale held retry and deliberate reselection", flush=True)
+                return
             verify_cli(stack, local, peer, fixture)
             print("PASS: exact SSH attach, create, forced disconnect and same-pane retry", flush=True)
             verify_session_switch(stack, local, peer, fixture)

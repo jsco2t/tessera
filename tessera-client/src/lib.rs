@@ -21,13 +21,18 @@ mod stdin_handler;
 #[cfg(windows)]
 mod stdin_handler_windows;
 mod terminal_title;
+mod worktree_handoff;
+pub use worktree_handoff::run_until as run_worktree_handoff_step;
 
 use log::info;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 use tessera_utils::errors::FatalError;
+use tessera_utils::worktrees::WorktreeHandoffDeadline;
 
 pub use server_launch::{launch_style, spawn_server, spawn_server_with, LaunchStyle, ServerLaunch};
 
@@ -141,7 +146,9 @@ impl From<ServerToClientMsg> for ClientInstruction {
             ServerToClientMsg::Exit { exit_reason } => ClientInstruction::Exit(exit_reason),
             ServerToClientMsg::Render { content } => ClientInstruction::Render(content),
             ServerToClientMsg::UnblockInputThread => ClientInstruction::UnblockInputThread,
-            ServerToClientMsg::Connected => ClientInstruction::Connected,
+            ServerToClientMsg::Connected | ServerToClientMsg::ConnectedWithHostPaste => {
+                ClientInstruction::Connected
+            },
             ServerToClientMsg::Log { lines } => ClientInstruction::Log(lines),
             ServerToClientMsg::LogError { lines } => ClientInstruction::LogError(lines),
             ServerToClientMsg::SwitchSession { connect_to_session } => {
@@ -336,6 +343,23 @@ pub fn exit_after_managed_startup_error(
     exit_after_startup_error(teardown, format!("Cannot open managed worktree: {error}"));
 }
 
+pub fn exit_after_worktree_handoff_error(
+    os_input: &dyn ClientOsApi,
+    options: &Options,
+    error: String,
+) -> ! {
+    exit_after_managed_startup_error(
+        os_input,
+        options,
+        true,
+        format!(
+            "{}. If the checkout is ready, return to the source session, open Git worktrees, \
+             and press Enter on the worktree to retry.",
+            error.trim_end_matches('.'),
+        ),
+    );
+}
+
 fn spawn_server_error_message(e: io::Error) -> String {
     format!(
         "Error: failed to start the {} server process:\n\n\
@@ -418,15 +442,27 @@ fn resolve_ipc_pipe(name: &str, teardown: Option<TerminalTeardown>) -> PathBuf {
 
 /// Resolve managed intent without weakening it to an ordinary session request.
 pub fn managed_worktree_endpoint(id: &str) -> Result<PathBuf, String> {
-    ready_managed_worktree(id)?;
+    ready_managed_worktree(id, None)?;
     Ok(tessera_utils::consts::session_id_socket_path(id))
 }
 
-fn ready_managed_worktree(id: &str) -> Result<tessera_utils::worktrees::WorktreeSession, String> {
+fn managed_worktree_endpoint_until(id: &str, deadline: Instant) -> Result<PathBuf, String> {
+    ready_managed_worktree(id, Some(deadline))?;
+    Ok(tessera_utils::consts::session_id_socket_path(id))
+}
+
+fn ready_managed_worktree(
+    id: &str,
+    deadline: Option<Instant>,
+) -> Result<tessera_utils::worktrees::WorktreeSession, String> {
     if !tessera_utils::data::session_management_id_is_valid(id) {
         return Err("Invalid managed worktree identity".into());
     }
-    tessera_utils::worktrees::WorktreeStore::open_default()?.ready_for_open(id)
+    let store = tessera_utils::worktrees::WorktreeStore::open_default()?;
+    match deadline {
+        Some(deadline) => store.ready_for_open_until(id, deadline),
+        None => store.ready_for_open(id),
+    }
 }
 
 fn endpoint_has_managed_identity(endpoint: &Path) -> Result<bool, String> {
@@ -440,11 +476,19 @@ pub fn managed_worktree_connection(
     target: &ConnectToSession,
     options: &Options,
 ) -> Result<ClientInfo, String> {
+    managed_worktree_connection_with_deadline(target, options, None)
+}
+
+fn managed_worktree_connection_with_deadline(
+    target: &ConnectToSession,
+    options: &Options,
+    deadline: Option<Instant>,
+) -> Result<ClientInfo, String> {
     let id = target
         .managed_worktree_id
         .as_deref()
         .ok_or("Missing exact managed worktree identity")?;
-    let record = ready_managed_worktree(id)?;
+    let record = ready_managed_worktree(id, deadline)?;
     let endpoint = tessera_utils::consts::session_id_socket_path(id);
     let name = tessera_utils::session_index::session_name_for_id(id).unwrap_or(record.name);
     if tessera_utils::consts::ipc_connect(&endpoint).is_ok() {
@@ -578,13 +622,19 @@ pub fn first_message(
                 })
         }
     };
+    // The running server already has its config and layout. Avoid touching
+    // startup files while attaching, including during automatic recovery.
+    let config_file_path = match info {
+        ClientInfo::New(..) | ClientInfo::Resurrect(..) => Config::config_file_path(cli_args),
+        ClientInfo::Attach(..) | ClientInfo::Watch(..) => None,
+    };
     let assets = |configuration_options: &Options,
                   layout: Option<LayoutInfo>,
                   force_run_layout_commands: bool,
                   cwd: Option<PathBuf>,
                   initial_panes: Option<Vec<CommandOrPlugin>>| {
         CliAssets {
-            config_file_path: Config::config_file_path(cli_args),
+            config_file_path,
             config_dir: cli_args.config_dir.clone(),
             should_ignore_config: cli_args.is_setup_clean(),
             configuration_options: Some(configuration_options.clone()),
@@ -604,13 +654,7 @@ pub fn first_message(
     match info {
         ClientInfo::Attach(_name, attach_options) => Handshake {
             message: ClientToServerMsg::AttachClient {
-                cli_assets: assets(
-                    attach_options,
-                    layout_from_cli_args(attach_options),
-                    false,
-                    None,
-                    None,
-                ),
+                cli_assets: assets(attach_options, None, false, None, None),
                 tab_position_to_focus,
                 pane_to_focus: pane_id_to_focus.map(|(pane_id, is_plugin)| {
                     tessera_utils::ipc::PaneReference { pane_id, is_plugin }
@@ -682,35 +726,63 @@ pub fn start_client(
 /// Retain this history across explicit local session switches in the same client process.
 pub fn start_client_with_history(
     os_input: Box<dyn ClientOsApi>,
+    cli_args: CliArgs,
+    config: Config,
+    config_options: Options,
+    info: ClientInfo,
+    startup: ClientStartup,
+    history: &mut previous_session::ReconnectHistory,
+) -> Option<ConnectToSession> {
+    start_client_with_history_and_deadline(
+        os_input,
+        cli_args,
+        config,
+        config_options,
+        info,
+        startup,
+        (history, None),
+    )
+}
+
+/// Continue a managed handoff using the deadline established before client setup.
+pub fn start_client_with_history_and_deadline(
+    os_input: Box<dyn ClientOsApi>,
     mut cli_args: CliArgs,
     config: Config,
     config_options: Options,
     mut info: ClientInfo,
     mut startup: ClientStartup,
-    history: &mut previous_session::ReconnectHistory,
+    (history, handoff_deadline): (
+        &mut previous_session::ReconnectHistory,
+        Option<WorktreeHandoffDeadline>,
+    ),
 ) -> Option<ConnectToSession> {
-    if let Some(id) = &cli_args.managed_worktree_id {
+    let mut managed_handoff = if let Some(id) = &cli_args.managed_worktree_id {
         let layout = match &info {
             ClientInfo::New(_, layout, _, _) => layout.clone(),
             _ => None,
         };
-        info = managed_worktree_connection(
-            &ConnectToSession {
+        let deadline = handoff_deadline.unwrap_or_else(|| {
+            WorktreeHandoffDeadline::start().unwrap_or_else(|error| {
+                exit_after_worktree_handoff_error(&*os_input, &config_options, error.to_string())
+            })
+        });
+        info = worktree_handoff::validate(
+            ConnectToSession {
                 managed_worktree_id: Some(id.clone()),
                 layout,
                 ..Default::default()
             },
-            &config_options,
+            config_options.clone(),
+            deadline,
         )
         .unwrap_or_else(|error| {
-            exit_after_managed_startup_error(
-                &*os_input,
-                &config_options,
-                startup.is_a_reconnect,
-                error,
-            )
+            exit_after_worktree_handoff_error(&*os_input, &config_options, error)
         });
-    }
+        Some(deadline)
+    } else {
+        None
+    };
     let mut automatic = None;
     let mut recovery_origin = None;
     loop {
@@ -723,9 +795,9 @@ pub fn start_client_with_history(
             config_options.clone(),
             info,
             startup,
-            (history, automatic.as_ref()),
+            (history, automatic.as_ref(), managed_handoff.take()),
         );
-        let destination = match next {
+        let recovered = match next {
             ClientRunExit::Finished(manual) => return manual.map(|request| *request),
             ClientRunExit::Recover(destination) => {
                 recovery_origin = Some((from, previous_context));
@@ -733,6 +805,7 @@ pub fn start_client_with_history(
             },
             ClientRunExit::RetryRecovery(destination) => destination,
         };
+        let destination = &recovered.destination;
         let (from, previous_context) = recovery_origin.as_ref().expect("missing recovery origin");
         cli_args.managed_worktree_id = destination.managed_worktree_id.clone();
         info = ClientInfo::Attach(destination.name.clone(), config_options.clone());
@@ -750,14 +823,14 @@ pub fn start_client_with_history(
             is_a_reconnect: true,
             start_detached_and_exit: false,
         };
-        automatic = Some(destination);
+        automatic = Some(recovered);
     }
 }
 
 enum ClientRunExit {
     Finished(Option<Box<ConnectToSession>>),
-    Recover(previous_session::Destination),
-    RetryRecovery(previous_session::Destination),
+    Recover(previous_session::RecoveryTarget),
+    RetryRecovery(previous_session::RecoveryTarget),
 }
 
 fn start_client_once(
@@ -769,20 +842,16 @@ fn start_client_once(
     startup: ClientStartup,
     recovery: (
         &mut previous_session::ReconnectHistory,
-        Option<&previous_session::Destination>,
+        Option<&previous_session::RecoveryTarget>,
+        Option<WorktreeHandoffDeadline>,
     ),
 ) -> ClientRunExit {
-    let (history, automatic) = recovery;
+    let (history, automatic, managed_handoff) = recovery;
     let ClientStartup {
         focus,
         is_a_reconnect,
         start_detached_and_exit,
     } = startup;
-    let SessionFocus {
-        tab_position_to_focus,
-        pane_id_to_focus,
-        switch_context,
-    } = focus;
     if start_detached_and_exit {
         start_server_detached(os_input, cli_args, config, config_options, info);
         return ClientRunExit::Finished(None);
@@ -857,46 +926,61 @@ fn start_client_once(
     let Handshake {
         message: first_msg,
         starts_server,
-    } = first_message(
-        &info,
-        &cli_args,
-        &config_options,
-        full_screen_ws,
-        host_terminal_env(),
-        crate::SessionFocus {
-            tab_position_to_focus,
-            pane_id_to_focus,
-            switch_context,
-        },
-    );
+    } = if let Some(deadline) = managed_handoff {
+        let args = cli_args.clone();
+        let options = config_options.clone();
+        worktree_handoff::run_until(deadline, move || {
+            first_message(
+                &info,
+                &args,
+                &options,
+                full_screen_ws,
+                host_terminal_env(),
+                focus,
+            )
+        })
+        .unwrap_or_else(|error| {
+            exit_after_worktree_handoff_error(&*os_input, &config_options, error.to_string())
+        })
+    } else {
+        first_message(
+            &info,
+            &cli_args,
+            &config_options,
+            full_screen_ws,
+            host_terminal_env(),
+            focus,
+        )
+    };
 
     envs::set_session_name(own_session_name.clone());
     os_input.update_session_name(own_session_name.clone());
     // A session we start gets a freshly registered id; an existing one is resolved by name.
-    let ipc_pipe = if let Some(destination) = automatic {
-        if previous_session::resolve_available(destination).is_none() {
-            if let Some(older) = history.next_available(previous_session::resolve_available) {
+    let ipc_pipe = if let Some(target) = automatic {
+        if !target.is_available() {
+            if let Some(older) = history.retry_recovery(target.deadline) {
                 return ClientRunExit::RetryRecovery(older);
             }
-            exit_after_startup_error(
-                Some(terminal_teardown),
-                "The previous session is no longer available".to_owned(),
-            );
+            os_input.disable_mouse().non_fatal();
+            os_input.restore_console_mode();
+            let message = if Instant::now() >= target.deadline {
+                "Automatic recovery did not become usable within five seconds"
+            } else {
+                "The previous session is no longer available"
+            };
+            exit_after_startup_error(Some(terminal_teardown), message.to_owned());
         }
-        destination.endpoint.clone()
+        target.destination.endpoint.clone()
     } else if let Some(id) = cli_args.ssh_session_id.as_deref() {
         tessera_utils::consts::session_id_socket_path(id)
     } else if let Some(id) = cli_args.managed_worktree_id.as_deref() {
-        match managed_worktree_endpoint(id) {
-            Ok(path) => {
-                prepare_sock_dir(Some(terminal_teardown));
-                check_ipc_pipe_length(&path);
-                path
-            },
-            Err(error) => {
-                exit_after_managed_startup_error(&*os_input, &config_options, true, error)
-            },
+        // The source is already using this socket directory and handoff
+        // validation checked custody for this exact ID.
+        let path = tessera_utils::consts::session_id_socket_path(id);
+        if let Some(error) = ipc_pipe_length_error(&path) {
+            exit_after_worktree_handoff_error(&*os_input, &config_options, error);
         }
+        path
     } else if starts_server {
         create_ipc_pipe(&own_session_name, Some(terminal_teardown))
     } else {
@@ -908,7 +992,7 @@ fn start_client_once(
             || endpoint_has_managed_identity(&ipc_pipe).unwrap_or_else(|error| {
                 exit_after_managed_startup_error(&*os_input, &config_options, true, error)
             }));
-    if starts_server {
+    if starts_server && managed_handoff.is_none() {
         if let Err(e) = os_input.spawn_server(&ipc_pipe, cli_args.debug) {
             if starts_managed_server {
                 exit_after_managed_startup_error(
@@ -922,7 +1006,64 @@ fn start_client_once(
         }
     }
 
-    let connection = if automatic.is_some() {
+    let stdin_ansi_parser = Arc::new(Mutex::new(StdinAnsiParser::new()));
+    let mut attachment_deadline = automatic.map(|target| {
+        let os_input = os_input.clone();
+        let stdin_ansi_parser = stdin_ansi_parser.clone();
+        previous_session::AttachmentDeadline::start(target.deadline, move || {
+            // Another thread may hold the IPC sender in write_all. Restore the
+            // controlling terminal and exit without waiting for that connection.
+            quiet_host_input(
+                &*os_input,
+                &stdin_ansi_parser,
+                !explicitly_disable_kitty_keyboard_protocol,
+                EXIT_DRAIN_TIMEOUT,
+            );
+            let _ = os_input.unset_raw_mode();
+            os_input.restore_console_mode();
+            exit_after_startup_error(
+                Some(terminal_teardown),
+                "Automatic recovery did not become usable within five seconds".to_owned(),
+            );
+        })
+    });
+    let mut pending_handoff = None;
+    let first_msg = if let Some(deadline) = managed_handoff {
+        let timeout_os_input = os_input.clone();
+        let timeout_parser = stdin_ansi_parser.clone();
+        let timeout_options = config_options.clone();
+        let pending = worktree_handoff::connect(
+            os_input.clone(),
+            &ipc_pipe,
+            starts_server,
+            cli_args.debug,
+            first_msg,
+            deadline,
+            move || {
+                quiet_host_input(
+                    &*timeout_os_input,
+                    &timeout_parser,
+                    !explicitly_disable_kitty_keyboard_protocol,
+                    EXIT_DRAIN_TIMEOUT,
+                );
+                exit_after_worktree_handoff_error(
+                    &*timeout_os_input,
+                    &timeout_options,
+                    "Worktree handoff timed out before the first render".to_owned(),
+                );
+            },
+        )
+        .unwrap_or_else(|error| {
+            exit_after_worktree_handoff_error(&*os_input, &config_options, error.to_string());
+        });
+        pending_handoff = Some(pending);
+        None
+    } else {
+        Some(first_msg)
+    };
+    let connection = if managed_handoff.is_some() {
+        Ok(())
+    } else if automatic.is_some() {
         os_input.connect_to_running_server(&ipc_pipe)
     } else if starts_managed_server {
         os_input.connect_to_managed_server(&ipc_pipe)
@@ -932,14 +1073,17 @@ fn start_client_once(
         os_input.connect_to_server(&ipc_pipe)
     };
     if let Err(error) = connection {
-        if automatic.is_some()
-            && matches!(
+        // Do not let a watchdog exit the process while the next candidate's
+        // Git query still needs to be stopped and reaped.
+        attachment_deadline.take();
+        if let Some(target) = automatic {
+            if matches!(
                 error.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            )
-        {
-            if let Some(older) = history.next_available(previous_session::resolve_available) {
-                return ClientRunExit::RetryRecovery(older);
+            ) {
+                if let Some(older) = history.retry_recovery(target.deadline) {
+                    return ClientRunExit::RetryRecovery(older);
+                }
             }
         }
         if automatic.is_none() && (starts_managed_server || cli_args.managed_worktree_id.is_some())
@@ -953,28 +1097,9 @@ fn start_client_once(
         }
         exit_after_startup_error(Some(terminal_teardown), connect_error_message(error));
     }
-    let stdin_ansi_parser = Arc::new(Mutex::new(StdinAnsiParser::new()));
-    let mut attachment_deadline = automatic.map(|_| {
-        let os_input = os_input.clone();
-        let stdin_ansi_parser = stdin_ansi_parser.clone();
-        previous_session::AttachmentDeadline::start(move || {
-            // Another thread may hold the IPC sender in write_all. Restore the
-            // controlling terminal and exit without waiting for that connection.
-            quiet_host_input(
-                &*os_input,
-                &stdin_ansi_parser,
-                !explicitly_disable_kitty_keyboard_protocol,
-                EXIT_DRAIN_TIMEOUT,
-            );
-            let _ = os_input.unset_raw_mode();
-            os_input.restore_console_mode();
-            exit_after_startup_error(
-                Some(terminal_teardown),
-                "Automatic attachment did not become usable within five seconds".to_owned(),
-            );
-        })
-    });
-    os_input.send_to_server(first_msg);
+    if let Some(first_msg) = first_msg {
+        os_input.send_to_server(first_msg);
+    }
 
     let mut command_is_executing = CommandIsExecuting::new();
 
@@ -1073,6 +1198,7 @@ fn start_client_once(
     // cancellation implicit. Spawn site: the
     // `ClientInstruction::ForwardQueryToHost` handler below.
 
+    let server_routes_host_paste = Arc::new(AtomicBool::new(false));
     let _input_thread = thread::Builder::new()
         .name("input_handler".to_string())
         .spawn({
@@ -1082,6 +1208,7 @@ fn start_client_once(
             let default_mode = config_options.default_mode.unwrap_or_default();
             let nested_reannounce = nested_reannounce.clone();
             let exit_intent = exit_intent.clone();
+            let server_routes_host_paste = server_routes_host_paste.clone();
             move || {
                 input_loop(
                     os_input,
@@ -1090,6 +1217,7 @@ fn start_client_once(
                         config,
                         options: config_options,
                         mode: default_mode,
+                        server_routes_host_paste,
                     },
                     command_is_executing,
                     send_client_instructions,
@@ -1155,6 +1283,9 @@ fn start_client_once(
                         err_ctx.update_thread_ctx();
                         if let ServerToClientMsg::Exit { .. } = instruction {
                             should_break = true;
+                        }
+                        if let ServerToClientMsg::ConnectedWithHostPaste = instruction {
+                            server_routes_host_paste.store(true, Ordering::Relaxed);
                         }
                         send_client_instructions.send(instruction.into()).unwrap();
                         if should_break {
@@ -1232,6 +1363,13 @@ fn start_client_once(
 
         match client_instruction {
             ClientInstruction::Exit(reason) => {
+                if let Some(pending) = pending_handoff.take() {
+                    drop(pending);
+                    handle_error(
+                        format!("The worktree session ended before attaching: {reason}"),
+                        outer_grapheme_cluster_mode.is_enabled(),
+                    );
+                }
                 os_input.send_to_server(ClientToServerMsg::ClientExited);
 
                 if cli_args.ssh_client && !usable_attachment {
@@ -1250,23 +1388,16 @@ fn start_client_once(
                         ExitReason::Normal | ExitReason::Disconnect | ExitReason::ForceDetached
                     )
                 {
-                    automatic_destination = history.recover(
-                        &ipc_pipe,
-                        usable_attachment,
-                        previous_session::resolve_available,
-                    );
+                    automatic_destination = history.begin_recovery(&ipc_pipe, usable_attachment);
                 }
                 exit_msg = reason.to_string();
                 break;
             },
             ClientInstruction::TransportDisconnected => {
+                drop(pending_handoff.take());
                 let message = "Lost connection to the Tessera server";
                 if reconnect_enabled {
-                    automatic_destination = history.recover(
-                        &ipc_pipe,
-                        usable_attachment,
-                        previous_session::resolve_available,
-                    );
+                    automatic_destination = history.begin_recovery(&ipc_pipe, usable_attachment);
                 }
                 if automatic_destination.is_none() {
                     handle_error(message.to_owned(), outer_grapheme_cluster_mode.is_enabled());
@@ -1275,11 +1406,17 @@ fn start_client_once(
                 break;
             },
             ClientInstruction::Error(backtrace) => {
+                drop(pending_handoff.take());
                 handle_error(backtrace, outer_grapheme_cluster_mode.is_enabled());
             },
             ClientInstruction::Render(output) => {
                 if !usable_attachment {
-                    attachment_deadline.take();
+                    if let Some(deadline) = attachment_deadline.take() {
+                        deadline.finish_on_render();
+                    }
+                    if let Some(pending) = pending_handoff.take() {
+                        pending.finish_on_render();
+                    }
                     usable_attachment = true;
                     history
                         .intent

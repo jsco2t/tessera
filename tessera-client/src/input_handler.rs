@@ -1,4 +1,9 @@
 //! Main input logic.
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
 use crate::{
     nested_reannounce::NestedReannounce, os_input_output::ClientOsApi,
     stdin_ansi_parser::AnsiStdinInstruction, ClientId, ClientInstruction, CommandIsExecuting,
@@ -28,6 +33,7 @@ use tessera_utils::{
 struct InputHandler {
     /// The current input mode
     mode: InputMode,
+    server_routes_host_paste: Arc<AtomicBool>,
     os_input: Box<dyn ClientOsApi>,
     config: Config,
     options: Options,
@@ -39,6 +45,36 @@ struct InputHandler {
     mouse_mode_active: bool,
     nested_reannounce: NestedReannounce,
     exit_intent: std::sync::Arc<crate::previous_session::ClientExitIntent>,
+}
+
+fn paste_actions(chars: String, mode: InputMode, server_routes_host_paste: bool) -> Vec<Action> {
+    if server_routes_host_paste {
+        return vec![Action::Paste {
+            chars,
+            pane_id: None,
+        }];
+    }
+
+    // Older servers treat Paste as a direct terminal write. Use their existing
+    // input actions so inline editors still receive the selection.
+    let input = chars.into_bytes();
+    match mode {
+        InputMode::Normal | InputMode::Locked => {
+            [b"\x1b[200~".to_vec(), input, b"\x1b[201~".to_vec()]
+                .into_iter()
+                .map(|bytes| Action::Write {
+                    key_with_modifier: None,
+                    bytes,
+                    is_kitty_keyboard_protocol: false,
+                })
+                .collect()
+        },
+        InputMode::EnterSearch => vec![Action::SearchInput { input }],
+        InputMode::RenameTab => vec![Action::TabNameInput { input }],
+        InputMode::RenamePane => vec![Action::PaneNameInput { input }],
+        InputMode::RenameSession => vec![Action::SessionNameInput { input }],
+        _ => vec![],
+    }
 }
 
 fn termwiz_mouse_convert(original_event: &mut MouseEvent, event: &TermwizMouseEvent) {
@@ -144,9 +180,11 @@ impl InputHandler {
             options,
             mode,
             exit_intent,
+            server_routes_host_paste,
         } = settings;
         InputHandler {
             mode,
+            server_routes_host_paste,
             os_input,
             config,
             options,
@@ -166,8 +204,6 @@ impl InputHandler {
     fn handle_input(&mut self) {
         let mut err_ctx = OPENCALLS.with(|ctx| *ctx.borrow());
         err_ctx.add_call(ContextType::StdinHandler);
-        let bracketed_paste_start = vec![27, 91, 50, 48, 48, 126]; // \u{1b}[200~
-        let bracketed_paste_end = vec![27, 91, 50, 48, 49, 126]; // \u{1b}[201~
         if self.options.mouse_mode.unwrap_or(true) {
             self.os_input.enable_mouse().non_fatal();
             self.mouse_mode_active = true;
@@ -201,64 +237,12 @@ impl InputHandler {
                                 ClientToServerMsg::HostTerminalFocusChanged { focused: false },
                             );
                         },
-                        InputEvent::Paste(pasted_text) => {
-                            if self.mode == InputMode::Normal || self.mode == InputMode::Locked {
-                                self.dispatch_action(
-                                    Action::Write {
-                                        key_with_modifier: None,
-                                        bytes: bracketed_paste_start.clone(),
-                                        is_kitty_keyboard_protocol: false,
-                                    },
-                                    None,
-                                );
-                                self.dispatch_action(
-                                    Action::Write {
-                                        key_with_modifier: None,
-                                        bytes: pasted_text.as_bytes().to_vec(),
-                                        is_kitty_keyboard_protocol: false,
-                                    },
-                                    None,
-                                );
-                                self.dispatch_action(
-                                    Action::Write {
-                                        key_with_modifier: None,
-                                        bytes: bracketed_paste_end.clone(),
-                                        is_kitty_keyboard_protocol: false,
-                                    },
-                                    None,
-                                );
-                            }
-                            if self.mode == InputMode::EnterSearch {
-                                self.dispatch_action(
-                                    Action::SearchInput {
-                                        input: pasted_text.as_bytes().to_vec(),
-                                    },
-                                    None,
-                                );
-                            }
-                            if self.mode == InputMode::RenameTab {
-                                self.dispatch_action(
-                                    Action::TabNameInput {
-                                        input: pasted_text.as_bytes().to_vec(),
-                                    },
-                                    None,
-                                );
-                            }
-                            if self.mode == InputMode::RenamePane {
-                                self.dispatch_action(
-                                    Action::PaneNameInput {
-                                        input: pasted_text.as_bytes().to_vec(),
-                                    },
-                                    None,
-                                );
-                            }
-                            if self.mode == InputMode::RenameSession {
-                                self.dispatch_action(
-                                    Action::SessionNameInput {
-                                        input: pasted_text.as_bytes().to_vec(),
-                                    },
-                                    None,
-                                );
+                        InputEvent::Paste(chars) => {
+                            let server_routes_host_paste =
+                                self.server_routes_host_paste.load(Ordering::Relaxed);
+                            for action in paste_actions(chars, self.mode, server_routes_host_paste)
+                            {
+                                self.dispatch_action(action, None);
                             }
                         },
                         _ => {},
@@ -554,21 +538,10 @@ pub(crate) fn input_loop(
     receive_input_instructions: Receiver<(InputInstruction, ErrorContext)>,
     nested_reannounce: NestedReannounce,
 ) {
-    let InputHandlerSettings {
-        config,
-        options,
-        mode: default_mode,
-        exit_intent,
-    } = settings;
     InputHandler::new(
         os_input,
         command_is_executing,
-        crate::input_handler::InputHandlerSettings {
-            config,
-            options,
-            mode: default_mode,
-            exit_intent,
-        },
+        settings,
         send_client_instructions,
         receive_input_instructions,
         nested_reannounce,
@@ -578,7 +551,39 @@ pub(crate) fn input_loop(
 
 pub struct InputHandlerSettings {
     pub(crate) exit_intent: std::sync::Arc<crate::previous_session::ClientExitIntent>,
+    pub(crate) server_routes_host_paste: Arc<AtomicBool>,
     pub config: Config,
     pub options: Options,
     pub mode: InputMode,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_keeps_the_legacy_wire_actions_until_the_server_advertises_support() {
+        let text = "new title";
+        let actions = paste_actions(text.to_owned(), InputMode::Normal, false);
+        let fragments = [
+            b"\x1b[200~".as_slice(),
+            text.as_bytes(),
+            b"\x1b[201~".as_slice(),
+        ];
+        assert_eq!(actions.len(), fragments.len());
+        for (action, fragment) in actions.iter().zip(fragments) {
+            assert!(
+                matches!(action, Action::Write { key_with_modifier: None, bytes, .. } if bytes == fragment)
+            );
+        }
+        assert!(matches!(
+            &paste_actions(text.to_owned(), InputMode::RenameTab, false)[..],
+            [Action::TabNameInput { input }] if input == text.as_bytes()
+        ));
+        assert!(paste_actions(text.to_owned(), InputMode::Pane, false).is_empty());
+        assert!(matches!(
+            &paste_actions(text.to_owned(), InputMode::RenameTab, true)[..],
+            [Action::Paste { chars, pane_id: None }] if chars == text
+        ));
+    }
 }

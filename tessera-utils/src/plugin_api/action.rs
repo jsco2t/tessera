@@ -3779,6 +3779,7 @@ impl TryFrom<ProtobufFloatingPaneLayout> for FloatingPaneLayout {
         let run = protobuf.run.map(|r| r.try_into()).transpose()?;
         Ok(FloatingPaneLayout {
             name: protobuf.name,
+            is_automatic_onboarding: false,
             name_follows_layout: protobuf.name_follows_layout,
             height,
             width,

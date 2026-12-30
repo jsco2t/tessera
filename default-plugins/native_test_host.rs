@@ -11,9 +11,9 @@ impl Host for TestHost {
             commands.lock().unwrap().push(command.clone());
         }
         match command {
-            PluginCommand::ListRelatedWorktreeSessions | PluginCommand::ListWorktreeSessions => {
-                HostResponse::Worktrees(Ok(vec![]))
-            },
+            PluginCommand::ListRelatedWorktreeSessions
+            | PluginCommand::ListRelatedWorktreeRecords
+            | PluginCommand::ListWorktreeSessions => HostResponse::Worktrees(Ok(vec![])),
             PluginCommand::PrepareWorktreeSession { .. }
             | PluginCommand::CreateWorktreeSession { .. } => HostResponse::Worktree(Err(
                 "Start a session in a Git repository and create a worktree with n.".into(),

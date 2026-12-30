@@ -96,6 +96,13 @@ Use `tessera watch tessera-demo` for a read-only view. See
 | Return to a different session after a connection loss | Enable `reconnect_to_previous_session`. If you used another available local session in the same client, Tessera can switch to it. See [Return to a previous session](../session-reconnection.md). |
 | Restore a session that ended | Attach to its saved entry. Tessera restores a saved layout and starts new processes. Save work inside your programs before you end the session. |
 
+Tessera closes a tab when its last selectable content pane closes, even after
+you detach. A command pane held open at its exit status still counts as content.
+The sidebar and automatically opened startup panels do not keep a tab open.
+Other tabs continue to run. When the last tab closes, the session stops and
+disappears from the running list, even if a watcher is still connected.
+Automatically opened startup panels are left out of saved layouts.
+
 To find saved sessions, run `tessera list-sessions`. A saved session that stopped
 shows `EXITED`. Run `tessera attach tessera-demo` if that is the saved session
 name. Tessera can wait for **Enter** before it runs a saved command. Check the

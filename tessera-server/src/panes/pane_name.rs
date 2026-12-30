@@ -1,7 +1,14 @@
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameSource {
+    Explicit,
+    Generated,
+    Layout,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct PaneName {
     value: String,
-    follows_layout: bool,
+    source: NameSource,
     was_edited: bool,
 }
 
@@ -9,7 +16,7 @@ impl PaneName {
     pub(super) fn explicit(value: String) -> Self {
         Self {
             value,
-            follows_layout: false,
+            source: NameSource::Explicit,
             was_edited: false,
         }
     }
@@ -17,29 +24,39 @@ impl PaneName {
     pub(super) fn generated(value: &str) -> Self {
         Self {
             value: value.to_owned(),
-            follows_layout: true,
+            source: NameSource::Generated,
             was_edited: false,
         }
     }
 
     pub(super) fn follows_layout(&self) -> bool {
-        self.follows_layout
+        matches!(self.source, NameSource::Generated | NameSource::Layout)
+    }
+
+    pub(super) fn is_generated(&self) -> bool {
+        self.source == NameSource::Generated
     }
 
     pub(super) fn was_edited(&self) -> bool {
         self.was_edited
     }
 
-    pub(super) fn update_from_layout(&mut self, title: &str) -> bool {
-        if self.follows_layout {
-            self.value.clear();
-            self.value.push_str(title);
+    pub(super) fn update_from_layout(&mut self, title: &str, is_generated: bool) -> bool {
+        if !self.follows_layout() {
+            return false;
         }
-        self.follows_layout
+        self.value.clear();
+        self.value.push_str(title);
+        self.source = if is_generated {
+            NameSource::Generated
+        } else {
+            NameSource::Layout
+        };
+        true
     }
 
     pub(super) fn edit(&mut self, input: &str) {
-        self.follows_layout = false;
+        self.source = NameSource::Explicit;
         self.was_edited = true;
         match input {
             "\0" => self.value.clear(),
@@ -55,7 +72,7 @@ impl PaneName {
             value: tessera_utils::shared::clean_string_from_control_and_linebreak(
                 &String::from_utf8_lossy(input),
             ),
-            follows_layout: false,
+            source: NameSource::Explicit,
             was_edited: true,
         }
     }

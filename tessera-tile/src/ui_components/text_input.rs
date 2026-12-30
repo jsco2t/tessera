@@ -296,6 +296,17 @@ impl TextInput {
         self.cursor_position += 1;
     }
 
+    pub fn insert_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.break_coalescing();
+        self.save_undo_state();
+        let byte_index = self.char_index_to_byte_index(self.cursor_position);
+        self.buffer.insert_str(byte_index, text);
+        self.cursor_position += text.chars().count();
+    }
+
     pub fn backspace(&mut self) {
         if self.cursor_position > 0 {
             self.break_coalescing();

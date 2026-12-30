@@ -28,6 +28,7 @@ pub enum HostResponse {
     Worktree(Result<crate::worktrees::WorktreeSession, String>),
     Worktrees(Result<Vec<crate::worktrees::WorktreeSession>, String>),
     WorktreeCreation(Result<WorktreeCreationTicket, String>),
+    WorktreeOperation(Result<WorktreeOperationTicket, String>),
     Pane(Option<PaneId>),
     Tab(Option<usize>),
     Tabs(Vec<usize>),
@@ -49,7 +50,7 @@ pub enum HostResponse {
     Bool(Result<bool, String>),
 }
 
-/// The immutable target of a successful managed worktree creation.
+/// The immutable target of a successful managed worktree creation or Open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeConnectTarget {
     pub name: String,
@@ -57,58 +58,84 @@ pub struct WorktreeConnectTarget {
     pub path: PathBuf,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum WorktreeCreationUpdate {
-    Accepted,
-    Rejected(String),
-    Finished(Result<WorktreeConnectTarget, String>),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeOperation {
+    Open(String),
+    Remove(String),
 }
 
-/// The total time an accepted checkout may spend in the queue and in Git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeOperationResult {
+    Opened(WorktreeConnectTarget),
+    Removed(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum WorktreeJobUpdate<T> {
+    Accepted,
+    Rejected(String),
+    Finished(Result<T, String>),
+}
+
+pub type WorktreeCreationUpdate = WorktreeJobUpdate<WorktreeConnectTarget>;
+pub type WorktreeCreationReply = WorktreeJobReply<WorktreeConnectTarget>;
+pub type WorktreeCreationTicket = WorktreeJobTicket<WorktreeConnectTarget>;
+pub type WorktreeOperationReply = WorktreeJobReply<WorktreeOperationResult>;
+pub type WorktreeOperationTicket = WorktreeJobTicket<WorktreeOperationResult>;
+
+/// Total time an accepted operation may spend in the queue and in Git.
 pub const WORKTREE_CHECKOUT_DEADLINE: Duration = Duration::from_secs(10 * 60);
+pub const WORKTREE_OPERATION_DEADLINE: Duration = Duration::from_secs(30);
 const WORKTREE_ADMISSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 struct WorktreeAdmission {
     deadline: Instant,
-    gate: Mutex<()>,
+    accepted: Mutex<bool>,
 }
 
 #[derive(Clone, Debug)]
-pub struct WorktreeCreationReply {
-    updates: mpsc::Sender<WorktreeCreationUpdate>,
+pub struct WorktreeJobReply<T> {
+    updates: mpsc::Sender<WorktreeJobUpdate<T>>,
     admission: Arc<WorktreeAdmission>,
 }
 
-impl WorktreeCreationReply {
+impl<T> WorktreeJobReply<T> {
     /// Allow the worker to start only while the ticket can still accept the request.
     pub fn accept(&self) -> bool {
-        let _gate = self.admission.gate.lock().unwrap();
-        Instant::now() < self.admission.deadline
-            && self.updates.send(WorktreeCreationUpdate::Accepted).is_ok()
+        let mut accepted = self.admission.accepted.lock().unwrap();
+        if Instant::now() >= self.admission.deadline
+            || self.updates.send(WorktreeJobUpdate::Accepted).is_err()
+        {
+            return false;
+        }
+        *accepted = true;
+        true
     }
 
     pub fn reject(&self, error: String) -> bool {
         self.updates
-            .send(WorktreeCreationUpdate::Rejected(error))
+            .send(WorktreeJobUpdate::Rejected(error))
             .is_ok()
     }
 
-    pub fn finish(&self, result: Result<WorktreeConnectTarget, String>) -> bool {
+    pub fn finish(&self, result: Result<T, String>) -> bool {
         self.updates
-            .send(WorktreeCreationUpdate::Finished(result))
+            .send(WorktreeJobUpdate::Finished(result))
             .is_ok()
     }
 }
 
-/// A submitted checkout. Dropping its ticket before acceptance withdraws the
+/// A submitted worktree job. Dropping its ticket before acceptance withdraws the
 /// request, while dropping an accepted ticket abandons only its reply.
 #[derive(Debug)]
-pub struct WorktreeCreationTicket {
-    results: Option<mpsc::Receiver<WorktreeCreationUpdate>>,
+pub struct WorktreeJobTicket<T> {
+    results: Option<mpsc::Receiver<WorktreeJobUpdate<T>>>,
     admission: Arc<WorktreeAdmission>,
     accepted: bool,
     deadline: Instant,
+    job_budget: Duration,
+    operation: &'static str,
 }
 
 impl WorktreeCreationTicket {
@@ -117,13 +144,33 @@ impl WorktreeCreationTicket {
     }
 
     fn channel_with_deadline(deadline: Instant) -> (WorktreeCreationReply, Self) {
+        Self::job_channel(deadline, WORKTREE_CHECKOUT_DEADLINE, "checkout")
+    }
+}
+
+impl WorktreeOperationTicket {
+    pub fn operation_channel() -> (WorktreeOperationReply, Self) {
+        Self::job_channel(
+            Instant::now() + WORKTREE_ADMISSION_TIMEOUT,
+            WORKTREE_OPERATION_DEADLINE,
+            "operation",
+        )
+    }
+}
+
+impl<T> WorktreeJobTicket<T> {
+    fn job_channel(
+        deadline: Instant,
+        job_budget: Duration,
+        operation: &'static str,
+    ) -> (WorktreeJobReply<T>, Self) {
         let (updates, results) = mpsc::channel();
         let admission = Arc::new(WorktreeAdmission {
             deadline,
-            gate: Mutex::new(()),
+            accepted: Mutex::new(false),
         });
         (
-            WorktreeCreationReply {
+            WorktreeJobReply {
                 updates,
                 admission: admission.clone(),
             },
@@ -132,45 +179,59 @@ impl WorktreeCreationTicket {
                 admission,
                 accepted: false,
                 deadline,
+                job_budget,
+                operation,
             },
         )
     }
 
     /// Poll acceptance or the terminal result without blocking the component.
-    pub fn try_update(&mut self) -> Option<WorktreeCreationUpdate> {
+    pub fn try_update(&mut self) -> Option<WorktreeJobUpdate<T>> {
         self.try_update_at(Instant::now())
     }
 
-    fn try_update_at(&mut self, now: Instant) -> Option<WorktreeCreationUpdate> {
+    /// Withdraw a queued job without consuming the reply of a job the worker has accepted.
+    pub fn withdraw_if_unaccepted(&mut self) -> bool {
+        let accepted = self.admission.accepted.lock().unwrap();
+        if *accepted {
+            return false;
+        }
+        self.results.take();
+        true
+    }
+
+    fn try_update_at(&mut self, now: Instant) -> Option<WorktreeJobUpdate<T>> {
         let update = {
-            let _gate = self.admission.gate.lock().unwrap();
+            let _gate = self.admission.accepted.lock().unwrap();
             match self.results.as_ref()?.try_recv() {
                 Ok(update) => update,
                 Err(mpsc::TryRecvError::Empty) if now >= self.deadline => {
                     // Close the receiver before releasing the admission gate.
                     self.results.take();
-                    let message = "Timed out waiting for the worktree checkout.".into();
+                    let message = format!("Timed out waiting for the worktree {}.", self.operation);
                     if self.accepted {
-                        WorktreeCreationUpdate::Finished(Err(message))
+                        WorktreeJobUpdate::Finished(Err(message))
                     } else {
-                        WorktreeCreationUpdate::Rejected(message)
+                        WorktreeJobUpdate::Rejected(message)
                     }
                 },
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(mpsc::TryRecvError::Disconnected) if self.accepted => {
-                    WorktreeCreationUpdate::Finished(Err(
-                        "The worktree creation request ended without a result.".into(),
-                    ))
+                    WorktreeJobUpdate::Finished(Err(format!(
+                        "The worktree {} request ended without a result.",
+                        self.operation
+                    )))
                 },
-                Err(mpsc::TryRecvError::Disconnected) => WorktreeCreationUpdate::Rejected(
-                    "The worktree creation request ended before acceptance.".into(),
-                ),
+                Err(mpsc::TryRecvError::Disconnected) => WorktreeJobUpdate::Rejected(format!(
+                    "The worktree {} request ended before acceptance.",
+                    self.operation
+                )),
             }
         };
         Some(self.record_update(update, now))
     }
 
-    pub fn wait_update(&mut self) -> Option<WorktreeCreationUpdate> {
+    pub fn wait_update(&mut self) -> Option<WorktreeJobUpdate<T>> {
         let timeout = self.deadline.saturating_duration_since(Instant::now());
         match self.results.as_ref()?.recv_timeout(timeout) {
             Ok(update) => Some(self.record_update(update, Instant::now())),
@@ -180,12 +241,12 @@ impl WorktreeCreationTicket {
 
     fn record_update(
         &mut self,
-        update: WorktreeCreationUpdate,
+        update: WorktreeJobUpdate<T>,
         now: Instant,
-    ) -> WorktreeCreationUpdate {
-        if matches!(update, WorktreeCreationUpdate::Accepted) {
+    ) -> WorktreeJobUpdate<T> {
+        if matches!(update, WorktreeJobUpdate::Accepted) {
             self.accepted = true;
-            self.deadline = now + WORKTREE_CHECKOUT_DEADLINE + WORKTREE_ADMISSION_TIMEOUT;
+            self.deadline = now + self.job_budget + WORKTREE_ADMISSION_TIMEOUT;
         } else {
             self.results.take();
         }
@@ -197,12 +258,12 @@ impl WorktreeCreationTicket {
     }
 
     /// Poll for the terminal result, consuming an admission update if available.
-    pub fn try_result(&mut self) -> Option<Result<WorktreeConnectTarget, String>> {
+    pub fn try_result(&mut self) -> Option<Result<T, String>> {
         loop {
             match self.try_update()? {
-                WorktreeCreationUpdate::Accepted => {},
-                WorktreeCreationUpdate::Rejected(error) => return Some(Err(error)),
-                WorktreeCreationUpdate::Finished(result) => return Some(result),
+                WorktreeJobUpdate::Accepted => {},
+                WorktreeJobUpdate::Rejected(error) => return Some(Err(error)),
+                WorktreeJobUpdate::Finished(result) => return Some(result),
             }
         }
     }

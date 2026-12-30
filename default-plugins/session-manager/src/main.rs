@@ -15,7 +15,7 @@ mod timers;
 mod ui;
 mod worktrees;
 use std::collections::BTreeMap;
-use tessera_tile::native::WorktreeConnectTarget;
+use tessera_tile::native::{WorktreeConnectTarget, WorktreeOperation, WorktreeOperationResult};
 use tessera_tile::prelude::*;
 use uuid::Uuid;
 
@@ -79,6 +79,7 @@ pub(crate) struct State {
     last_terminal_pane_count: Option<usize>,
     pub(crate) inbox: Inbox,
     pub(crate) remote: remote::Remote,
+    stale_remote_selection: bool,
     simplified_ui: bool,
     open_disconnecting: bool,
     inbox_requested: bool,
@@ -93,7 +94,7 @@ pub(crate) struct State {
 }
 
 const WELCOME_TEXT: &str = "Enter a session name to create it, attach to it if it's running or resurrect it if it's exited.";
-const WORKTREE_CHECKOUT_POLL_SECONDS: f64 = 0.125;
+const WORKTREE_POLL_SECONDS: f64 = 0.125;
 
 register_plugin!(State);
 
@@ -144,6 +145,7 @@ impl TesseraPlugin for State {
         subscribe(&[
             EventType::ModeUpdate,
             EventType::ResolvedKeybinds,
+            EventType::PluginKeyRouting,
             EventType::SessionUpdate,
             EventType::Key,
             EventType::RunCommandResult,
@@ -194,6 +196,7 @@ impl TesseraPlugin for State {
                 EventType::SessionHistoryUpdate,
                 EventType::LiveViewStateChanged,
                 EventType::RemoteConnectionsUpdate,
+                EventType::RemoteOperationResult,
                 EventType::PastedText,
             ]);
             self.remote.request();
@@ -367,8 +370,8 @@ impl State {
                     }
                     self.panel.worktrees = records.clone();
                     if self.worktree_panel.open {
-                        match list_related_worktree_sessions() {
-                            Ok(related) => self.worktree_panel.records = related,
+                        match list_related_worktree_records() {
+                            Ok(related) => self.worktree_panel.refresh(related),
                             Err(error) => self.worktree_panel.error = Some(error),
                         }
                     }
@@ -393,16 +396,20 @@ impl State {
             },
             Event::ClientTimer(_) => {
                 self.worktree_poll_armed = false;
-                return self.poll_worktree_checkout();
+                return self.poll_worktree_job();
             },
-            Event::BeforeClose if self.panel.size.is_some() => {
-                self.panel.size = None;
-                self.panel.report_size();
+            Event::BeforeClose => {
+                self.worktree_panel.pending_operation = None;
+                if self.panel.size.is_some() {
+                    self.panel.size = None;
+                    self.panel.report_size();
+                }
             },
             Event::Visible(is_visible) => {
                 let was_visible = self.is_visible;
                 self.is_visible = is_visible;
                 if !is_visible {
+                    self.worktree_panel.leave_operation();
                     self.inbox.clear_live_view();
                 }
                 if is_visible && !was_visible {
@@ -436,6 +443,10 @@ impl State {
                 self.worktree_panel.update_resolved_keybinds(bindings);
                 should_render = true;
             },
+            Event::PluginKeyRouting(routing) => {
+                self.worktree_panel.update_key_routing(routing);
+                should_render = true;
+            },
             Event::Key(key) => {
                 should_render = self.handle_key(key);
             },
@@ -451,7 +462,8 @@ impl State {
                     }
                 }
                 self.refresh_layout_list();
-                should_render = self.single_screen_state.mode == SingleScreenMode::SelectingLayout;
+                should_render = self.worktree_panel.open
+                    || self.single_screen_state.mode == SingleScreenMode::SelectingLayout;
             },
             Event::AvailableLayoutInfo(layouts, _) => {
                 self.new_session_info.update_layout_list(layouts);
@@ -536,6 +548,9 @@ impl State {
                 if should_render && self.panel.size != Some(PanelSize::Card) {
                     self.apply_suggestions_to_list();
                 }
+            },
+            Event::RemoteOperationResult(result) => {
+                should_render = self.remote.update_operation(result);
             },
             Event::SessionHistoryUpdate(history) => {
                 self.panel.previous_session = history.previous.clone();
@@ -914,6 +929,9 @@ impl State {
         self.top_offset = lines.len() + 2;
     }
     fn enter_action(&self) -> Option<&'static str> {
+        if self.stale_remote_selection {
+            return None;
+        }
         let typed = &self.single_screen_state.search_term;
         if self.panel.size.is_some() || !typed.is_empty() {
             if let Some(result) = self.single_screen_state.get_selected_result() {
@@ -1257,30 +1275,16 @@ impl State {
                         Ok(ticket) => {
                             self.worktree_panel.pending_checkout = Some(ticket);
                             self.worktree_panel.error = None;
-                            self.arm_worktree_checkout_poll();
+                            self.arm_worktree_poll();
                         },
                         Err(error) => self.worktree_panel.error = Some(error),
                     }
                 },
-                Some(worktrees::Action::Open(id)) => match prepare_worktree_session(&id) {
-                    Ok(record) => {
-                        self.worktree_panel.close();
-                        self.switch_to_worktree_session(WorktreeConnectTarget {
-                            name: record.name,
-                            session_id: record.session_id,
-                            path: record.path,
-                        });
-                        close_self();
-                    },
-                    Err(error) => self.worktree_panel.error = Some(error),
+                Some(worktrees::Action::Open(id)) => {
+                    self.submit_worktree_operation(WorktreeOperation::Open(id));
                 },
-                Some(worktrees::Action::Remove(id)) => match remove_worktree_session(&id) {
-                    Ok(()) => {
-                        self.worktree_panel.records.retain(|r| r.session_id != id);
-                        self.panel.worktrees.retain(|r| r.session_id != id);
-                        self.worktree_panel.error = None;
-                    },
-                    Err(error) => self.worktree_panel.error = Some(error),
+                Some(worktrees::Action::Remove(id)) => {
+                    self.submit_worktree_operation(WorktreeOperation::Remove(id));
                 },
                 None if self.worktree_panel.direct_entry && !self.worktree_panel.open => {
                     self.panel.size = None;
@@ -1299,7 +1303,7 @@ impl State {
             && key.bare_key == BareKey::Char('e')
             && key.has_only_modifiers(&[KeyModifier::Ctrl])
         {
-            self.remote.open();
+            self.open_remote_machines();
             return true;
         }
         if self.show_all_keys {
@@ -1364,41 +1368,80 @@ impl State {
         }
     }
 
-    fn arm_worktree_checkout_poll(&mut self) {
+    fn arm_worktree_poll(&mut self) {
+        // A scheduled timer can service a later job if the original ticket was dropped.
         if !self.worktree_poll_armed {
             self.worktree_poll_armed = true;
-            set_timeout_for_client(WORKTREE_CHECKOUT_POLL_SECONDS);
+            set_timeout_for_client(WORKTREE_POLL_SECONDS);
         }
     }
 
-    fn poll_worktree_checkout(&mut self) -> bool {
+    fn submit_worktree_operation(&mut self, operation: WorktreeOperation) {
+        match run_worktree_operation_in_background(operation.clone()) {
+            Ok(ticket) => {
+                self.worktree_panel.pending_operation =
+                    Some(worktrees::PendingOperation { operation, ticket });
+                self.worktree_panel.error = None;
+                self.arm_worktree_poll();
+            },
+            Err(error) => self.worktree_panel.error = Some(error),
+        }
+    }
+
+    fn poll_worktree_job(&mut self) -> bool {
+        if let Some(pending) = self.worktree_panel.pending_operation.as_mut() {
+            let was_accepted = pending.ticket.is_accepted();
+            let Some(result) = pending.ticket.try_result() else {
+                let should_render = !was_accepted && pending.ticket.is_accepted();
+                self.arm_worktree_poll();
+                return should_render;
+            };
+            let accepted = pending.ticket.is_accepted();
+            self.worktree_panel.pending_operation = None;
+            match result {
+                Ok(WorktreeOperationResult::Opened(target)) => self.finish_worktree_switch(target),
+                Ok(WorktreeOperationResult::Removed(id)) => {
+                    self.worktree_panel.forget_removed(&id);
+                    self.panel
+                        .worktrees
+                        .retain(|record| record.session_id != id);
+                    self.worktree_panel.error = None;
+                },
+                Err(error) => self.worktree_job_failed(error, accepted),
+            }
+            return true;
+        }
         let Some(ticket) = self.worktree_panel.pending_checkout.as_mut() else {
             return false;
         };
         let was_accepted = ticket.is_accepted();
         let Some(result) = ticket.try_result() else {
             let should_render = !was_accepted && ticket.is_accepted();
-            self.arm_worktree_checkout_poll();
+            self.arm_worktree_poll();
             return should_render;
         };
         let accepted = ticket.is_accepted();
         self.worktree_panel.pending_checkout = None;
         match result {
-            Ok(target) => {
-                self.worktree_panel.close();
-                self.switch_to_worktree_session(target);
-                close_self();
-            },
-            Err(error) => {
-                if accepted {
-                    if let Ok(records) = list_related_worktree_sessions() {
-                        self.worktree_panel.records = records;
-                    }
-                }
-                self.worktree_panel.error = Some(error);
-            },
+            Ok(target) => self.finish_worktree_switch(target),
+            Err(error) => self.worktree_job_failed(error, accepted),
         }
         true
+    }
+
+    fn finish_worktree_switch(&mut self, target: WorktreeConnectTarget) {
+        self.worktree_panel.close();
+        self.switch_to_worktree_session(target);
+        close_self();
+    }
+
+    fn worktree_job_failed(&mut self, error: String, accepted: bool) {
+        if accepted {
+            if let Ok(records) = list_related_worktree_records() {
+                self.worktree_panel.refresh(records);
+            }
+        }
+        self.worktree_panel.error = Some(error);
     }
 
     fn erasable_text(&self) -> Option<&str> {
@@ -1847,6 +1890,7 @@ impl State {
                 if character == '\n' {
                     self.handle_selection();
                 } else {
+                    self.stale_remote_selection = false;
                     self.single_screen_state.search_term.push(character);
                     self.single_screen_state.update_search_term(
                         &self.sessions.session_ui_infos,
@@ -1856,6 +1900,7 @@ impl State {
                 should_render = true;
             },
             BareKey::Backspace if key.has_no_modifiers() => {
+                self.stale_remote_selection = false;
                 tessera_tile::graphemes::pop_cluster(&mut self.single_screen_state.search_term);
                 self.single_screen_state.update_search_term(
                     &self.sessions.session_ui_infos,
@@ -1869,10 +1914,12 @@ impl State {
             },
             BareKey::Down if key.has_no_modifiers() => {
                 self.single_screen_state.move_selection_down();
+                self.stale_remote_selection = false;
                 should_render = true;
             },
             BareKey::Up if key.has_no_modifiers() => {
                 self.single_screen_state.move_selection_up();
+                self.stale_remote_selection = false;
                 should_render = true;
             },
             BareKey::Tab if key.has_no_modifiers() => {
@@ -1880,6 +1927,9 @@ impl State {
                     &self.sessions.session_ui_infos,
                     &self.resurrectable_sessions.all_resurrectable_sessions,
                 );
+                if self.single_screen_state.selected_index.is_some() {
+                    self.stale_remote_selection = false;
+                }
                 should_render = true;
             },
             BareKey::Tab if key.has_only_modifiers(&[KeyModifier::Shift]) => {
@@ -1887,6 +1937,9 @@ impl State {
                     &self.sessions.session_ui_infos,
                     &self.resurrectable_sessions.all_resurrectable_sessions,
                 );
+                if self.single_screen_state.selected_index.is_some() {
+                    self.stale_remote_selection = false;
+                }
                 should_render = true;
             },
             BareKey::Char('r') if key.has_modifiers(&[KeyModifier::Ctrl]) => {
@@ -1894,6 +1947,9 @@ impl State {
                 should_render = true;
             },
             BareKey::Char('l') if key.has_only_modifiers(&[KeyModifier::Ctrl]) => {
+                if std::mem::take(&mut self.stale_remote_selection) {
+                    self.single_screen_state.search_term.clear();
+                }
                 self.single_screen_state.selected_index = None;
                 self.single_screen_state.transition_to_layout_selection();
                 should_render = true;
@@ -1947,6 +2003,7 @@ impl State {
                 }
             },
             BareKey::Char('c') if key.has_modifiers(&[KeyModifier::Ctrl]) => {
+                self.stale_remote_selection = false;
                 if !self.single_screen_state.search_term.is_empty() {
                     self.single_screen_state.search_term.clear();
                     self.single_screen_state.update_search_term(
@@ -2162,6 +2219,10 @@ impl State {
 
                 match self.single_screen_state.mode {
                     SingleScreenMode::SearchAndSelect => {
+                        if self.stale_remote_selection {
+                            self.show_error(remote::STALE_SELECTION_HINT);
+                            return;
+                        }
                         if let Some(result) = self.single_screen_state.get_selected_result() {
                             // User navigated to a specific result
                             let session_name = result.session_name().to_owned();
@@ -2376,6 +2437,13 @@ impl State {
     }
     fn show_error(&mut self, error_text: &str) {
         self.error = Some(error_text.to_owned());
+    }
+
+    fn open_remote_machines(&mut self) {
+        if self.error.as_deref() == Some(remote::STALE_SELECTION_HINT) {
+            self.error = None;
+        }
+        self.remote.open();
     }
     fn update_current_session_name_in_ui(&mut self, new_name: &str) {
         if let Some(old_session_name) = self.session_name.as_ref() {
@@ -2970,22 +3038,29 @@ impl State {
         pane: Option<(u32, bool)>,
     ) -> bool {
         if let Some(remote) = self.panel.remote_sessions.get(name) {
-            let pane = pane.or_else(|| {
-                tab.and_then(|tab| {
-                    self.panel
-                        .tree
-                        .live_pane(name, session_tree::TreeNode::Tab(tab))
-                        .map(|(_, _, id)| (id, false))
+            let pane = pane
+                .map(|(id, is_plugin)| {
+                    if is_plugin {
+                        PaneId::Plugin(id)
+                    } else {
+                        PaneId::Terminal(id)
+                    }
                 })
-            });
-            let pane = pane.map(|(id, is_plugin)| {
-                if is_plugin {
-                    PaneId::Plugin(id)
-                } else {
-                    PaneId::Terminal(id)
-                }
-            });
-            return match remote::open_remote_session(&remote.url, &remote.session, false, pane) {
+                .or_else(|| {
+                    tab.and_then(|tab| {
+                        self.panel
+                            .tree
+                            .activation_target(name, session_tree::TreeNode::Tab(tab))
+                    })
+                    .and_then(|target| target.pane_id)
+                });
+            if tab.is_some() && pane.is_none() {
+                self.show_error(
+                    "No pane was listed for this remote tab. Refresh Remote machines or select the workspace.",
+                );
+                return false;
+            }
+            return match remote.open(pane) {
                 Ok(()) => true,
                 Err(error) => {
                     self.show_error(&error);
@@ -3247,8 +3322,26 @@ impl State {
                 remote::RemoteSessionRef {
                     url: listed.url,
                     session: listed.summary.name,
+                    session_id: listed.summary.session_id,
                 },
             );
+        }
+        let previous_key = self
+            .single_screen_state
+            .get_selected_result()
+            .map(UnifiedSearchResult::session_name)
+            .unwrap_or(&self.single_screen_state.search_term);
+        if self
+            .panel
+            .remote_sessions
+            .get(previous_key)
+            .is_some_and(|previous| remote_sessions.get(previous_key) != Some(previous))
+        {
+            // Both the tree and the exact typed name can activate a remote row.
+            self.stale_remote_selection = true;
+            self.single_screen_state.selected_index = None;
+            self.panel.tree.node_session.clear();
+            self.panel.clear_preview();
         }
         self.panel.remote_sessions = remote_sessions;
         self.panel.current_session = current;
@@ -3503,6 +3596,7 @@ impl State {
             return;
         };
         self.single_screen_state.selected_index = Some(row.original_index);
+        self.stale_remote_selection = false;
         self.panel.tree.node = row.node;
         self.panel.tree.node_session = row.session;
         self.request_preview_for_selection();
@@ -3948,7 +4042,7 @@ impl State {
                 true
             },
             Some(BrowserTarget::Remote) => {
-                self.remote.open();
+                self.open_remote_machines();
                 true
             },
             None => false,
@@ -3963,7 +4057,7 @@ impl State {
             if self.panel.size == Some(PanelSize::Manager)
                 && self.inbox.browser_target_at(line, column) == Some(BrowserTarget::Remote)
             {
-                self.remote.open();
+                self.open_remote_machines();
                 return true;
             }
         }
@@ -4091,7 +4185,457 @@ mod terminal_session_manager_tests {
     use super::*;
     use tessera_tile::native::{
         ComponentPaths, Host, HostResponse, HostScope, WorktreeCreationTicket,
+        WorktreeOperationTicket,
     };
+
+    #[derive(Default)]
+    struct WorktreeFixtureHost {
+        records: Vec<WorktreeSession>,
+        ticket: Option<WorktreeOperationTicket>,
+        operations: Vec<WorktreeOperation>,
+    }
+
+    impl Host for WorktreeFixtureHost {
+        fn command(&mut self, command: PluginCommand) -> HostResponse {
+            match command {
+                PluginCommand::ListWorktreeSessions
+                | PluginCommand::ListRelatedWorktreeRecords
+                | PluginCommand::ListRelatedWorktreeSessions => {
+                    HostResponse::Worktrees(Ok(self.records.clone()))
+                },
+                PluginCommand::RunWorktreeOperationInBackground(operation) => {
+                    self.operations.push(operation);
+                    HostResponse::WorktreeOperation(
+                        self.ticket
+                            .take()
+                            .ok_or_else(|| "No worker in this fixture".into()),
+                    )
+                },
+                _ => HostResponse::None,
+            }
+        }
+
+        fn paths(&self) -> ComponentPaths {
+            ComponentPaths::default()
+        }
+
+        fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+            self
+        }
+    }
+
+    impl WorktreeFixtureHost {
+        fn update(self, state: &mut State, event: Event) -> (bool, Vec<WorktreeOperation>) {
+            let host = HostScope::new(Box::new(self));
+            let should_render = state.update(event);
+            let (host, _) = host.finish();
+            (
+                should_render,
+                host.into_any().downcast::<Self>().unwrap().operations,
+            )
+        }
+    }
+
+    fn worktree_fixture(rows: &[(&str, &str)]) -> Vec<WorktreeSession> {
+        rows.iter()
+            .map(|(session_id, name)| WorktreeSession {
+                session_id: (*session_id).into(),
+                name: (*name).into(),
+                state: "ready".into(),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    fn refresh_worktree_fixture(state: &mut State, rows: &[(&str, &str)]) -> bool {
+        WorktreeFixtureHost {
+            records: worktree_fixture(rows),
+            ..Default::default()
+        }
+        .update(state, Event::SessionUpdate(vec![], vec![]))
+        .0
+    }
+
+    fn press_worktree_key(state: &mut State, key: BareKey) -> Vec<WorktreeOperation> {
+        WorktreeFixtureHost::default()
+            .update(state, Event::Key(KeyWithModifier::new(key)))
+            .1
+    }
+
+    fn worktree_manager(rows: &[(&str, &str)]) -> State {
+        let mut state = State::default();
+        state.panel.size = Some(PanelSize::Manager);
+        state.worktree_panel.update_shortcuts(&ModeInfo::default());
+        state.worktree_panel.show(worktree_fixture(rows));
+        press_worktree_key(&mut state, BareKey::Down);
+        state
+    }
+
+    fn worktree_output(state: &mut State, rows: usize, cols: usize) -> String {
+        let host = crate::test_host::bind();
+        state.render(rows, cols);
+        let (_, output) = host.finish();
+        String::from_utf8(output).unwrap()
+    }
+
+    fn visible_worktree_lines(state: &mut State, rows: usize, cols: usize) -> Vec<String> {
+        worktree_output(state, rows, cols)
+            .split("\u{1b}Pztext;")
+            .filter_map(|command| command.split_once(';'))
+            .filter_map(|(coordinates, text)| {
+                let mut coordinates = coordinates.split('/');
+                let row: usize = coordinates.nth(1).unwrap().parse().unwrap();
+                let width: usize = coordinates.next().unwrap().parse().unwrap();
+                if row >= rows {
+                    return None;
+                }
+                let body = text
+                    .split('\u{1b}')
+                    .next()
+                    .unwrap()
+                    .rsplit('$')
+                    .next()
+                    .unwrap();
+                let bytes: Vec<u8> = body.split(',').map(|byte| byte.parse().unwrap()).collect();
+                let decoded = String::from_utf8(bytes).unwrap();
+                Some(
+                    tessera_tile::graphemes::prefix_within(&decoded, width)
+                        .0
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn assert_worktree_highlight(state: &mut State, name: &str) {
+        assert!(
+            worktree_output(state, 24, 76)
+                .contains(&Text::from(format!("> {name} [ready]")).serialize()),
+            "expected the highlighted worktree to be {name}",
+        );
+    }
+
+    #[test]
+    fn worktrees_opened_from_status_show_a_back_hint_and_return_to_status() {
+        let mut state = State::default();
+        state.panel.size = Some(PanelSize::Manager);
+        state.inbox.tab = BrowserTab::Inbox;
+        state.worktree_panel.update_shortcuts(&ModeInfo::default());
+        assert!(state.inbox_is_shown());
+
+        WorktreeFixtureHost::default().update(
+            &mut state,
+            Event::Key(KeyWithModifier::new(BareKey::Char('g')).with_alt_modifier()),
+        );
+        assert!(state.worktree_panel.open);
+        let shows_return_to_manager = visible_worktree_lines(&mut state, 24, 100)
+            .iter()
+            .any(|line| line.contains("back to Session Manager"));
+        press_worktree_key(&mut state, BareKey::Esc);
+        assert!(!state.worktree_panel.open);
+        assert!(state.inbox_is_shown());
+        assert!(shows_return_to_manager);
+    }
+
+    #[test]
+    fn worktree_refresh_preserves_the_highlight_on_insert_reorder_remove_and_rename() {
+        let mut state = worktree_manager(&[("b", "beta"), ("c", "charlie")]);
+        assert_worktree_highlight(&mut state, "charlie");
+
+        refresh_worktree_fixture(
+            &mut state,
+            &[("a", "alpha"), ("b", "beta"), ("c", "charlie")],
+        );
+        assert_worktree_highlight(&mut state, "charlie");
+        refresh_worktree_fixture(
+            &mut state,
+            &[("c", "charlie"), ("b", "beta"), ("a", "alpha")],
+        );
+        assert_worktree_highlight(&mut state, "charlie");
+        refresh_worktree_fixture(&mut state, &[("a", "alpha"), ("c", "new-charlie")]);
+        assert_worktree_highlight(&mut state, "new-charlie");
+    }
+
+    #[test]
+    fn worktree_refresh_preserves_open_and_remove_action_ids() {
+        let mut state = worktree_manager(&[("b", "beta"), ("c", "charlie")]);
+        let updates: &[&[(&str, &str)]] = &[
+            &[("a", "alpha"), ("b", "beta"), ("c", "charlie")],
+            &[("c", "charlie"), ("b", "beta"), ("a", "alpha")],
+            &[("a", "alpha"), ("c", "new-charlie")],
+        ];
+        for rows in updates {
+            refresh_worktree_fixture(&mut state, rows);
+            let open = press_worktree_key(&mut state, BareKey::Enter);
+            assert!(press_worktree_key(&mut state, BareKey::Delete).is_empty());
+            let remove = press_worktree_key(&mut state, BareKey::Char('y'));
+            assert_eq!(
+                (open, remove),
+                (
+                    vec![WorktreeOperation::Open("c".into())],
+                    vec![WorktreeOperation::Remove("c".into())],
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn worktree_refresh_requests_an_immediate_redraw_when_confirmation_disappears() {
+        for size in [Some(PanelSize::Manager), None] {
+            let mut state = worktree_manager(&[("b", "beta"), ("c", "charlie")]);
+            state.panel.size = size;
+            press_worktree_key(&mut state, BareKey::Delete);
+            assert!(refresh_worktree_fixture(&mut state, &[("b", "beta")]));
+        }
+    }
+
+    #[test]
+    fn worktree_refresh_selects_the_nearest_row_and_recovers_from_an_empty_inventory() {
+        let mut state = worktree_manager(&[("a", "alpha"), ("b", "beta"), ("c", "charlie")]);
+        refresh_worktree_fixture(&mut state, &[("a", "alpha"), ("c", "charlie")]);
+        assert_worktree_highlight(&mut state, "charlie");
+        refresh_worktree_fixture(&mut state, &[("a", "alpha")]);
+        assert_worktree_highlight(&mut state, "alpha");
+        refresh_worktree_fixture(&mut state, &[]);
+        assert!(press_worktree_key(&mut state, BareKey::Enter).is_empty());
+        refresh_worktree_fixture(&mut state, &[("d", "delta"), ("e", "echo")]);
+        assert_worktree_highlight(&mut state, "delta");
+    }
+
+    #[test]
+    fn worktree_refresh_requires_new_confirmation_for_a_same_name_replacement() {
+        for open_help in [false, true] {
+            let mut state = worktree_manager(&[("b", "beta"), ("c", "charlie")]);
+            press_worktree_key(&mut state, BareKey::Delete);
+            if open_help {
+                press_worktree_key(&mut state, BareKey::F(1));
+            }
+            refresh_worktree_fixture(&mut state, &[("b", "beta"), ("d", "charlie")]);
+
+            let refreshed = worktree_output(&mut state, 8, 35);
+            for _ in 0..2 {
+                assert_eq!(press_worktree_key(&mut state, BareKey::Char('y')), []);
+            }
+            assert!(!refreshed.contains(&Text::from("Remove charlie").serialize()));
+            assert!(refreshed.contains(&Text::from("> charlie [ready]").serialize()));
+            press_worktree_key(&mut state, BareKey::Delete);
+            assert_eq!(
+                press_worktree_key(&mut state, BareKey::Char('y')),
+                [WorktreeOperation::Remove("d".into())],
+            );
+        }
+    }
+
+    #[test]
+    fn worktree_refresh_keeps_the_renamed_confirmation_target_visible_in_help() {
+        let mut state = worktree_manager(&[("b", "beta"), ("c", "charlie")]);
+        press_worktree_key(&mut state, BareKey::Delete);
+        refresh_worktree_fixture(&mut state, &[("c", "new-charlie"), ("b", "beta")]);
+        assert!(worktree_output(&mut state, 8, 35)
+            .contains(&Text::from("Remove new-charlie").serialize()));
+
+        press_worktree_key(&mut state, BareKey::F(1));
+        refresh_worktree_fixture(&mut state, &[("b", "beta"), ("c", "renamed")]);
+        let help = worktree_output(&mut state, 8, 35);
+        assert!(help.contains(&Text::from("Remove renamed").serialize()));
+        assert!(help.contains(&Text::from("cancel removal").serialize()));
+        press_worktree_key(&mut state, BareKey::F(1));
+        assert_eq!(
+            press_worktree_key(&mut state, BareKey::Char('y')),
+            [WorktreeOperation::Remove("c".into())],
+        );
+    }
+
+    #[test]
+    fn worktree_refresh_confirmation_shows_the_full_target_at_compact_width() {
+        let mut state = worktree_manager(&[
+            ("b", "feature-release-x-2026-quarter"),
+            ("c", "feature-release-y-2026-quarter"),
+        ]);
+        press_worktree_key(&mut state, BareKey::Delete);
+        for open_help in [false, true] {
+            if open_help {
+                press_worktree_key(&mut state, BareKey::F(1));
+            }
+            let lines = visible_worktree_lines(&mut state, 8, 35);
+            assert!(
+                lines.into_iter().any(|line| {
+                    line.trim_start_matches("Remove ").trim_end_matches('?')
+                        == "feature-release-y-2026-quarter"
+                }),
+                "the visible confirmation should show the full target name (help open: {open_help})",
+            );
+        }
+    }
+
+    #[test]
+    fn worktree_refresh_confirmation_preserves_spaces_in_the_target_name() {
+        let mut state = worktree_manager(&[("b", "foo bar"), ("c", "foo  bar")]);
+        press_worktree_key(&mut state, BareKey::Delete);
+
+        for open_help in [false, true] {
+            if open_help {
+                press_worktree_key(&mut state, BareKey::F(1));
+            }
+            assert!(visible_worktree_lines(&mut state, 8, 35)
+                .iter()
+                .any(|line| line.contains("Remove foo  bar")));
+        }
+    }
+
+    #[test]
+    fn worktree_refresh_confirmation_reserves_room_for_cancel_with_a_very_long_name() {
+        let name = "worktree".repeat(14);
+        let mut state = worktree_manager(&[("b", "beta"), ("123456789abc", &name)]);
+        press_worktree_key(&mut state, BareKey::Delete);
+        press_worktree_key(&mut state, BareKey::F(1));
+
+        let lines = visible_worktree_lines(&mut state, 8, 20);
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("<n>/<Esc>") && line.contains("cancel")));
+        assert!(lines.iter().any(|line| line.contains("123456789abc")));
+        press_worktree_key(&mut state, BareKey::Esc);
+        assert_eq!(press_worktree_key(&mut state, BareKey::Char('y')), []);
+    }
+
+    #[test]
+    fn worktree_refresh_keeps_escape_and_n_cancelling_removal() {
+        for open_help in [false, true] {
+            for cancel in [BareKey::Esc, BareKey::Char('n')] {
+                let mut state = worktree_manager(&[("b", "beta"), ("c", "charlie")]);
+                press_worktree_key(&mut state, BareKey::Delete);
+                if open_help {
+                    press_worktree_key(&mut state, BareKey::F(1));
+                }
+                refresh_worktree_fixture(&mut state, &[("c", "new-charlie"), ("b", "beta")]);
+
+                assert!(press_worktree_key(&mut state, cancel).is_empty());
+                assert_eq!(press_worktree_key(&mut state, BareKey::Char('y')), []);
+                assert!(state.worktree_panel.open);
+            }
+        }
+    }
+
+    #[test]
+    fn worktree_refresh_after_accepted_job_failures_keeps_selection_and_error() {
+        for operation in [
+            None,
+            Some(WorktreeOperation::Open("c".into())),
+            Some(WorktreeOperation::Remove("c".into())),
+        ] {
+            let mut state = worktree_manager(&[("b", "beta"), ("c", "charlie")]);
+            match operation {
+                Some(operation) => {
+                    let (reply, ticket) = WorktreeOperationTicket::operation_channel();
+                    state.worktree_panel.pending_operation =
+                        Some(worktrees::PendingOperation { operation, ticket });
+                    assert!(reply.accept());
+                    assert!(reply.finish(Err("operation failed".into())));
+                },
+                None => {
+                    let (reply, ticket) = WorktreeCreationTicket::channel();
+                    state.worktree_panel.pending_checkout = Some(ticket);
+                    assert!(reply.accept());
+                    assert!(reply.finish(Err("operation failed".into())));
+                },
+            }
+            let (should_render, operations) = WorktreeFixtureHost {
+                records: worktree_fixture(&[("c", "new-charlie"), ("b", "beta")]),
+                ..Default::default()
+            }
+            .update(&mut state, Event::ClientTimer(WORKTREE_POLL_SECONDS));
+
+            assert!(should_render);
+            assert!(operations.is_empty());
+            assert_eq!(
+                state.worktree_panel.error.as_deref(),
+                Some("operation failed")
+            );
+            assert_worktree_highlight(&mut state, "new-charlie");
+        }
+    }
+
+    #[test]
+    fn worktree_refresh_preserves_an_accepted_removal_and_updates_selection_on_completion() {
+        for refresh_first in [false, true] {
+            let mut state = worktree_manager(&[("b", "beta"), ("c", "charlie")]);
+            let (reply, ticket) = WorktreeOperationTicket::operation_channel();
+            press_worktree_key(&mut state, BareKey::Delete);
+            let (_, operations) = WorktreeFixtureHost {
+                ticket: Some(ticket),
+                ..Default::default()
+            }
+            .update(
+                &mut state,
+                Event::Key(KeyWithModifier::new(BareKey::Char('y'))),
+            );
+            assert_eq!(operations, [WorktreeOperation::Remove("c".into())]);
+            assert!(reply.accept());
+            let timer = || Event::ClientTimer(WORKTREE_POLL_SECONDS);
+            assert!(WorktreeFixtureHost::default().update(&mut state, timer()).0);
+
+            if refresh_first {
+                refresh_worktree_fixture(&mut state, &[("b", "beta")]);
+                assert!(state
+                    .worktree_panel
+                    .pending_operation
+                    .as_ref()
+                    .unwrap()
+                    .ticket
+                    .is_accepted());
+                assert!(press_worktree_key(&mut state, BareKey::Char('y')).is_empty());
+            }
+            assert!(reply.finish(Ok(WorktreeOperationResult::Removed("c".into()))));
+            let (should_render, operations) =
+                WorktreeFixtureHost::default().update(&mut state, timer());
+            assert!(should_render);
+            assert!(operations.is_empty());
+            assert!(state.worktree_panel.pending_operation.is_none());
+            assert_worktree_highlight(&mut state, "beta");
+            assert!(press_worktree_key(&mut state, BareKey::Char('y')).is_empty());
+        }
+    }
+
+    #[test]
+    fn accepted_removal_updates_a_worktree_view_reopened_before_completion() {
+        for leave in [
+            Event::Visible(false),
+            Event::Key(KeyWithModifier::new(BareKey::Esc)),
+        ] {
+            let rows = [("b", "beta"), ("c", "charlie")];
+            let mut state = worktree_manager(&rows);
+            state.is_visible = true;
+            let (reply, ticket) = WorktreeOperationTicket::operation_channel();
+            press_worktree_key(&mut state, BareKey::Delete);
+            let (_, operations) = WorktreeFixtureHost {
+                ticket: Some(ticket),
+                ..Default::default()
+            }
+            .update(
+                &mut state,
+                Event::Key(KeyWithModifier::new(BareKey::Char('y'))),
+            );
+            assert_eq!(operations, [WorktreeOperation::Remove("c".into())]);
+            assert!(reply.accept());
+
+            WorktreeFixtureHost::default().update(&mut state, leave);
+            WorktreeFixtureHost::default().update(&mut state, Event::Visible(true));
+            if !state.worktree_panel.open {
+                state.worktree_panel.show(worktree_fixture(&rows));
+            }
+
+            assert!(reply.finish(Ok(WorktreeOperationResult::Removed("c".into()))));
+            let (should_render, operations) = WorktreeFixtureHost::default()
+                .update(&mut state, Event::ClientTimer(WORKTREE_POLL_SECONDS));
+            assert!(should_render);
+            assert!(operations.is_empty());
+            assert_worktree_highlight(&mut state, "beta");
+            assert!(!visible_worktree_lines(&mut state, 24, 76)
+                .iter()
+                .any(|line| line.contains("charlie")));
+        }
+    }
 
     #[test]
     fn reopening_worktrees_during_checkout_reuses_the_pending_timer() {
@@ -4141,7 +4685,7 @@ mod terminal_session_manager_tests {
         }
         use std::sync::atomic::Ordering::Relaxed;
         assert_eq!(timer_count.load(Relaxed), 1);
-        state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS + 0.003));
+        state.update(Event::ClientTimer(WORKTREE_POLL_SECONDS + 0.003));
         assert_eq!(timer_count.load(Relaxed), 2);
     }
 
@@ -4152,9 +4696,9 @@ mod terminal_session_manager_tests {
         state.worktree_panel.pending_checkout = Some(ticket);
         assert!(sender.reject("checkout rejected".into()));
 
-        assert!(!state.update(Event::Timer(WORKTREE_CHECKOUT_POLL_SECONDS)));
+        assert!(!state.update(Event::Timer(WORKTREE_POLL_SECONDS)));
         assert!(state.worktree_panel.pending_checkout.is_some());
-        assert!(state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS + 0.003)));
+        assert!(state.update(Event::ClientTimer(WORKTREE_POLL_SECONDS + 0.003)));
         assert!(state.worktree_panel.pending_checkout.is_none());
         assert_eq!(
             state.worktree_panel.error.as_deref(),
@@ -4172,7 +4716,7 @@ mod terminal_session_manager_tests {
             state.worktree_panel.pending_checkout = Some(ticket);
             assert!(sender.accept());
             let (_host, commands) = crate::test_host::recording();
-            assert!(state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS)));
+            assert!(state.update(Event::ClientTimer(WORKTREE_POLL_SECONDS)));
 
             assert!(state.handle_key(KeyWithModifier::new(BareKey::Esc)));
 
@@ -4183,7 +4727,7 @@ mod terminal_session_manager_tests {
                 session_id: "worktree-id".into(),
                 path: "/checkout".into(),
             })));
-            assert!(!state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS)));
+            assert!(!state.update(Event::ClientTimer(WORKTREE_POLL_SECONDS)));
             assert_eq!(
                 commands
                     .lock()
@@ -4192,6 +4736,83 @@ mod terminal_session_manager_tests {
                     .any(|command| matches!(command, PluginCommand::CloseSelf)),
                 direct_entry,
             );
+        }
+    }
+
+    #[test]
+    fn hidden_or_closed_worktree_view_discards_a_pending_open() {
+        use tessera_tile::native::WorktreeOperationTicket;
+
+        for event in [Event::Visible(false), Event::BeforeClose] {
+            let mut state = State::default();
+            state.worktree_panel.show(vec![]);
+            let (sender, ticket) = WorktreeOperationTicket::operation_channel();
+            state.worktree_panel.pending_operation = Some(worktrees::PendingOperation {
+                operation: WorktreeOperation::Open("worktree-id".into()),
+                ticket,
+            });
+            assert!(sender.accept());
+            let (_host, commands) = crate::test_host::recording();
+            assert!(state.update(Event::ClientTimer(WORKTREE_POLL_SECONDS)));
+
+            state.update(event);
+
+            assert!(state.worktree_panel.pending_operation.is_none());
+            assert!(
+                !sender.finish(Ok(WorktreeOperationResult::Opened(WorktreeConnectTarget {
+                    name: "worktree".into(),
+                    session_id: "worktree-id".into(),
+                    path: "/checkout".into(),
+                })))
+            );
+            assert!(!state.update(Event::ClientTimer(WORKTREE_POLL_SECONDS)));
+            assert!(!commands
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|command| { matches!(command, PluginCommand::SwitchSession(_)) }));
+        }
+    }
+
+    #[test]
+    fn leaving_a_worktree_operation_reuses_its_scheduled_timer() {
+        use tessera_tile::native::WorktreeOperationTicket;
+
+        for leave in [
+            Event::Key(KeyWithModifier::new(BareKey::Esc)),
+            Event::Visible(false),
+        ] {
+            let mut state = State::default();
+            let (_host, commands) = crate::test_host::recording();
+            let install_pending = |state: &mut State| {
+                let (reply, ticket) = WorktreeOperationTicket::operation_channel();
+                state.worktree_panel.show(vec![]);
+                state.worktree_panel.pending_operation = Some(worktrees::PendingOperation {
+                    operation: WorktreeOperation::Open("worktree-id".into()),
+                    ticket,
+                });
+                state.arm_worktree_poll();
+                reply
+            };
+            let timer_count = || {
+                commands
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|command| matches!(command, PluginCommand::SetClientTimeout(_)))
+                    .count()
+            };
+
+            let first = install_pending(&mut state);
+            assert_eq!(timer_count(), 1);
+            state.update(leave);
+            assert!(state.worktree_panel.pending_operation.is_none());
+            assert!(!first.accept());
+
+            let _second = install_pending(&mut state);
+            assert_eq!(timer_count(), 1);
+            state.update(Event::ClientTimer(WORKTREE_POLL_SECONDS));
+            assert_eq!(timer_count(), 2);
         }
     }
 
@@ -4208,14 +4829,15 @@ mod terminal_session_manager_tests {
         assert!(sender.finish(Err("checkout failed".into())));
         let (_host, commands) = crate::test_host::recording();
 
-        assert!(state.update(Event::ClientTimer(WORKTREE_CHECKOUT_POLL_SECONDS)));
+        assert!(state.update(Event::ClientTimer(WORKTREE_POLL_SECONDS)));
 
-        assert!(state.worktree_panel.records.is_empty());
+        assert!(worktree_output(&mut state, 24, 76)
+            .contains(&Text::from("This session has no worktree.").serialize()));
         assert_eq!(
             state.worktree_panel.error.as_deref(),
             Some("checkout failed")
         );
-        assert!(commands
+        assert!(!commands
             .lock()
             .unwrap()
             .iter()
@@ -4263,6 +4885,94 @@ mod terminal_session_manager_tests {
 #[cfg(test)]
 mod remote_session_list_tests {
     use super::*;
+    use tessera_tile::native::{ComponentPaths, Host, HostResponse, HostScope};
+    use tessera_tile::prelude::remote::{
+        RemoteCommand, RemoteConnections, RemoteHost, RemoteServerInfo, RemoteServerStatus,
+        RemoteSessionSummary,
+    };
+
+    struct RemoteRefreshHost;
+
+    impl Host for RemoteRefreshHost {
+        fn command(&mut self, command: PluginCommand) -> HostResponse {
+            assert!(matches!(
+                command,
+                PluginCommand::RemoteConnections(RemoteCommand::Refresh)
+            ));
+            HostResponse::None
+        }
+
+        fn paths(&self) -> ComponentPaths {
+            ComponentPaths::default()
+        }
+
+        fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+            self
+        }
+    }
+
+    fn remote_inventory(id: &str) -> RemoteConnections {
+        RemoteConnections {
+            servers: vec![RemoteServerInfo {
+                host: RemoteHost::new("ssh://machine-B", "machine-B"),
+                status: RemoteServerStatus::Online,
+                sessions: vec![RemoteSessionSummary {
+                    name: "api".to_owned(),
+                    session_id: Some(id.to_owned()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn refreshing_same_name_remote_workspace_requires_a_new_selection() {
+        for (navigated, abandon_key, mode) in [
+            (false, 'c', SingleScreenMode::SearchAndSelect),
+            (true, 'l', SingleScreenMode::SelectingLayout),
+        ] {
+            let mut state = State {
+                active_screen: ActiveScreen::SingleScreen,
+                ..Default::default()
+            };
+            state.panel.size = Some(PanelSize::Manager);
+            state.panel.suggestions = Some(SessionSuggestions::default());
+            state.single_screen_state.search_term = "machine-B/api".to_owned();
+            state.remote.update(remote_inventory("111111111111"));
+            state.apply_suggestions_to_list();
+            if navigated {
+                state.single_screen_state.move_selection_down();
+                state.panel.tree.node = session_tree::TreeNode::Tab(0);
+                state.panel.tree.node_session = "machine-B/api".to_owned();
+            }
+            assert_eq!(state.enter_action(), Some(remote::ATTACH_HINT));
+
+            state.remote.update(remote_inventory("222222222222"));
+            state.apply_suggestions_to_list();
+            assert!(state.selected_session().is_none());
+            assert!(state.panel.tree.node_session.is_empty());
+            assert_eq!(state.single_screen_state.search_term, "machine-B/api");
+            assert_eq!(state.enter_action(), None);
+            state.handle_selection();
+            assert_eq!(state.error.as_deref(), Some(remote::STALE_SELECTION_HINT));
+            let host = HostScope::new(Box::new(RemoteRefreshHost));
+            state.handle_key(KeyWithModifier::new(BareKey::Char('e')).with_ctrl_modifier());
+            assert!(state.remote.is_open());
+            state.handle_key(KeyWithModifier::new(BareKey::Esc));
+            assert!(!state.remote.is_open());
+            assert!(state.error.is_none());
+            assert!(state.stale_remote_selection);
+            let _ = host.finish();
+            state.handle_single_screen_search_key(
+                KeyWithModifier::new(BareKey::Char(abandon_key)).with_ctrl_modifier(),
+            );
+            assert!(!state.stale_remote_selection);
+            assert!(state.single_screen_state.search_term.is_empty());
+            assert_eq!(state.single_screen_state.mode, mode);
+        }
+    }
 
     #[test]
     fn remote_sessions_count_as_other_sessions_and_are_listed() {
@@ -4274,11 +4984,34 @@ mod remote_session_list_tests {
             remote::RemoteSessionRef {
                 url: "ssh://machine-B".to_owned(),
                 session: "api".to_owned(),
+                session_id: Some("111111111111".to_owned()),
             },
         );
         assert!(!state.no_other_sessions());
         state.inbox.global = Some(GlobalAttention::default());
         assert_eq!(state.running_session_count(), 1);
+    }
+
+    #[test]
+    fn a_remote_tab_without_a_listed_pane_does_not_open_at_the_default_focus() {
+        let (_host, commands) = crate::test_host::recording();
+        let mut state = State::default();
+        state.panel.suggestions = Some(SessionSuggestions::default());
+        let mut inventory = remote_inventory("111111111111");
+        inventory.servers[0].sessions[0].tabs =
+            vec![tessera_tile::prelude::remote::RemoteTabSummary {
+                position: 0,
+                name: "tab with no pane details".into(),
+                ..Default::default()
+            }];
+        state.remote.update(inventory);
+        state.apply_suggestions_to_list();
+        assert!(!state.open_session_at("machine-B/api", true, Some(0), None));
+        assert_eq!(
+            state.error.as_deref(),
+            Some("No pane was listed for this remote tab. Refresh Remote machines or select the workspace.")
+        );
+        assert!(commands.lock().unwrap().is_empty());
     }
 }
 

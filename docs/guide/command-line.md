@@ -74,23 +74,55 @@ Plain `attach` needs a running workspace. The final command starts the named
 workspace, restores it if saved, or attaches if already running. Use percent
 encoding for characters such as spaces in the session part of the URL.
 
-Open the Session Manager with **Ctrl+Space**, then **o**. Select a discovered
-remote session in **Sessions** and press **Enter** to attach. Press **F1**
-for the Session Manager key list. To enter a name manually, press **Ctrl+e**
-for **Remote machines**, then **Right** to focus the host list. Select a host
-with **Enter**, type the exact session name, then press **Enter** to focus
-**Attach**. Press **Enter** again to attach, or press **Tab**, then **Enter**,
-to choose **Start**. **Start** works like `attach --create`. Manual entry
-works even if discovery needs interactive authentication.
+Open the Session Manager with **Ctrl+Space**, then **o**. If **Status** appears,
+press **Tab** to switch to **Sessions**. Tessera updates **Sessions** and
+**Status** as each SSH host's discovery request finishes, even while requests
+to other hosts are pending. Select a discovered remote session and press
+**Enter** to attach at its usual focus.
+Press **Right** on the session or a tab to show its children. Select a pane
+and press **Enter** to open it in a new SSH tab. Opening a tab uses one of
+its listed panes. If the tab has no panes listed, refresh **Remote machines**
+with **Ctrl+e** or select the workspace to attach at its usual focus.
+Press **F1** for the Session Manager key list.
 
-The connection opens in a new tab. When the nested session prompt appears,
-press **2** for **Control this session on focus** to send input to the remote pane.
+Sessions attaches to the discovered workspace even if it has been renamed.
+If Tessera reports a stale selection, close the failed SSH tab if one opened.
+Open Session Manager, then press **Ctrl+e** to open **Remote machines** and
+refresh the list, then press **Esc** to return and select the workspace again
+in **Sessions**. You can select a different workspace using the original name
+once it appears in the refreshed list.
+Sessions attach needs identity-aware discovery on both machines and a remote
+workspace with an immutable ID. Update Tessera on both machines if needed.
+Close any older SSH tabs created from discovery before the update and select
+their workspaces again to use identity-aware attach.
+
+To enter a name manually, press **Ctrl+e** for **Remote machines**, then
+**Right** to focus the host list. Select a host with **Enter**, type the
+exact session name, then press **Enter** to focus
+**Attach**. Press **Enter** again to attach, or press **Tab**, then **Enter**,
+to choose **Start**. **Attach**, **Start**, and explicit CLI attach use the
+exact name you enter, including when another workspace has taken that name.
+**Start** works like `attach --create`. Manual entry also works if discovery
+needs interactive authentication or cannot supply workspace identities.
+
+Use **Test connection** in a host's form to check background SSH discovery.
+If you close the form and run the test again, the new form waits for its own
+result. Closing the add-alias form also dismisses its pending feedback. An
+alias that was saved still appears in the shared host list.
+
+Attaching to or starting a remote session from Session Manager opens it in a
+new tab. When the nested session prompt appears, press **2** for
+**Control this session on focus** to send input to the remote pane.
 With the default bindings, **Ctrl+Space**, then **Alt+]** returns control to
 the local Tessera session so you can switch tabs.
 
-If the connection drops, the remote workspace stays on the SSH host. The
-command pane keeps the error visible. Press **Enter** to retry, or close the
-tab to return to your workspace. From the CLI, rerun the same attach command.
+If the connection drops, the remote workspace stays on the SSH host. In a
+tab opened from Session Manager, the command pane keeps the error visible.
+Press **Enter** to retry, or close the tab to return to your workspace.
+Retrying in an SSH tab opened from **Sessions** keeps the original workspace
+identity and requires a peer version that supports it. To attach by exact name, use
+**Remote machines** or run an explicit CLI attach command.
+Explicit CLI attach runs in the invoking terminal. To retry, rerun the command.
 If a start was interrupted, use the same name to resume or attach to that
 workspace.
 

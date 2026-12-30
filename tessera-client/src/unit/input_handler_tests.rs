@@ -86,6 +86,7 @@ fn close_host_terminal(options: Options) -> (Vec<Action>, Vec<ClientInstruction>
                     config: Config::default(),
                     options,
                     mode: InputMode::Normal,
+                    server_routes_host_paste: Default::default(),
                 },
                 CommandIsExecuting::new(),
                 SenderWithContext::new(send_client_instructions),

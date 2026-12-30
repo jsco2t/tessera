@@ -1,7 +1,8 @@
 use crate::attention::SessionAttention;
+use crate::data::PaneId;
 use crate::input::actions::Action;
 use crate::ipc::{
-    ClientToServerMsg, IpcReceiverWithContext, IpcSenderWithContext, ServerToClientMsg,
+    ClientToServerMsg, ExitReason, IpcReceiverWithContext, IpcSenderWithContext, ServerToClientMsg,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ pub const LOCAL_ANSWER_TIMEOUT: Duration = Duration::from_millis(500);
 pub const REMOTE_ACTIONS_IDLE_EXIT: Duration = Duration::from_secs(30);
 const DETACH_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(2);
 const DETACH_ATTEMPTS: usize = 3;
+pub const CLI_ACTION_TIMEOUT_SUFFIX: &str = ", its outcome is unknown";
 
 pub struct SessionLink {
     sender: IpcSenderWithContext<ClientToServerMsg>,
@@ -261,6 +263,20 @@ struct RemoteActionQueue {
     generation: u64,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum SessionManagementError {
+    #[error("{0}")]
+    Rejected(String),
+    #[error("{0}")]
+    Unconfirmed(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionManagementCreatedItem {
+    Tab(usize),
+    Pane(PaneId),
+}
+
 #[derive(Debug)]
 enum RemoteActionBatch {
     Actions {
@@ -271,7 +287,7 @@ enum RemoteActionBatch {
         runtime_id: Option<String>,
         action: Option<Box<Action>>,
         deadline: Instant,
-        completion: Sender<Result<(), String>>,
+        completion: Sender<Result<Option<SessionManagementCreatedItem>, SessionManagementError>>,
     },
 }
 
@@ -327,7 +343,7 @@ impl RemoteActions {
         runtime_id: Option<String>,
         action: Option<Action>,
         timeout: Duration,
-    ) -> Receiver<Result<(), String>> {
+    ) -> Receiver<Result<Option<SessionManagementCreatedItem>, SessionManagementError>> {
         let (sender, receiver) = channel();
         self.send_target(
             RemoteActionTarget::SocketPath(socket_path),
@@ -418,7 +434,7 @@ fn remote_action_worker(
                 }
             },
         };
-        let (result, completion) = match batch {
+        let error = match batch {
             RemoteActionBatch::Actions {
                 mut actions,
                 completion,
@@ -446,7 +462,11 @@ fn remote_action_worker(
                         send_actions_to_session_path(path, actions)
                     },
                 };
-                (result, completion)
+                let error = result.as_ref().err().cloned();
+                if let Some(completion) = completion {
+                    let _ = completion.send(result);
+                }
+                error
             },
             RemoteActionBatch::Manage {
                 runtime_id,
@@ -461,17 +481,16 @@ fn remote_action_worker(
                         action.map(|action| *action),
                         deadline,
                     ),
-                    RemoteActionTarget::Name(_) => {
-                        Err("Managing a session requires its stable socket path".into())
-                    },
+                    RemoteActionTarget::Name(_) => Err(SessionManagementError::Rejected(
+                        "Managing a session requires its stable socket path".into(),
+                    )),
                 };
-                (result, Some(completion))
+                let error = result.as_ref().err().map(ToString::to_string);
+                let _ = completion.send(result);
+                error
             },
         };
-        if let Some(completion) = completion {
-            let _ = completion.send(result.clone());
-        }
-        if let Err(e) = result {
+        if let Some(e) = error {
             log::error!("Failed to reach session {:?}: {}", target, e);
             let exists = match &target {
                 RemoteActionTarget::Name(name) => session_socket_exists(name),
@@ -511,10 +530,15 @@ fn dispatch_session_management(
     runtime_id: Option<String>,
     action: Option<Action>,
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<Option<SessionManagementCreatedItem>, SessionManagementError> {
     use std::io::ErrorKind;
-    let mut link = connect_for_session_management(deadline, || SessionLink::open_path(path))?;
+    use SessionManagementError::{Rejected, Unconfirmed};
+
+    let mut link = connect_for_session_management(deadline, || SessionLink::open_path(path))
+        .map_err(Unconfirmed)?;
     let stopping = action.is_none();
+    let creates_tab = matches!(action, Some(Action::NewTab { .. }));
+    let creates_pane = matches!(action, Some(Action::NewTiledPane { .. }));
     let request = match (runtime_id, action) {
         (Some(runtime_id), action) => {
             ClientToServerMsg::ManageSessionInRuntime { runtime_id, action }
@@ -527,37 +551,68 @@ fn dispatch_session_management(
         },
         (None, None) => ClientToServerMsg::KillSession,
     };
-    session_management_time_left(deadline)?;
-    link.send(request)?;
+    session_management_time_left(deadline).map_err(Unconfirmed)?;
+    link.send(request).map_err(Unconfirmed)?;
+    let mut created_item = None;
     loop {
         match link.receiver.read_server_message_before(deadline) {
-            Ok(ServerToClientMsg::LogError { lines }) if !lines.is_empty() => {
-                return Err(lines.join("\n"));
+            Ok(ServerToClientMsg::LogError { lines }) => {
+                // The destination has used this same diagnostic with older peers as well.
+                let timed_out = matches!(lines.as_slice(), [line]
+                    if line.starts_with("Action ")
+                        && line.contains(" did not complete within ")
+                        && line.ends_with(CLI_ACTION_TIMEOUT_SUFFIX));
+                if timed_out {
+                    return Err(Unconfirmed(lines.join("\n")));
+                }
+                return Err(Rejected(if lines.is_empty() {
+                    "The session refused the request".into()
+                } else {
+                    lines.join("\n")
+                }));
+            },
+            Ok(ServerToClientMsg::Log { lines }) => {
+                // The CLI sends affected IDs before the acknowledgement. A new tab can include
+                // both a tab and a pane ID, so use only the kind this request asked to create.
+                if let [line] = lines.as_slice() {
+                    let item = if creates_tab {
+                        line.parse().ok().map(SessionManagementCreatedItem::Tab)
+                    } else if creates_pane {
+                        line.strip_prefix("terminal_")
+                            .and_then(|id| id.parse().ok())
+                            .map(|id| SessionManagementCreatedItem::Pane(PaneId::Terminal(id)))
+                    } else {
+                        None
+                    };
+                    created_item = item.or(created_item);
+                }
             },
             Ok(ServerToClientMsg::UnblockInputThread) if !stopping => {
                 let _ = link.send(ClientToServerMsg::ClientExited);
-                return Ok(());
+                return Ok(created_item);
             },
-            Ok(ServerToClientMsg::Exit { .. }) if stopping => return Ok(()),
-            Ok(ServerToClientMsg::Exit { .. } | ServerToClientMsg::LogError { .. }) => {
-                return Err("The session refused the request".into());
+            Ok(ServerToClientMsg::Exit {
+                exit_reason: ExitReason::Normal | ExitReason::IntentionalQuit,
+            }) if stopping => return Ok(None),
+            Ok(ServerToClientMsg::Exit {
+                exit_reason: ExitReason::CustomExitStatus(status),
+            }) if status != 0 => {
+                return Err(Rejected(format!(
+                    "The session refused the request (exit status {status})"
+                )));
+            },
+            Ok(ServerToClientMsg::Exit { .. }) => {
+                return Err(Unconfirmed(
+                    "The session exited before acknowledging the request.".into(),
+                ));
             },
             Ok(_) => {},
-            Err(error)
-                if stopping
-                    && matches!(
-                        error.kind(),
-                        ErrorKind::UnexpectedEof
-                            | ErrorKind::BrokenPipe
-                            | ErrorKind::ConnectionReset
-                    ) =>
-            {
-                return Ok(());
-            },
             Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                return Err("Timed out waiting for the session management request".into());
+                return Err(Unconfirmed(
+                    "Timed out waiting for the session management request.".into(),
+                ));
             },
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(Unconfirmed(error.to_string())),
         }
     }
 }
@@ -789,7 +844,8 @@ mod tests {
                 ..
             }
         ));
-        let shutdown = remote.manage_path_with_result(socket, None, None, Duration::from_secs(2));
+        let shutdown =
+            remote.manage_path_with_result(socket.clone(), None, None, Duration::from_secs(2));
         assert!(matches!(shutdown.try_recv(), Err(TryRecvError::Empty)));
         assert!(
             matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
@@ -808,9 +864,56 @@ mod tests {
             ClientToServerMsg::KillSession
         ));
         drop(request);
-        assert_eq!(
-            shutdown.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Ok(())
+        assert!(
+            matches!(
+                shutdown.recv_timeout(Duration::from_secs(2)).unwrap(),
+                Err(SessionManagementError::Unconfirmed(_))
+            ),
+            "a closed connection does not acknowledge the shutdown"
+        );
+
+        for (diagnostic, unconfirmed) in [
+            ("Close refused", false),
+            (
+                "Action CloseFocus did not complete within 1s, its outcome is unknown",
+                true,
+            ),
+        ] {
+            let close = remote.manage_path_with_result(
+                socket.clone(),
+                Some("captured-runtime".into()),
+                Some(Action::CloseFocus),
+                Duration::from_secs(2),
+            );
+            let mut replies = IpcSenderWithContext::<ServerToClientMsg>::new(accept());
+            let mut requests: IpcReceiverWithContext<ClientToServerMsg> = replies.get_receiver();
+            requests
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            assert!(matches!(
+                requests.try_recv_client_msg().unwrap().0,
+                ClientToServerMsg::ManageSessionInRuntime {
+                    runtime_id,
+                    action: Some(Action::CloseFocus)
+                } if runtime_id == "captured-runtime"
+            ));
+            replies
+                .send_server_msg(ServerToClientMsg::LogError {
+                    lines: vec![diagnostic.into()],
+                })
+                .unwrap();
+            let reply = close.recv_timeout(Duration::from_secs(2)).unwrap();
+            if unconfirmed {
+                assert!(matches!(reply,
+                    Err(SessionManagementError::Unconfirmed(message)) if message == diagnostic));
+            } else {
+                assert!(matches!(reply,
+                    Err(SessionManagementError::Rejected(message)) if message == diagnostic));
+            }
+        }
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+            "neither close is sent again"
         );
     }
 
@@ -823,6 +926,68 @@ mod tests {
             Ok(())
         });
         assert!(matches!(result, Err(error) if error.contains("Timed out")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_management_returns_the_created_item_from_the_acknowledged_request() {
+        use crate::data::SessionManagementCommand;
+        use interprocess::local_socket::prelude::*;
+
+        for (command, logs, created) in [
+            (
+                SessionManagementCommand::NewTab,
+                &["42", "terminal_7"][..],
+                SessionManagementCreatedItem::Tab(42),
+            ),
+            (
+                SessionManagementCommand::NewPane { tab_id: 42 },
+                &["terminal_8"][..],
+                SessionManagementCreatedItem::Pane(PaneId::Terminal(8)),
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let socket = directory.path().join("owner-id");
+            let listener = crate::consts::ipc_bind(&socket).unwrap();
+            let action = command.into_action();
+            let expected_action = action.clone();
+            let server = thread::spawn(move || {
+                let mut replies =
+                    IpcSenderWithContext::<ServerToClientMsg>::new(listener.accept().unwrap());
+                let mut requests: IpcReceiverWithContext<ClientToServerMsg> =
+                    replies.get_receiver();
+                requests
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                assert!(matches!(
+                    requests.try_recv_client_msg().unwrap().0,
+                    ClientToServerMsg::ManageSessionInRuntime { runtime_id, action }
+                        if runtime_id == "frozen-runtime" && action == expected_action
+                ));
+                for log in logs {
+                    replies
+                        .send_server_msg(ServerToClientMsg::Log {
+                            lines: vec![(*log).into()],
+                        })
+                        .unwrap();
+                }
+                replies
+                    .send_server_msg(ServerToClientMsg::UnblockInputThread)
+                    .unwrap();
+                assert!(matches!(
+                    requests.try_recv_client_msg().unwrap().0,
+                    ClientToServerMsg::ClientExited
+                ));
+            });
+            let result = dispatch_session_management(
+                &socket,
+                Some("frozen-runtime".into()),
+                action,
+                Instant::now() + Duration::from_secs(2),
+            );
+            assert_eq!(result.unwrap(), Some(created));
+            server.join().unwrap();
+        }
     }
 
     #[cfg(unix)]

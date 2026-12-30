@@ -3,6 +3,7 @@ use crate::output::Output;
 use crate::panes::{PaneId, PluginPane};
 use crate::plugins::{PluginInstruction, PromptCaller};
 use crate::ClientId;
+use std::time::Instant;
 use tessera_utils::data::{Event, KeyWithModifier, Mouse, OutsideClick, PopupCorner};
 use tessera_utils::errors::prelude::*;
 use tessera_utils::input::layout::Run;
@@ -75,6 +76,7 @@ pub(crate) struct Popup {
     pub wanted_rows: usize,
     pub anchor_pane: Option<PaneId>,
     pub held_back: bool,
+    first_frame_deadline: Option<Instant>,
     pub awaiting_permission: bool,
 }
 
@@ -87,6 +89,10 @@ impl Popup {
     }
     fn takes_focus(&self) -> bool {
         self.behavior.focused || self.awaiting_permission
+    }
+    fn first_frame_has_expired(&self) -> bool {
+        self.first_frame_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
     }
 }
 
@@ -290,6 +296,7 @@ impl Tab {
             wanted_rows,
             anchor_pane: None,
             held_back: false,
+            first_frame_deadline: None,
             awaiting_permission: false,
         });
         self.reflow_popups_for_client(client_id, Some(plugin_id));
@@ -315,11 +322,13 @@ impl Tab {
             .flat_map(|stack| stack.iter_mut())
             .find(|popup| popup.plugin_id() == Some(plugin_id))
     }
-    pub fn hold_back_popup(&mut self, plugin_id: u32) {
+    pub fn hold_back_popup(&mut self, plugin_id: u32, first_frame_deadline: Option<Instant>) {
         if let Some(popup) = self.popup_with_plugin_id_mut(plugin_id) {
             popup.held_back = true;
+            popup.first_frame_deadline = first_frame_deadline;
         }
     }
+    // Returns whether the held popup changed, including expiry without a reveal.
     pub fn reveal_popup(&mut self, plugin_id: u32) -> bool {
         let Some(popup) = self.popup_with_plugin_id_mut(plugin_id) else {
             return false;
@@ -327,11 +336,33 @@ impl Tab {
         if !popup.held_back {
             return false;
         }
+        if popup.first_frame_has_expired() {
+            self.discard_expired_popup(plugin_id);
+            return true;
+        }
         popup.held_back = false;
         popup.pane.set_should_render(true);
         popup.pane.render_full_viewport();
         self.set_force_render();
         true
+    }
+    fn discard_expired_popup(&mut self, plugin_id: u32) {
+        self.close_popup_with_plugin_id(plugin_id);
+        let _ = self
+            .senders
+            .send_to_plugin(PluginInstruction::Unload(plugin_id));
+    }
+    pub(super) fn discard_expired_popups(&mut self) {
+        let expired: Vec<_> = self
+            .popups
+            .values()
+            .flatten()
+            .filter(|popup| popup.first_frame_has_expired())
+            .filter_map(Popup::plugin_id)
+            .collect();
+        for plugin_id in expired {
+            self.discard_expired_popup(plugin_id);
+        }
     }
     pub fn drop_popup_render_of_another_size(
         &mut self,
@@ -627,17 +658,25 @@ impl Tab {
     pub fn send_key_to_popup(
         &mut self,
         client_id: ClientId,
-        key_with_modifier: KeyWithModifier,
+        key_with_modifier: impl Into<Option<KeyWithModifier>>,
         raw_bytes: Vec<u8>,
         is_kitty_keyboard_protocol: bool,
     ) -> bool {
-        let Some(plugin_id) = self.popup_plugin_id(client_id) else {
+        let Some(popup) = self.top_focused_popup(client_id) else {
             return false;
         };
+        let Some(plugin_id) = popup.plugin_id() else {
+            return false;
+        };
+        let key_with_modifier = key_with_modifier.into();
+        // Paste fragments have no key. Permission answers require a key event.
+        if popup.awaiting_permission && key_with_modifier.is_none() {
+            return true;
+        }
         if self.live_views.borrow().is_captured(plugin_id, client_id) {
             self.live_views.borrow_mut().send_key(
                 client_id,
-                &Some(key_with_modifier),
+                &key_with_modifier,
                 &raw_bytes,
                 is_kitty_keyboard_protocol,
             );
@@ -645,7 +684,7 @@ impl Tab {
         }
         let adjusted_input = match self.popup_pane_mut(plugin_id) {
             Some(pane) => pane.adjust_input_to_terminal(
-                &Some(key_with_modifier),
+                &key_with_modifier,
                 raw_bytes,
                 is_kitty_keyboard_protocol,
                 Some(client_id),
@@ -1024,6 +1063,7 @@ impl Tab {
                 if let Some((character_chunks, raw_vte_output, _sixel_chunks, _kitty_chunks)) =
                     rendered
                 {
+                    popup.first_frame_deadline = None;
                     output
                         .add_character_chunks_to_client(
                             *client_id,

@@ -376,6 +376,12 @@ fn describe(action: &Action) -> (String, Category) {
 }
 
 fn describe_sequence(actions: &[Action]) -> (String, Category) {
+    if let Some(target) = rename_binding_target(actions) {
+        return match target {
+            RenameBindingTarget::Pane => ("Rename pane".to_owned(), Category::Panes),
+            RenameBindingTarget::Tab => ("Rename tab".to_owned(), Category::Tabs),
+        };
+    }
     if actions.is_empty() {
         return ("No action".to_owned(), Category::Miscellaneous);
     }

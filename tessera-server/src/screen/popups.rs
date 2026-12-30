@@ -2,7 +2,7 @@ use super::{Screen, ScreenInstruction};
 use crate::background_jobs::BackgroundJob;
 use crate::panes::PaneId;
 use crate::plugins::{PluginInstruction, PopupRequest, PromptCaller, SERVER_NOTICE_CALLER_ID};
-use crate::route::PopupScroll;
+use crate::route::{NotificationEnd, PopupScroll};
 use crate::tab::{
     ClipboardCopyCompletion, ContextMenuRequest, PopupBehavior, PopupMouseOutcome, PopupPlacement,
     Tab,
@@ -23,6 +23,7 @@ use tessera_utils::input::context_menu::context_menu_shortcut;
 use tessera_utils::input::context_menu::ContextMenuConfig;
 use tessera_utils::input::layout::RunPluginOrAlias;
 use tessera_utils::input::mouse::{MouseEvent, MouseEventType};
+use tessera_utils::input::sidebar_keys;
 use tessera_utils::pane_size::{Size, Viewport};
 use tessera_utils::plugin_api::event::ProtobufContextMenuAction;
 use tessera_utils::position::Position;
@@ -170,12 +171,7 @@ impl Screen {
         key: tessera_utils::data::KeyWithModifier,
         claim: impl FnOnce() -> bool,
     ) -> bool {
-        if ![
-            tessera_utils::data::BareKey::PageDown,
-            tessera_utils::data::BareKey::PageUp,
-        ]
-        .iter()
-        .any(|bare| key == tessera_utils::data::KeyWithModifier::new(*bare).with_alt_modifier())
+        if !sidebar_keys::is_help_paging_key(&key)
             || self.client_has_focused_popup(client_id)
             || self.live_views.borrow().captured_by(client_id).is_some()
         {
@@ -196,8 +192,11 @@ impl Screen {
             return false;
         };
         if tab
-            .get_active_pane_id(client_id)
-            .is_some_and(|pane| self.should_route_keys_to_pane(client_id, pane))
+            .focused_sidebar_width_key(client_id)
+            .is_some_and(|width| sidebar_keys::is_width_toggle(mode, &width, &key))
+            || tab
+                .get_active_pane_id(client_id)
+                .is_some_and(|pane| self.should_route_keys_to_pane(client_id, pane))
         {
             return false;
         }
@@ -364,6 +363,13 @@ impl Screen {
             .any(|tab| tab.has_focused_popup_for_client(client_id))
     }
     fn report_popup_state(&self, client_id: ClientId) {
+        self.report_popup_state_with_completion(client_id, None);
+    }
+    pub(super) fn report_popup_state_with_completion(
+        &self,
+        client_id: ClientId,
+        completion: Option<NotificationEnd>,
+    ) {
         let takes_all_keys = self
             .tabs
             .values()
@@ -375,6 +381,7 @@ impl Screen {
                 client_id,
                 self.client_has_focused_popup(client_id),
                 takes_all_keys,
+                completion,
             ));
     }
     fn unload_popups(&self, plugin_ids: &[u32]) {
@@ -1000,7 +1007,9 @@ impl Screen {
         behavior: crate::tab::PopupBehavior,
     ) {
         let clipboard_notice = (caller.plugin_id == CLIPBOARD_NOTICE_CALLER_ID).then_some(caller);
-        if clipboard_notice.is_some() && !self.clipboard_notice_is_current(caller) {
+        if (clipboard_notice.is_some() && !self.clipboard_notice_is_current(caller))
+            || (caller.is_rename_dialogue() && !self.has_current_rename_prompt(caller))
+        {
             let _ = self
                 .bus
                 .senders
@@ -1186,7 +1195,11 @@ impl Screen {
                 caller_tab_name,
             );
         }
-        let _ = self
+        let rename_caller = match &popup_request {
+            PopupRequest::Prompt(caller) if caller.is_rename_dialogue() => Some(*caller),
+            _ => None,
+        };
+        let result = self
             .bus
             .senders
             .send_to_plugin(PluginInstruction::LoadPopup {
@@ -1204,6 +1217,11 @@ impl Screen {
                 initial_events: vec![],
                 pipe: Some((popup_request, caller_args)),
             });
+        if result.is_err() {
+            if let Some(caller) = rename_caller {
+                self.withdraw_rename_prompt(caller.client_id);
+            }
+        }
     }
     pub fn add_popup(
         &mut self,
@@ -1258,6 +1276,10 @@ impl Screen {
                 .send_to_plugin(PluginInstruction::Unload(plugin_id));
             return Ok(());
         }
+        let clipboard_deadline = behavior
+            .clipboard_notice
+            .and_then(|caller| self.clipboard_notice_requests.get(&caller.client_id))
+            .and_then(|(_, _, deadline)| *deadline);
         let title = run_plugin_or_alias.location_string();
         let invoked_with = Some(tessera_utils::input::layout::Run::Plugin(
             run_plugin_or_alias,
@@ -1279,7 +1301,7 @@ impl Screen {
                     title,
                 )?;
                 tab.set_popup_anchor(plugin_id, anchor_pane);
-                tab.hold_back_popup(plugin_id);
+                tab.hold_back_popup(plugin_id, clipboard_deadline);
                 replaced
             },
             None => return Ok(()),
@@ -1290,7 +1312,17 @@ impl Screen {
                 .senders
                 .send_to_plugin(PluginInstruction::Unload(replaced_plugin_id));
         }
-        self.schedule_popup_reveal(plugin_id, POPUP_REVEAL_FALLBACK_MS);
+        // A command notice should only reveal on actual content. If none has
+        // arrived by the deadline, the fallback discards the held popup.
+        let reveal_delay_ms = clipboard_deadline
+            .map(|deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u64
+                    + 1
+            })
+            .unwrap_or(POPUP_REVEAL_FALLBACK_MS);
+        self.schedule_popup_reveal(plugin_id, reveal_delay_ms);
         self.report_popup_state(client_id);
         self.report_client_visible_plugins();
         self.render(None)
@@ -1614,9 +1646,11 @@ impl Screen {
             return;
         };
         self.withdraw_clipboard_copy_notice(client_id);
-        if matches!(completion, ClipboardCopyCompletion::Failed) {
-            return;
-        }
+        let deadline = match &completion {
+            ClipboardCopyCompletion::Command(pending) => Some(pending.deadline),
+            ClipboardCopyCompletion::Dispatched => None,
+            ClipboardCopyCompletion::Failed => return,
+        };
         let caller = PromptCaller {
             plugin_id: CLIPBOARD_NOTICE_CALLER_ID,
             client_id,
@@ -1624,14 +1658,15 @@ impl Screen {
         };
         self.next_clipboard_notice_request_id += 1;
         self.clipboard_notice_requests
-            .insert(client_id, (caller, tab_id));
+            .insert(client_id, (caller, tab_id, deadline));
 
-        if let ClipboardCopyCompletion::Command(completion) = completion {
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        if let ClipboardCopyCompletion::Command(pending) = completion {
             let sender = self.bus.senders.to_screen.clone();
             crate::global_async_runtime::get_tokio_runtime().spawn(async move {
                 // A clipboard owner can outlive this notice window. It still gets reaped.
-                if let Ok(Ok(())) = tokio::time::timeout_at(deadline, completion).await {
+                if let Ok(Ok(())) =
+                    tokio::time::timeout_at(pending.deadline.into(), pending.completion).await
+                {
                     if let Some(sender) = sender {
                         let _ = sender.send(ScreenInstruction::ClipboardCopyCompleted(caller));
                     }
@@ -1644,12 +1679,14 @@ impl Screen {
     fn clipboard_notice_is_current(&self, caller: PromptCaller) -> bool {
         self.clipboard_notice_requests
             .get(&caller.client_id)
-            .is_some_and(|(current, tab_id)| {
-                *current == caller && self.active_tab_ids.get(&caller.client_id) == Some(tab_id)
+            .is_some_and(|(current, tab_id, deadline)| {
+                *current == caller
+                    && self.active_tab_ids.get(&caller.client_id) == Some(tab_id)
+                    && deadline.is_none_or(|deadline| Instant::now() < deadline)
             })
     }
     pub(super) fn withdraw_clipboard_copy_notice(&mut self, client_id: ClientId) {
-        if let Some((caller, _)) = self.clipboard_notice_requests.remove(&client_id) {
+        if let Some((caller, _, _)) = self.clipboard_notice_requests.remove(&client_id) {
             let _ = self
                 .bus
                 .senders

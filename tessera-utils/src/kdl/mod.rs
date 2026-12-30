@@ -50,6 +50,8 @@ use std::time::Duration;
 use crate::input::actions::{Action, SearchDirection, SearchOption};
 use crate::input::command::RunCommandAction;
 
+pub(crate) const NAME_FOLLOWS_LAYOUT_ANNOTATION: &str = "tessera-name-follows-layout";
+
 #[macro_export]
 macro_rules! parse_kdl_action_arguments {
     ( $action_name:expr, $action_arguments:expr, $action_node:expr ) => {{

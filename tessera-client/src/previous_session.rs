@@ -2,25 +2,31 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tessera_utils::session_history::SESSION_HISTORY_LIMIT;
 
-/// Owns the whole automatic attachment deadline, including a blocked IPC write.
-/// Timeout cleanup must not use the connection's sender or receiver mutexes.
+const RECOVERY_LIMIT: Duration = Duration::from_secs(5);
+const VALIDATION_CLEANUP_GRACE: Duration = Duration::from_millis(250);
+
+/// Watches the IPC phase of automatic recovery against the original deadline.
+/// Timeout cleanup must not use the connection's sender or receiver mutexes,
+/// and the watchdog must stop before a retry can start a Git query.
 pub(crate) struct AttachmentDeadline {
+    expires_at: Instant,
     armed: Arc<AtomicBool>,
     cancel: Option<std::sync::mpsc::Sender<()>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl AttachmentDeadline {
-    pub(crate) fn start(on_timeout: impl FnOnce() + Send + 'static) -> Self {
+    pub(crate) fn start(expires_at: Instant, on_timeout: impl FnOnce() + Send + 'static) -> Self {
         let armed = Arc::new(AtomicBool::new(true));
         let (cancel, receiver) = std::sync::mpsc::channel();
         let active = armed.clone();
         let worker = std::thread::spawn(move || {
             if matches!(
-                receiver.recv_timeout(std::time::Duration::from_secs(5)),
+                receiver.recv_timeout(expires_at.saturating_duration_since(Instant::now())),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ) && active.swap(false, Ordering::SeqCst)
             {
@@ -28,9 +34,20 @@ impl AttachmentDeadline {
             }
         });
         Self {
+            expires_at,
             armed,
             cancel: Some(cancel),
             worker: Some(worker),
+        }
+    }
+
+    pub(crate) fn finish_on_render(mut self) {
+        if Instant::now() >= self.expires_at {
+            // Keep the watchdog armed if the render arrived after expiry,
+            // even when the watchdog has not yet had a chance to run.
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -60,6 +77,17 @@ pub(crate) struct Destination {
     pub managed_worktree_id: Option<String>,
 }
 
+pub(crate) struct RecoveryTarget {
+    pub destination: Destination,
+    pub deadline: Instant,
+}
+
+impl RecoveryTarget {
+    pub(crate) fn is_available(&self) -> bool {
+        resolve_available(&self.destination, self.deadline).is_some()
+    }
+}
+
 /// Successful local attachments in this client process, oldest first.
 /// Automatic recovery never consults name resolution or creates a session.
 #[derive(Default)]
@@ -81,13 +109,42 @@ impl ReconnectHistory {
         }
         self.sessions
             .retain(|entry| entry.endpoint != destination.endpoint);
-        let Some(destination) = record(&destination) else {
-            return;
+        let destination = if automatic || destination.managed_worktree_id.is_some() {
+            // These endpoints were validated just before connecting. Avoid
+            // another index lookup on the first render.
+            destination
+        } else {
+            let Some(destination) = record(&destination) else {
+                return;
+            };
+            destination
         };
         self.sessions.push(destination);
         if self.sessions.len() > SESSION_HISTORY_LIMIT {
             self.sessions.remove(0);
         }
+    }
+
+    pub(crate) fn begin_recovery(
+        &mut self,
+        current: &std::path::Path,
+        usable: bool,
+    ) -> Option<RecoveryTarget> {
+        let deadline = Instant::now() + RECOVERY_LIMIT;
+        let destination =
+            self.recover(current, usable, |entry| resolve_available(entry, deadline))?;
+        Some(RecoveryTarget {
+            destination,
+            deadline,
+        })
+    }
+
+    pub(crate) fn retry_recovery(&mut self, deadline: Instant) -> Option<RecoveryTarget> {
+        let destination = self.next_available(|entry| resolve_available(entry, deadline))?;
+        Some(RecoveryTarget {
+            destination,
+            deadline,
+        })
     }
 
     pub(crate) fn recover(
@@ -121,13 +178,33 @@ impl ReconnectHistory {
     }
 }
 
-pub(crate) fn resolve_available(destination: &Destination) -> Option<Destination> {
-    resolve_destination(
-        destination,
-        crate::endpoint_has_managed_identity,
-        crate::managed_worktree_endpoint,
-        tessera_utils::session_index::registered_session_name_for_id,
-    )
+fn resolve_available(destination: &Destination, deadline: Instant) -> Option<Destination> {
+    if Instant::now() >= deadline {
+        return None;
+    }
+    let destination = destination.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    // Keep checkout I/O off the terminal thread. Controlled Git queries stop
+    // at the deadline. Leave time to reap them before returning to the shell,
+    // even if the validation thread is waiting on another filesystem operation.
+    std::thread::Builder::new()
+        .name("previous_session_validation".into())
+        .spawn(move || {
+            let available = resolve_destination(
+                &destination,
+                crate::endpoint_has_managed_identity,
+                |id| crate::managed_worktree_endpoint_until(id, deadline),
+                tessera_utils::session_index::registered_session_name_for_id,
+            );
+            let _ = send.send(available);
+        })
+        .ok()?;
+    let wait = (deadline + VALIDATION_CLEANUP_GRACE).saturating_duration_since(Instant::now());
+    receive
+        .recv_timeout(wait)
+        .ok()
+        .flatten()
+        .filter(|_| Instant::now() < deadline)
 }
 
 pub(crate) fn recordable_destination(destination: &Destination) -> Option<Destination> {
@@ -267,6 +344,20 @@ mod tests {
             "no registered identity remains"
         );
         assert_eq!(resolve(&prior, Some("renamed")).unwrap().name, "renamed");
+    }
+
+    #[test]
+    fn attaching_to_a_validated_worktree_records_history_without_an_index_lookup() {
+        let mut history = ReconnectHistory::default();
+        let mut worktree = destination("worktree", "worktree-id");
+        worktree.managed_worktree_id = Some("worktree-id".into());
+        history.attached(worktree.clone(), false, |_| {
+            panic!("a validated worktree should not need another index lookup before rendering")
+        });
+        assert_eq!(
+            history.recover(std::path::Path::new("other-id"), true, registered),
+            Some(worktree)
+        );
     }
 
     #[test]

@@ -1385,6 +1385,7 @@ pub enum Event {
     SessionHistoryUpdate(crate::session_history::SessionHistoryInfo),
     PluginSettingsEntries(Vec<PluginSettingsEntry>),
     RemoteConnectionsUpdate(crate::remote::RemoteConnections),
+    RemoteOperationResult(crate::remote::RemoteOperationResult),
     LiveViewStateChanged {
         target: Option<PaneAddress>,
         state: MirrorState,
@@ -1400,6 +1401,8 @@ pub enum Event {
     Diagnostics(crate::diagnostics::DiagnosticsReport),
     /// A batch of the plugin API trace. Subscribing turns the trace on.
     PluginApiTrace(crate::diagnostics::ApiTraceBatch),
+    /// How physical keys reach this component's pane or popup.
+    PluginKeyRouting(PluginKeyRouting),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -4447,6 +4450,26 @@ impl fmt::Display for OutsideClick {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum PluginKeyRouting {
+    #[default]
+    Pane,
+    Popup,
+    CapturingPopup,
+}
+
+impl PluginKeyRouting {
+    pub fn captures_key(self, key: &KeyWithModifier) -> bool {
+        match self {
+            Self::Pane => false,
+            Self::Popup => {
+                key.has_no_modifiers() && matches!(key.bare_key, BareKey::Esc | BareKey::Enter)
+            },
+            Self::CapturingPopup => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct PopupOptions {
@@ -5351,6 +5374,7 @@ pub enum PluginCommand {
     KillSessionsAndReply(Vec<String>), // one or more session names; sends a response back
     ListWorktreeSessions,
     ListRelatedWorktreeSessions,
+    ListRelatedWorktreeRecords,
     PrepareWorktreeSession {
         session_id: String,
     },
@@ -5363,6 +5387,7 @@ pub enum PluginCommand {
     RemoveWorktreeSession {
         session_id: String,
     },
+    RunWorktreeOperationInBackground(crate::components::WorktreeOperation),
     DeleteDeadSessionAndReply(String), // session name; sends a response back
     DeleteAllDeadSessionsAndReply,     // no payload; sends a response back
     FocusHostSession,

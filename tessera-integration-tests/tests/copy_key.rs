@@ -1,12 +1,13 @@
 #![cfg(unix)]
 
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::engine::Engine as _;
 use tessera_integration_tests::{
-    claim_first_terminal_and_wait_for_prompt, keys, FakePtyHandle, GridSnapshot, TestClient,
-    TestRunner, TestSession, TERMINAL_SIZE,
+    claim_first_terminal_and_wait_for_prompt, keys, wait_for, FakePtyHandle, GridSnapshot, Size,
+    TestClient, TestRunner, TestSession, TERMINAL_SIZE,
 };
 
 const CONFIG: &str = concat!(
@@ -276,6 +277,212 @@ fn a_clipboard_helper_that_succeeds_shows_the_notice() {
     });
     assert_eq!(std::fs::read(received).unwrap(), b"copy me");
     zellij.quit();
+}
+
+struct GatedClipboard {
+    directory: tempfile::TempDir,
+}
+
+impl GatedClipboard {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("copy-helper"),
+            r#"cd "$1" || exit 1
+printf '%s\n' "$$" > started
+step=0
+while ! test -e read-gate; do
+    step=$((step + 1))
+    test "$step" -lt 300 || exit 1
+    sleep 0.05
+done
+cat > received || exit 1
+touch finished
+"#,
+        )
+        .unwrap();
+        Self { directory }
+    }
+
+    fn config(&self) -> String {
+        let directory = self.directory.path();
+        format!(
+            "{MOUSE_COPY_CONFIG}copy_command \"sh {} {}\"\n",
+            directory.join("copy-helper").display(),
+            directory.display()
+        )
+    }
+
+    fn pid(&self) -> Option<u32> {
+        std::fs::read_to_string(self.directory.path().join("started"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    fn release(&self) {
+        std::fs::write(self.directory.path().join("read-gate"), []).unwrap();
+    }
+
+    fn assert_delivered(&self, expected: &str, pid: u32) {
+        wait_for(
+            "the clipboard helper to receive stdin and be reaped",
+            || self.directory.path().join("finished").exists() && !process_exists(pid),
+        );
+        assert_eq!(
+            std::fs::read(self.directory.path().join("received")).unwrap(),
+            expected.as_bytes()
+        );
+    }
+}
+
+impl Drop for GatedClipboard {
+    fn drop(&mut self) {
+        // Release a blocked baseline too, so a failed assertion cannot strand the
+        // Screen or the helper. Keep the fixture files until the helper sees EOF.
+        let _ = std::fs::write(self.directory.path().join("read-gate"), []);
+        if let Some(pid) = self.pid() {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline && process_exists(pid) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+fn process_exists(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn start_large_selection(clipboard: &GatedClipboard) -> (TestSession, FakePtyHandle, String) {
+    let session = TestRunner::new(Size {
+        cols: 240,
+        rows: 440,
+    })
+    .with_top_bar()
+    .with_config(&clipboard.config())
+    .start();
+    let terminal = claim_first_terminal_and_wait_for_prompt(&session);
+    terminal.disable_echo();
+
+    // More than 80 KiB, with no wrapped lines or trailing blanks.
+    let text = (0..420)
+        .map(|line| format!("selection-{line:03} {}", "x".repeat(180)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    terminal.output(format!("\r\x1b[2J\x1b[H{}\r\n", text.replace('\n', "\r\n")).as_bytes());
+    session.wait_until("the full clipboard selection is visible", |grid| {
+        grid.contains("selection-000") && grid.contains("selection-419")
+    });
+    (session, terminal, text)
+}
+
+fn select_large_text(session: &TestSession) {
+    let grid = session.snapshot();
+    let (start_row, start_column) = text_coordinates(&grid, "selection-000");
+    let (last_row, last_column) = text_coordinates(&grid, "selection-419");
+    let end_column = last_column + "selection-419 ".len() + 180;
+    let client = session.main_client();
+    send_mouse(client, start_row, start_column, 0, 'M');
+    send_mouse(client, last_row, end_column, 32, 'M');
+    send_mouse(client, last_row, end_column, 0, 'm');
+}
+
+#[test]
+fn a_clipboard_helper_waiting_for_stdin_does_not_block_screen_or_notify_late() {
+    let clipboard = GatedClipboard::new();
+    let (mut session, terminal, text) = start_large_selection(&clipboard);
+    select_large_text(&session);
+    wait_for("the clipboard helper to start behind the gate", || {
+        clipboard.pid().is_some()
+    });
+    let pid = clipboard.pid().unwrap();
+    let helper_started = Instant::now();
+    let stdin_before = terminal.stdin_bytes().len();
+    terminal.output(b"output during clipboard copy");
+    session.send_stdin(b"!");
+    let responsive_by = helper_started + Duration::from_secs(1);
+    let (rendered, received_key) = loop {
+        let rendered = session.snapshot().contains("output during clipboard copy");
+        let received_key = terminal.stdin_bytes()[stdin_before..].contains(&b'!');
+        if (rendered && received_key) || Instant::now() >= responsive_by {
+            break (rendered, received_key);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    assert!(!clipboard.directory.path().join("read-gate").exists());
+    let raw_before_release = session.raw_bytes().len();
+    std::thread::sleep(Duration::from_millis(2100).saturating_sub(helper_started.elapsed()));
+    clipboard.release();
+    clipboard.assert_delivered(&text, pid);
+
+    // Keep observing a fresh frame after the successful late exit as well as
+    // the raw output, which retains any notice that had already disappeared.
+    terminal.output(b"\r\noutput after late clipboard exit");
+    session.wait_until("Screen rendered after the late successful copy", |grid| {
+        grid.contains("output after late clipboard exit")
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let late_notice = session.raw_bytes()[raw_before_release..]
+        .windows(COPY_NOTICE.len())
+        .any(|bytes| bytes == COPY_NOTICE.as_bytes());
+    session.quit();
+    assert!(
+        rendered && received_key && !late_notice,
+        "clipboard copy failed the activity or deadline check (rendered: {rendered}, received key: {received_key}, late notice: {late_notice})"
+    );
+}
+
+#[test]
+fn releasing_the_clipboard_helper_promptly_delivers_all_bytes_and_shows_one_notice() {
+    let clipboard = GatedClipboard::new();
+    let (mut session, terminal, text) = start_large_selection(&clipboard);
+    let accepted_at = Instant::now();
+    select_large_text(&session);
+    wait_for("the clipboard helper to wait for stdin", || {
+        clipboard.pid().is_some()
+    });
+    let pid = clipboard.pid().unwrap();
+    assert!(!clipboard.directory.path().join("received").exists());
+    assert!(accepted_at.elapsed() < Duration::from_secs(2));
+    clipboard.release();
+
+    let notice = session.wait_until("the successful large copy shows its notice", |grid| {
+        grid.contains(COPY_NOTICE)
+    });
+    let shown_at = Instant::now();
+    assert_eq!(
+        notice
+            .lines()
+            .iter()
+            .filter(|line| line.contains(COPY_NOTICE))
+            .count(),
+        1
+    );
+    clipboard.assert_delivered(&text, pid);
+    session.wait_until("the copy notice expires", |grid| {
+        !grid.contains(COPY_NOTICE)
+    });
+    assert!(shown_at.elapsed() < Duration::from_secs(3));
+
+    let output_after_notice = session.raw_bytes().len();
+    terminal.output(b"\r\noutput after clipboard notice");
+    session.wait_until(
+        "the terminal renders without reopening the notice",
+        |grid| grid.contains("output after clipboard notice") && !grid.contains(COPY_NOTICE),
+    );
+    assert!(!session.raw_bytes()[output_after_notice..]
+        .windows(COPY_NOTICE.len())
+        .any(|bytes| bytes == COPY_NOTICE.as_bytes()));
+    session.quit();
 }
 
 #[test]

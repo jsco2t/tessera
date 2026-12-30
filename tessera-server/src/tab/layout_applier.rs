@@ -694,6 +694,7 @@ impl<'a> LayoutApplier<'a> {
                 styled_underlines: self.styled_underlines,
             },
         );
+        new_pane.is_automatic_onboarding = floating_pane_layout.is_automatic_onboarding;
         if floating_pane_layout.name_follows_layout {
             new_pane.set_generated_name(floating_pane_layout.name.as_deref().unwrap_or_default());
         }
@@ -1540,7 +1541,7 @@ impl<'a> PaneApplier<'a> {
             .floating_panes
             .position_floating_pane_layout_or(&floating_panes_layout, pane.position_and_size());
         if let Some(pane_title) = floating_panes_layout.name.as_ref() {
-            pane.set_title(pane_title.into());
+            pane.set_title(pane_title.into(), floating_panes_layout.name_follows_layout);
         }
         if floating_panes_layout.focus.unwrap_or(false) {
             self.new_focused_pane_id = Some(pane.pid());
@@ -1652,7 +1653,7 @@ impl<'a> PaneApplier<'a> {
             pane.set_border_style_override(border_style);
         }
         if let Some(pane_title) = layout.name.as_ref() {
-            pane.set_title(pane_title.into());
+            pane.set_title(pane_title.into(), layout.name_follows_layout);
         }
     }
 }
