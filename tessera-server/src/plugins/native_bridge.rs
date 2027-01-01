@@ -6,8 +6,7 @@ use crate::plugins::pipes::{
 };
 use crate::plugins::plugin_loader::PluginLoader;
 use crate::plugins::plugin_map::{
-    AtomicEvent, PluginEnv, PluginMap, PluginMetadata, RemovedPluginAssets, RunningPlugin,
-    SharedSlot,
+    AtomicEvent, PluginMap, PluginMetadata, RemovedPluginAssets, RunningPlugin, SharedSlot,
 };
 use crate::plugins::prompt_requests::{PromptAction, PromptCaller, PromptRequests};
 use crate::plugins::settings_entries::{PluginIdentity, SettingsEntries};
@@ -35,10 +34,9 @@ use tessera_utils::consts::{TESSERA_CACHE_DIR, TESSERA_SESSION_CACHE_DIR};
 use tessera_utils::data::{
     FloatingPaneCoordinates, HostTerminalThemeMode, InputMode, KeybindPresetInfo,
     KeybindPresetWithError, KeybindsVec, LayoutInfo, LayoutWithError, PaneContents,
-    PaneRenderReport, PermissionStatus, PermissionType, PipeMessage, PipeSource, PluginKeyRouting,
+    PaneRenderReport, PipeMessage, PipeSource, PluginKeyRouting,
 };
 use tessera_utils::diagnostics::{DiagnosticsReport, DiagnosticsSection, PluginErrorLog};
-use tessera_utils::input::permission::PermissionCache;
 use tokio::sync::mpsc::Sender;
 use url::Url;
 
@@ -271,7 +269,6 @@ pub struct NativeBridge {
     plugin_map: Arc<Mutex<PluginMap>>,
     plugin_executor: Arc<PinnedExecutor>,
     next_plugin_id: PluginId,
-    plugin_ids_waiting_for_permission_request: HashSet<PluginId>,
     cached_events_for_pending_plugins: HashMap<PluginId, Vec<EventOrPipeMessage>>,
     cached_resizes_for_pending_plugins: HashMap<PluginId, (usize, usize)>, // (rows, columns)
     cached_worker_messages: HashMap<PluginId, Vec<(ClientId, String, String, String)>>, // Vec<clientid,
@@ -359,7 +356,6 @@ impl NativeBridge {
             watcher,
             next_plugin_id: 0,
             cached_events_for_pending_plugins: HashMap::new(),
-            plugin_ids_waiting_for_permission_request: HashSet::new(),
             cached_resizes_for_pending_plugins: HashMap::new(),
             cached_worker_messages: HashMap::new(),
             loading_plugins: HashSet::new(),
@@ -411,7 +407,6 @@ impl NativeBridge {
             tab_index,
             size,
             cwd,
-            skip_cache,
         } = options;
         self.load_plugin_with_kind(
             run,
@@ -419,7 +414,6 @@ impl NativeBridge {
                 tab_index,
                 size,
                 cwd,
-                skip_cache,
             },
             client_id,
             false,
@@ -436,7 +430,6 @@ impl NativeBridge {
             tab_index,
             size,
             cwd,
-            skip_cache,
         } = options;
         self.load_plugin_internal(
             run,
@@ -444,7 +437,6 @@ impl NativeBridge {
                 tab_index,
                 size,
                 cwd,
-                skip_cache,
             },
             client_id,
             is_background,
@@ -462,7 +454,6 @@ impl NativeBridge {
             tab_index,
             size,
             cwd,
-            skip_cache,
         } = options;
         let loaded = self.load_plugin_internal(
             run,
@@ -470,7 +461,6 @@ impl NativeBridge {
                 tab_index,
                 size,
                 cwd,
-                skip_cache,
             },
             client_id,
             false,
@@ -495,7 +485,6 @@ impl NativeBridge {
             tab_index,
             size,
             cwd,
-            skip_cache,
         } = options;
         let _err_context = move || "failed to load plugin".to_string();
 
@@ -530,7 +519,7 @@ impl NativeBridge {
         if let Some(run) = run {
             let run = canonical_run_plugin(run);
             if let Some(plugin_config) = super::plugin_loader::config_from_run(&run) {
-                if self.module_is_shared(&plugin_config, skip_cache) {
+                if self.module_is_shared(&plugin_config) {
                     return self.load_shared_slot(
                         run,
                         plugin_config,
@@ -538,7 +527,6 @@ impl NativeBridge {
                             tab_index,
                             size,
                             cwd,
-                            skip_cache,
                         },
                         client_id,
                         is_background,
@@ -608,7 +596,6 @@ impl NativeBridge {
                     move |senders, plugin_map, connected_clients| {
                         let mut plugin_map = plugin_map.lock().unwrap();
                         match PluginLoader::new(
-                            skip_cache,
                             loading_context,
                             senders.clone(),
                             &mut plugin_map,
@@ -631,7 +618,6 @@ impl NativeBridge {
 
                         let _ = senders.send_to_plugin(PluginInstruction::ApplyCachedEvents {
                             plugin_ids: vec![plugin_id],
-                            done_receiving_permissions: false,
                         });
                     },
                 );
@@ -668,8 +654,7 @@ impl NativeBridge {
     /// instances in the plugin map, such as the previous one of a reload,
     /// the plugin's for other clients, or one whose own `load` trapped (the
     /// loader adds it before calling `load`, and Tessera keeps a crashed
-    /// instance until its pane closes or it's reloaded); unless it waits on
-    /// a permission answer, which ends it instead. A later pipe or load for
+    /// instance until its pane closes or it's reloaded). A later pipe or load for
     /// its location starts afresh if no instance of it remains.
     pub fn load_failed(&mut self, plugin_id: PluginId) {
         if let Some(run_plugin) = self.run_plugin_of_loading_plugin_id(plugin_id).cloned() {
@@ -1001,10 +986,8 @@ impl NativeBridge {
         plugin_executor.execute_for_plugin(
             plugin_id,
             move |senders, plugin_map, connected_clients| {
-                let skip_cache = true; // we want to explicitly reload the plugin
                 let mut plugin_map = plugin_map.lock().unwrap();
                 match PluginLoader::new(
-                    skip_cache,
                     loading_context,
                     senders.clone(),
                     &mut plugin_map,
@@ -1026,7 +1009,6 @@ impl NativeBridge {
                 }
                 let _ = senders.send_to_plugin(PluginInstruction::ApplyCachedEvents {
                     plugin_ids: vec![plugin_id],
-                    done_receiving_permissions: false,
                 });
             },
         );
@@ -1035,7 +1017,7 @@ impl NativeBridge {
     pub fn reload_plugin(&mut self, run_plugin: &RunPlugin) -> Result<()> {
         let canonical = canonical_run_plugin(run_plugin);
         if let Some(plugin_config) = super::plugin_loader::config_from_run(&canonical) {
-            if self.module_is_shared(&plugin_config, false) {
+            if self.module_is_shared(&plugin_config) {
                 let instance_ids = self.shared_instances_matching(&canonical);
                 if instance_ids.is_empty() {
                     return Err(TesseraError::PluginDoesNotExist)
@@ -1137,10 +1119,8 @@ impl NativeBridge {
             plugin_executor.execute_for_plugin(
                 plugin_id,
                 move |senders, plugin_map, connected_clients| {
-                    let skip_cache = false;
                     let mut plugin_map = plugin_map.lock().unwrap();
                     match PluginLoader::new(
-                        skip_cache,
                         loading_context,
                         senders.clone(),
                         &mut plugin_map,
@@ -1157,7 +1137,6 @@ impl NativeBridge {
                             );
                             let _ = senders.send_to_plugin(PluginInstruction::ApplyCachedEvents {
                                 plugin_ids: vec![plugin_id],
-                                done_receiving_permissions: false,
                             });
                         },
                         Err(e) => {
@@ -1177,7 +1156,6 @@ impl NativeBridge {
                             );
                             let _ = senders.send_to_plugin(PluginInstruction::ApplyCachedEvents {
                                 plugin_ids: vec![plugin_id],
-                                done_receiving_permissions: false,
                             });
                         },
                     }
@@ -1631,8 +1609,8 @@ impl NativeBridge {
                 .unwrap()
                 .run_plugin_of_plugin_id(plugin_id)
                 .is_some()
-            // One that failed before it was registered, such as a download
-            // that failed: it stays listed as loading until its pane closes,
+            // One that failed before it was registered: it stays listed as
+            // loading until its pane closes,
             // which forgets its errors.
             || self
                 .loading_plugins
@@ -1923,17 +1901,13 @@ impl NativeBridge {
     pub fn apply_cached_events(
         &mut self,
         plugin_ids: Vec<PluginId>,
-        done_receiving_permissions: bool,
         shutdown_sender: Sender<()>,
     ) -> Result<()> {
         let mut applied_plugin_paths = HashSet::new();
         for plugin_id in plugin_ids {
             if self.plugins_to_unload_once_loaded.remove(&plugin_id) {
-                // Its pane closed while it loaded: nothing it waited for, a
-                // permission answer included, matters any more. Unloaded now,
-                // not once an answer comes, which may never.
-                self.plugin_ids_waiting_for_permission_request
-                    .remove(&plugin_id);
+                // Its pane closed while it loaded: discard queued events and
+                // release the pipes instead of delivering to a retired instance.
                 self.release_unanswerable_cli_pipes(plugin_id, &HashSet::new());
                 self.forget_pending_events(plugin_id);
                 self.loading_plugins
@@ -1942,15 +1916,6 @@ impl NativeBridge {
                 self.unload_plugin(plugin_id).non_fatal();
                 continue;
             }
-            if !done_receiving_permissions
-                && self
-                    .plugin_ids_waiting_for_permission_request
-                    .contains(&plugin_id)
-            {
-                continue;
-            }
-            self.plugin_ids_waiting_for_permission_request
-                .remove(&plugin_id);
             if self
                 .cached_events_for_pending_plugins
                 .contains_key(&plugin_id)
@@ -2500,7 +2465,10 @@ impl NativeBridge {
                                             .with_context(err_context)
                                         {
                                             Ok(event_type) => {
-                                                if !subs.contains(&event_type) {
+                                                if !subs.contains(&event_type)
+                                                    && event_type
+                                                        != EventType::PermissionRequestResult
+                                                {
                                                     continue;
                                                 }
                                                 let mut running_plugin =
@@ -2776,86 +2744,6 @@ impl NativeBridge {
             };
         }
     }
-    pub fn cache_plugin_permissions(
-        &mut self,
-        plugin_id: PluginId,
-        client_id: Option<ClientId>,
-        permissions: Vec<PermissionType>,
-        status: PermissionStatus,
-        cache_path: Option<PathBuf>,
-    ) -> Result<()> {
-        let err_context = || format!("Failed to write plugin permission {plugin_id}");
-
-        let shared_running_plugin = self.shared_instance_of(plugin_id).and_then(|instance_id| {
-            self.plugin_map
-                .lock()
-                .unwrap()
-                .shared_running_plugin(instance_id)
-                .map(|(running_plugin, _)| running_plugin)
-        });
-        let running_plugin = match shared_running_plugin {
-            Some(running_plugin) => running_plugin,
-            None => self
-                .plugin_map
-                .lock()
-                .unwrap()
-                .get_running_plugin(plugin_id, client_id)
-                .ok_or_else(|| anyhow!("Failed to get running plugin"))?,
-        };
-
-        let mut running_plugin = running_plugin.lock().unwrap();
-
-        let permissions = if status == PermissionStatus::Granted {
-            permissions
-        } else {
-            vec![]
-        };
-
-        running_plugin
-            .context
-            .env_mut()
-            .set_permissions(HashSet::from_iter(permissions.clone()));
-        // A trace subscriber counts once it may read the trace, and stops
-        // counting if it may not. The recount waits until this plugin's lock
-        // is released.
-        {
-            let env = running_plugin.context.env();
-            let subscribed_to_trace = env
-                .subscriptions
-                .lock()
-                .map(|subscriptions| subscriptions.contains(&EventType::PluginApiTrace))
-                .unwrap_or(false);
-            if subscribed_to_trace {
-                env.api_trace
-                    .set_subscribed(env.trace_reader(), env.may_read_diagnostics());
-                let _ = self
-                    .senders
-                    .send_to_plugin(PluginInstruction::ApiTraceSubscriptionsChanged);
-            }
-        }
-
-        if running_plugin.context.env().plugin.is_builtin() {
-            return Ok(());
-        }
-
-        let mut permission_cache = PermissionCache::from_path_or_default(cache_path);
-        permission_cache.cache(
-            running_plugin.context.env().plugin.location.to_string(),
-            permissions,
-        );
-
-        permission_cache.write_to_file().with_context(err_context)
-    }
-    pub fn cache_plugin_events(&mut self, plugin_id: PluginId) {
-        if self.shared_instance_of(plugin_id).is_some() {
-            return;
-        }
-        self.plugin_ids_waiting_for_permission_request
-            .insert(plugin_id);
-        self.cached_events_for_pending_plugins
-            .entry(plugin_id)
-            .or_default();
-    }
 
     // gets all running plugins details matching this run_plugin, if none are running, loads one and
     // returns its details
@@ -2864,7 +2752,6 @@ impl NativeBridge {
         run_plugin_or_alias: RunPluginOrAlias,
         size: Size,
         cwd: Option<PathBuf>,
-        skip_cache: bool,
         placement: PluginPanePlacement,
         cli_client_id: Option<ClientId>,
     ) -> Vec<(PluginId, Option<ClientId>)> {
@@ -2880,7 +2767,7 @@ impl NativeBridge {
             .get_run_plugin()
             .map(|run_plugin| canonical_run_plugin(&run_plugin));
         if let Some(run_plugin) = run_plugin.as_ref() {
-            if let Some(targets) = self.existing_shared_targets(run_plugin, skip_cache) {
+            if let Some(targets) = self.existing_shared_targets(run_plugin) {
                 return targets;
             }
         }
@@ -2904,7 +2791,6 @@ impl NativeBridge {
                             tab_index: None,
                             size,
                             cwd: cwd.clone(),
-                            skip_cache,
                         },
                         cli_client_id,
                     ) {
@@ -3352,7 +3238,7 @@ impl NativeBridge {
             .map(|(_, subscriptions)| subscriptions.lock().unwrap().contains(&event_type))
             .unwrap_or(false)
     }
-    fn module_is_shared(&mut self, plugin_config: &PluginConfig, _skip_cache: bool) -> bool {
+    fn module_is_shared(&self, plugin_config: &PluginConfig) -> bool {
         super::plugin_loader::descriptor(plugin_config)
             .map(|descriptor| descriptor.shared)
             .unwrap_or(false)
@@ -3385,7 +3271,6 @@ impl NativeBridge {
             tab_index,
             size,
             cwd,
-            skip_cache,
         } = options;
         let slot_id = self.next_plugin_id;
         self.next_plugin_id += 1;
@@ -3493,7 +3378,6 @@ impl NativeBridge {
                             plugin_map,
                             connected_clients,
                             loading_context,
-                            skip_cache,
                             instance_id,
                             initial_slots,
                         );
@@ -3626,7 +3510,6 @@ impl NativeBridge {
                     plugin_map,
                     connected_clients,
                     loading_context,
-                    true,
                     instance_id,
                     BTreeMap::new(),
                 );
@@ -3636,10 +3519,9 @@ impl NativeBridge {
     fn existing_shared_targets(
         &mut self,
         run_plugin: &RunPlugin,
-        skip_cache: bool,
     ) -> Option<Vec<(PluginId, Option<ClientId>)>> {
         let plugin_config = super::plugin_loader::config_from_run(run_plugin)?;
-        if !self.module_is_shared(&plugin_config, skip_cache) {
+        if !self.module_is_shared(&plugin_config) {
             return None;
         }
         let instance_id = self.shared_instance_id(run_plugin)?;
@@ -4049,138 +3931,6 @@ pub fn handle_plugin_loading_failure(
 }
 
 // TODO: move to permissions?
-pub fn check_event_permission(
-    plugin_env: &PluginEnv,
-    event: &Event,
-) -> (PermissionStatus, Option<PermissionType>) {
-    if plugin_env.plugin.is_builtin() {
-        // built-in plugins can do all the things because they're part of the application and
-        // there's no use to deny them anything
-        return (PermissionStatus::Granted, None);
-    }
-    let permission = match event {
-        Event::ModeUpdate(..)
-        | Event::TabUpdate(..)
-        | Event::PaneUpdate(..)
-        | Event::SessionUpdate(..)
-        | Event::CopyToClipboard(..)
-        | Event::SystemClipboardFailure
-        | Event::CommandPaneOpened(..)
-        | Event::CommandPaneExited(..)
-        | Event::PaneClosed(..)
-        | Event::EditPaneOpened(..)
-        | Event::EditPaneExited(..)
-        | Event::FailedToWriteConfigToDisk(..)
-        | Event::CommandPaneReRun(..)
-        | Event::CwdChanged(..)
-        | Event::CommandChanged(..)
-        | Event::AvailableLayoutInfo(..)
-        | Event::AvailableKeybindPresets(..)
-        | Event::PluginConfigurationChanged(..)
-        | Event::HighlightClicked { .. }
-        | Event::HintText(..)
-        | Event::ActivePaneScroll(..)
-        | Event::NestedSessionModeUpdate { .. }
-        | Event::NestedSessionEnded { .. }
-        | Event::ContextMenu(..)
-        | Event::SessionSuggestions(..)
-        | Event::SessionCountsUpdate(..)
-        | Event::FolderSessionsUpdate(..)
-        | Event::TerminalCommandSubmitted
-        | Event::SavedSessionPreview(..)
-        | Event::PaneAttentionChanged(..)
-        | Event::PromptShown(..)
-        | Event::CommandStarted(..)
-        | Event::CommandFinished(..)
-        | Event::GlobalAttentionUpdate(..)
-        | Event::SessionHistoryUpdate(..)
-        | Event::PluginSettingsEntries(..)
-        | Event::ResolvedKeybinds(..)
-        | Event::InputReceived => PermissionType::ReadApplicationState,
-        Event::SessionPreview(..) => PermissionType::ReadPaneContents,
-        Event::ConfigChangesDropped(..) | Event::ConfigFileChangedSinceRead => {
-            PermissionType::Reconfigure
-        },
-        Event::PaneRenderReport(..) => PermissionType::ReadPaneContents,
-        Event::LiveViewStateChanged { .. } => PermissionType::ReadPaneContents,
-        Event::UserAction(..) => PermissionType::InterceptInput,
-        Event::RemoteConnectionsUpdate(..) | Event::RemoteOperationResult(..) => {
-            PermissionType::ManageRemoteConnections
-        },
-        Event::Diagnostics(..) | Event::PluginApiTrace(..) => PermissionType::ReadDiagnostics,
-        _ => return (PermissionStatus::Granted, None),
-    };
-
-    if let Some(permissions) = plugin_env.permissions.lock().unwrap().as_ref() {
-        if permissions.contains(&permission) {
-            return (PermissionStatus::Granted, None);
-        }
-    }
-
-    (PermissionStatus::Denied, Some(permission))
-}
-
-fn can_read_command_text(plugin_env: &PluginEnv) -> bool {
-    if plugin_env.plugin.is_builtin() {
-        return true;
-    }
-    plugin_env
-        .permissions
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|permissions| permissions.contains(&PermissionType::ReadPaneContents))
-        .unwrap_or(false)
-}
-
-fn redact_pane_info(pane_info: &mut tessera_utils::data::PaneInfo) {
-    pane_info.attention = std::mem::take(&mut pane_info.attention).without_command_text();
-    pane_info.command_state = std::mem::take(&mut pane_info.command_state).without_command_text();
-}
-
-pub fn redact_event_for_plugin(plugin_env: &PluginEnv, event: &mut Event) {
-    if can_read_command_text(plugin_env) {
-        return;
-    }
-    match event {
-        Event::PaneUpdate(manifest) => {
-            for pane_infos in manifest.panes.values_mut() {
-                for pane_info in pane_infos.iter_mut() {
-                    redact_pane_info(pane_info);
-                }
-            }
-        },
-        Event::PaneAttentionChanged(_, attention) => {
-            *attention = std::mem::take(attention).without_command_text();
-        },
-        Event::CommandStarted(_, command) => {
-            *command = None;
-        },
-        Event::CommandFinished(_, outcome) => {
-            outcome.command = None;
-        },
-        Event::GlobalAttentionUpdate(global) => {
-            *global = std::mem::take(global).without_command_text();
-        },
-        Event::SessionUpdate(sessions, _) => {
-            for session in sessions.iter_mut() {
-                for pane_infos in session.panes.panes.values_mut() {
-                    for pane_info in pane_infos.iter_mut() {
-                        redact_pane_info(pane_info);
-                    }
-                }
-            }
-        },
-        Event::SavedSessionPreview(preview) => {
-            for tab in preview.tabs.iter_mut() {
-                for pane in tab.panes.iter_mut() {
-                    pane.contents = None;
-                }
-            }
-        },
-        _ => {},
-    }
-}
 
 pub(crate) fn apply_pending_popup_size(running_plugin: &mut RunningPlugin) -> bool {
     let Some((columns, rows)) = running_plugin.context.env_mut().pending_popup_size.take() else {
@@ -4233,9 +3983,8 @@ pub(crate) fn kept_for_replay(event: &Event) -> bool {
     )
 }
 
-/// Returns whether the plugin got the event: not when it can't read it,
-/// such as an action with no plugin form, or lacks the permission it
-/// needs. Then there's nothing for the screen.
+/// Delivers an event and collects render output, returning false for retired
+/// instances or stale diagnostic reports.
 pub fn apply_event_to_plugin(
     plugin_id: PluginId,
     client_id: ClientId,
@@ -4256,14 +4005,7 @@ pub fn apply_event_to_plugin(
     ) {
         return Ok(false);
     }
-    if !matches!(
-        check_event_permission(running_plugin.context.env(), event).0,
-        PermissionStatus::Granted
-    ) {
-        return Ok(false);
-    }
     let mut event = event.clone();
-    redact_event_for_plugin(running_plugin.context.env(), &mut event);
     let event_type = EventType::from(&event);
     let mut keybinds = None;
     if let Event::ModeUpdate(mode) = &mut event {
@@ -4425,7 +4167,6 @@ pub struct PluginLoadOptions {
     pub tab_index: Option<usize>,
     pub size: Size,
     pub cwd: Option<PathBuf>,
-    pub skip_cache: bool,
 }
 
 pub struct PluginPanePlacement {
@@ -4484,29 +4225,15 @@ mod contextual_client_timer_context_tests {
 #[cfg(test)]
 mod remote_operation_result_tests {
     use super::*;
-    use crate::plugins::plugin_tests::plugin_env_with_permissions;
     use tessera_utils::remote::RemoteOperationResult;
 
     #[test]
-    fn remote_operation_result_retains_its_slot_and_requires_remote_permission() {
+    fn remote_operation_result_retains_its_slot_and_is_not_replayed() {
         let event = Event::RemoteOperationResult(RemoteOperationResult {
             request_id: uuid::Uuid::nil(),
             ok: true,
             message: "fixture result".to_owned(),
         });
-        let denied = plugin_env_with_permissions(&[]);
-        let granted = plugin_env_with_permissions(&[PermissionType::ManageRemoteConnections]);
-        assert_eq!(
-            check_event_permission(&denied, &event),
-            (
-                PermissionStatus::Denied,
-                Some(PermissionType::ManageRemoteConnections)
-            )
-        );
-        assert_eq!(
-            check_event_permission(&granted, &event).0,
-            PermissionStatus::Granted
-        );
         assert_eq!(
             shared_event_context(&event, Some(42), Some(7)),
             EventContext {

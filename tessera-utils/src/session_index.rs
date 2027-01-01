@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub(crate) mod storage;
+use storage::has_id_column;
+
 pub const SESSION_INDEX_FILE_NAME: &str = "session_index.sqlite";
 pub const SESSION_LAYOUT_FILE_NAME: &str = "session-layout.kdl";
 const BUSY_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -834,9 +837,7 @@ impl SessionIndex {
     /// Remove only the explicitly registered identity, preserving legacy rows
     /// whose display name happens to equal that ID.
     pub fn delete_registered_id(&self, id: &str) -> Result<usize> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM sessions WHERE id=?1", [id])?)
+        Ok(storage::delete_registered_id(&self.conn, id)?)
     }
 
     /// Remove an exact ID, using an old name-based row only if no ID exists.
@@ -1143,12 +1144,6 @@ impl SessionIndex {
         }
         Ok(candidates)
     }
-}
-
-fn has_id_column(conn: &Connection) -> Result<bool> {
-    Ok(conn
-        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'id'")?
-        .exists([])?)
 }
 
 // Sessions are named on disk (socket, cache folder) by an id. Indexes created before ids existed

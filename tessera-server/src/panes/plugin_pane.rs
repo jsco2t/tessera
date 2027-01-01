@@ -16,7 +16,6 @@ use crate::pty::VteBytes;
 use crate::tab::{AdjustedInput, Pane};
 use crate::ui::{
     loading_indication::LoadingIndication,
-    painting::Paint,
     pane_boundaries_frame::{FrameParams, PaneFrame},
 };
 use crate::vt_parser;
@@ -24,10 +23,7 @@ use crate::ClientId;
 use std::cell::RefCell;
 use std::rc::Rc;
 use tessera_utils::data::PaneContents;
-use tessera_utils::data::{
-    BareKey, BorderStyleOverride, KeyModifier, KeyWithModifier, PermissionStatus, PermissionType,
-    PluginPermission,
-};
+use tessera_utils::data::{BorderStyleOverride, KeyModifier, KeyWithModifier};
 use tessera_utils::pane_size::{Offset, SizeInPixels};
 use tessera_utils::position::Position;
 use tessera_utils::{
@@ -109,11 +105,9 @@ pub(crate) struct PluginPane {
     invoked_with: Option<Run>,
     loading_indication: LoadingIndication,
     loading_only_for: Option<HashSet<ClientId>>,
-    requesting_permissions: Option<PluginPermission>,
     debug: bool,
     arrow_fonts: bool,
     styled_underlines: bool,
-    should_be_suppressed: bool,
     text_being_pasted: Option<Vec<u8>>,
     supports_mouse_selection: bool,
     mouse_modifiers: BTreeSet<KeyModifier>,
@@ -180,11 +174,9 @@ impl PluginPane {
             pane_frame_color_override: None,
             invoked_with,
             loading_indication,
-            requesting_permissions: None,
             debug,
             arrow_fonts,
             styled_underlines,
-            should_be_suppressed: false,
             text_being_pasted: None,
             supports_mouse_selection: false,
             mouse_modifiers: BTreeSet::new(),
@@ -288,39 +280,6 @@ impl Pane for PluginPane {
         {
             self.reset_selection(client_id);
             None
-        } else if let Some(requesting_permissions) = &self.requesting_permissions {
-            let permissions = requesting_permissions.permissions.clone();
-            if let Some(key_with_modifier) = key_with_modifier {
-                match key_with_modifier.bare_key {
-                    BareKey::Char('y') if key_with_modifier.has_no_modifiers() => {
-                        Some(AdjustedInput::PermissionRequestResult(
-                            permissions,
-                            PermissionStatus::Granted,
-                        ))
-                    },
-                    BareKey::Char('n') if key_with_modifier.has_no_modifiers() => {
-                        Some(AdjustedInput::PermissionRequestResult(
-                            permissions,
-                            PermissionStatus::Denied,
-                        ))
-                    },
-                    _ => None,
-                }
-            } else {
-                match raw_input_bytes.as_slice() {
-                    // Y or y
-                    &[89] | &[121] => Some(AdjustedInput::PermissionRequestResult(
-                        permissions,
-                        PermissionStatus::Granted,
-                    )),
-                    // N or n
-                    &[78] | &[110] => Some(AdjustedInput::PermissionRequestResult(
-                        permissions,
-                        PermissionStatus::Denied,
-                    )),
-                    _ => None,
-                }
-            }
         } else if let Some(key_with_modifier) = key_with_modifier {
             Some(AdjustedInput::WriteKeyToPlugin(key_with_modifier.clone()))
         } else if raw_input_bytes.as_slice() == BRACKETED_PASTE_BEGIN {
@@ -387,14 +346,7 @@ impl Pane for PluginPane {
         self.cursor_visibility.insert(client_id, cursor_position);
         self.should_render.insert(client_id, true);
     }
-    fn is_requesting_permissions(&self) -> bool {
-        self.requesting_permissions.is_some()
-    }
-    fn request_permissions_from_user(&mut self, permissions: Option<PluginPermission>) {
-        self.requesting_permissions = permissions;
-        self.handle_plugin_bytes_for_all_clients(Default::default()); // to trigger the render of
-                                                                      // the permission message
-    }
+
     fn render(&mut self, client_id: Option<ClientId>) -> Result<Option<crate::output::PaneRender>> {
         if client_id.is_none() {
             return Ok(None);
@@ -892,12 +844,7 @@ impl Pane for PluginPane {
         self.frame.clear();
         self.set_should_render(true);
     }
-    fn set_should_be_suppressed(&mut self, should_be_suppressed: bool) {
-        self.should_be_suppressed = should_be_suppressed;
-    }
-    fn query_should_be_suppressed(&self) -> bool {
-        self.should_be_suppressed
-    }
+
     fn toggle_pinned(&mut self) {
         self.geom.is_pinned = !self.geom.is_pinned;
     }
@@ -1010,12 +957,6 @@ impl PluginPane {
     fn set_client_should_render(&mut self, client_id: ClientId, should_render: bool) {
         self.should_render.insert(client_id, should_render);
     }
-    fn handle_plugin_bytes_for_all_clients(&mut self, bytes: VteBytes) {
-        let client_ids: Vec<ClientId> = self.grids.keys().copied().collect();
-        for client_id in client_ids {
-            self.write_bytes(client_id, bytes.clone());
-        }
-    }
     fn write_loading_indication(&mut self) {
         let bytes = self.loading_indication.to_string().as_bytes().to_vec();
         let client_ids: Vec<ClientId> = match &self.loading_only_for {
@@ -1029,13 +970,6 @@ impl PluginPane {
     fn write_bytes(&mut self, client_id: ClientId, bytes: VteBytes) {
         self.set_client_should_render(client_id, true);
 
-        let mut vte_bytes = bytes;
-        if let Some(plugin_permission) = &self.requesting_permissions {
-            vte_bytes = self
-                .display_request_permission_message(plugin_permission)
-                .into();
-        }
-
         let grid = get_or_create_grid!(self, client_id);
 
         grid.delete_viewport_and_scroll();
@@ -1044,61 +978,9 @@ impl PluginPane {
 
         let vte_parser = self.vte_parsers.entry(client_id).or_default();
 
-        vte_parser.feed(grid, &vte_bytes);
+        vte_parser.feed(grid, &bytes);
 
         self.should_render.insert(client_id, true);
-    }
-
-    fn display_request_permission_message(&self, plugin_permission: &PluginPermission) -> String {
-        let colors = self.style.colors.text_unselected;
-        let bold_white = Paint::new().fg(colors.base).bold();
-        let cyan = Paint::new().fg(colors.emphasis_1).bold();
-        let orange = Paint::new().fg(colors.emphasis_0).bold();
-        let green = Paint::new().fg(colors.emphasis_2).bold();
-
-        let mut messages = String::new();
-        let permissions: BTreeSet<PermissionType> =
-            plugin_permission.permissions.clone().into_iter().collect();
-
-        let min_row_count = permissions.len() + 4;
-
-        if self.rows() >= min_row_count {
-            messages.push_str(&format!(
-                "{} {} {}\n",
-                bold_white.paint("Plugin"),
-                cyan.paint(&plugin_permission.name),
-                bold_white.paint("asks permission to:"),
-            ));
-            permissions.iter().enumerate().for_each(|(i, p)| {
-                messages.push_str(&format!(
-                    "\n\r{}. {}",
-                    bold_white.paint(format!("{}", i + 1)),
-                    orange.paint(p.display_name())
-                ));
-            });
-
-            messages.push_str(&format!(
-                "\n\n\r{} {}",
-                bold_white.paint("Allow?"),
-                green.paint("(y/n)"),
-            ));
-        } else {
-            messages.push_str(&format!(
-                "{} {}. {} {}",
-                bold_white.paint("This plugin asks permission to:"),
-                orange.paint(
-                    permissions
-                        .iter()
-                        .map(|p| p.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                bold_white.paint("Allow?"),
-                green.paint("(y/n)"),
-            ));
-        }
-
-        messages
     }
 }
 
@@ -1232,40 +1114,6 @@ mod loading_indication_tests {
             colors: crate::styled_snapshot::eight_bit_styling(Styling::default()),
             ..Style::default()
         }
-    }
-
-    fn permission_prompt(cols: usize, rows: usize, style: Style) -> String {
-        let mut pane = sized_plugin_pane(cols, rows, style);
-        pane.handle_plugin_bytes(1, b"plugin content".to_vec());
-        pane.request_permissions_from_user(Some(PluginPermission::new(
-            "my-plugin".to_owned(),
-            vec![
-                PermissionType::RunCommands,
-                PermissionType::ReadApplicationState,
-                PermissionType::ChangeApplicationState,
-            ],
-        )));
-        styled_screen_of(&pane)
-    }
-
-    #[test]
-    fn the_full_permission_prompt_lists_each_permission_in_colour() {
-        insta::assert_snapshot!(permission_prompt(60, 8, Style::default()));
-    }
-
-    #[test]
-    fn the_full_permission_prompt_with_an_eight_bit_theme() {
-        insta::assert_snapshot!(permission_prompt(60, 8, eight_bit_style()));
-    }
-
-    #[test]
-    fn the_short_permission_prompt_fits_on_few_rows() {
-        insta::assert_snapshot!(permission_prompt(120, 3, Style::default()));
-    }
-
-    #[test]
-    fn the_short_permission_prompt_with_an_eight_bit_theme() {
-        insta::assert_snapshot!(permission_prompt(120, 3, eight_bit_style()));
     }
 
     #[test]

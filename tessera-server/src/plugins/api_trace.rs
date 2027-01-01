@@ -1,8 +1,7 @@
 //! The plugin API trace: a record of every plugin command, pushed in
 //! batches to plugins subscribed to `PluginApiTrace`.
 //!
-//! It runs only while some plugin may read it: one subscribed with the
-//! ReadDiagnostics permission, or built in. Otherwise a command pays one
+//! It runs only while a native component subscribes. Otherwise a command pays one
 //! relaxed atomic load. A reader's own commands and events stay out of the
 //! trace, from all its client instances and workers.
 //!
@@ -261,18 +260,13 @@ pub struct CommandOutcome {
 }
 
 /// How a command ended, for its record: how it failed if it did, else
-/// whether it was denied, else whether its handler swallowed an error
+/// whether its handler swallowed an error
 /// (returned fine, but something in it went wrong).
-pub fn outcome_of(
-    failure: Option<PluginErrorKind>,
-    denied: bool,
-    swallowed_errors: bool,
-) -> ApiCommandOutcome {
+pub fn outcome_of(failure: Option<PluginErrorKind>, swallowed_errors: bool) -> ApiCommandOutcome {
     match failure {
         Some(PluginErrorKind::Forbidden) => ApiCommandOutcome::Forbidden,
         Some(PluginErrorKind::Undecodable) => ApiCommandOutcome::Undecodable,
         Some(_) => ApiCommandOutcome::Failed,
-        None if denied => ApiCommandOutcome::Denied,
         None if swallowed_errors => ApiCommandOutcome::Failed,
         None => ApiCommandOutcome::Ok,
     }
@@ -1059,19 +1053,18 @@ mod tests {
 
     #[test]
     fn a_command_whose_handler_swallowed_an_error_failed() {
-        assert_eq!(outcome_of(None, false, false), ApiCommandOutcome::Ok);
-        assert_eq!(outcome_of(None, false, true), ApiCommandOutcome::Failed);
-        assert_eq!(outcome_of(None, true, true), ApiCommandOutcome::Denied);
+        assert_eq!(outcome_of(None, false), ApiCommandOutcome::Ok);
+        assert_eq!(outcome_of(None, true), ApiCommandOutcome::Failed);
         assert_eq!(
-            outcome_of(Some(PluginErrorKind::Forbidden), false, true),
+            outcome_of(Some(PluginErrorKind::Forbidden), true),
             ApiCommandOutcome::Forbidden
         );
         assert_eq!(
-            outcome_of(Some(PluginErrorKind::Undecodable), false, false),
+            outcome_of(Some(PluginErrorKind::Undecodable), false),
             ApiCommandOutcome::Undecodable
         );
         assert_eq!(
-            outcome_of(Some(PluginErrorKind::Failed), false, false),
+            outcome_of(Some(PluginErrorKind::Failed), false),
             ApiCommandOutcome::Failed
         );
     }

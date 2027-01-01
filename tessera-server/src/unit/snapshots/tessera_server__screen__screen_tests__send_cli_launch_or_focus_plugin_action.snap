@@ -31,7 +31,6 @@ Some(
             rows: 0,
             cols: 0,
         },
-        false,
         None,
         None,
         None,

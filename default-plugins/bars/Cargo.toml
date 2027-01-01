@@ -8,16 +8,11 @@ license.workspace = true
 
 [dependencies]
 session-manager = { path = "../session-manager" }
-lazy_static = { workspace = true }
-rand = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 unicode-width = { workspace = true }
 tessera-tile = { path = "../../tessera-tile" }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 regex = { workspace = true }
 insta = "1.48"
 tessera-server = { workspace = true }

@@ -131,9 +131,7 @@ fn a_failed_async_rename_load_releases_the_waiting_dialogue() {
 }
 
 #[test]
-fn a_load_that_fails_while_its_plugin_waits_on_a_permission_answer_ends_with_the_answer() {
-    // As before the failure was reported: what waited for the plugin, and a
-    // retry, are the answer's to let go, for the instances that wait on it.
+fn a_failed_load_discards_pending_events_and_ends_its_queued_reload() {
     let plugin_dir = tempdir().unwrap();
     let (mut bridge, _plugin_receiver) = bridge(plugin_dir.path());
     let run_plugin = profile("held");
@@ -141,46 +139,26 @@ fn a_load_that_fails_while_its_plugin_waits_on_a_permission_answer_ends_with_the
     bridge
         .loading_plugins
         .insert((plugin_id, run_plugin.clone()));
-    bridge.cache_plugin_events(plugin_id);
-    bridge
-        .cached_events_for_pending_plugins
-        .get_mut(&plugin_id)
-        .unwrap()
-        .push(EventOrPipeMessage::Event(
+    bridge.cached_events_for_pending_plugins.insert(
+        plugin_id,
+        vec![EventOrPipeMessage::Event(
             Box::new(Event::InputReceived),
             None,
-        ));
-    bridge.pending_plugin_reloads.insert(run_plugin.clone());
-    // The failure's report, then the end every load gets.
+        )],
+    );
+    bridge.pending_plugin_reloads.insert(run_plugin);
     bridge.load_failed(plugin_id);
     bridge
-        .apply_cached_events(vec![plugin_id], false, shutdown_sender())
-        .unwrap();
-    assert_eq!(
-        bridge
-            .cached_events_for_pending_plugins
-            .get(&plugin_id)
-            .map(Vec::len),
-        Some(1),
-        "kept for the answer"
-    );
-    assert!(bridge.run_plugin_of_loading_plugin_id(plugin_id).is_some());
-    assert!(
-        bridge.pending_plugin_reloads.contains(&run_plugin),
-        "no retry before the answer"
-    );
-    // The answer ends the load.
-    bridge
-        .apply_cached_events(vec![plugin_id], true, shutdown_sender())
+        .apply_cached_events(vec![plugin_id], shutdown_sender())
         .unwrap();
     assert!(!bridge
         .cached_events_for_pending_plugins
         .contains_key(&plugin_id));
     assert!(bridge.run_plugin_of_loading_plugin_id(plugin_id).is_none());
+    assert!(bridge.pending_plugin_reloads.is_empty());
 }
 
 #[test]
-#[ignore]
 fn a_reload_with_no_client_to_load_for_leaves_the_plugin_as_it_was() {
     let plugin_dir = tempdir().unwrap();
     let (mut bridge, plugin_receiver) = bridge(plugin_dir.path());
@@ -193,7 +171,6 @@ fn a_reload_with_no_client_to_load_for_leaves_the_plugin_as_it_was() {
                 tab_index: None,
                 size: Size { rows: 5, cols: 80 },
                 cwd: None,
-                skip_cache: false,
             },
             Some(1),
             true,
@@ -211,7 +188,7 @@ fn a_reload_with_no_client_to_load_for_leaves_the_plugin_as_it_was() {
         }
     }
     bridge
-        .apply_cached_events(vec![plugin_id], true, shutdown_sender())
+        .apply_cached_events(vec![plugin_id], shutdown_sender())
         .unwrap();
     assert!(bridge.run_plugin_of_plugin_id(plugin_id).is_some());
     assert!(bridge.get_first_client_id().is_none());
@@ -277,7 +254,7 @@ fn a_cli_pipe_that_arrives_after_a_failure_is_reported_is_released_when_the_load
         .pending_pipes
         .mark_being_processed("late", &plugin_id, &1);
     bridge
-        .apply_cached_events(vec![plugin_id], false, shutdown_sender())
+        .apply_cached_events(vec![plugin_id], shutdown_sender())
         .unwrap();
     assert_eq!(released_pipes(&server_receiver), vec!["late".to_owned()]);
 }
@@ -303,7 +280,7 @@ fn a_cli_pipe_no_client_registered_is_released_when_nothing_can_answer_it() {
 }
 
 #[test]
-fn a_pane_that_closed_while_its_plugin_loaded_ends_the_load_though_it_waits_on_permission() {
+fn a_pane_that_closed_while_its_plugin_loaded_releases_queued_pipes() {
     let plugin_dir = tempdir().unwrap();
     let (mut bridge, server_receiver) = bridge_with_server(plugin_dir.path());
     let plugin_id = 9;
@@ -314,20 +291,15 @@ fn a_pane_that_closed_while_its_plugin_loaded_ends_the_load_though_it_waits_on_p
         .cached_events_for_pending_plugins
         .insert(plugin_id, vec![]);
     bridge.unload_plugin(plugin_id).unwrap();
-    // Then its guest asks for a permission, which no one will answer for a
-    // pane that's gone, and a pipe waits for it.
-    bridge.cache_plugin_events(plugin_id);
+    // A pipe queued after the pane closed still needs its terminal reply.
     bridge
         .cached_events_for_pending_plugins
-        .get_mut(&plugin_id)
-        .unwrap()
+        .entry(plugin_id)
+        .or_default()
         .push(cli_pipe("held"));
     bridge
-        .apply_cached_events(vec![plugin_id], false, shutdown_sender())
+        .apply_cached_events(vec![plugin_id], shutdown_sender())
         .unwrap();
-    assert!(!bridge
-        .plugin_ids_waiting_for_permission_request
-        .contains(&plugin_id));
     assert!(!bridge
         .cached_events_for_pending_plugins
         .contains_key(&plugin_id));
@@ -336,7 +308,6 @@ fn a_pane_that_closed_while_its_plugin_loaded_ends_the_load_though_it_waits_on_p
 }
 
 #[test]
-#[ignore]
 fn a_reload_queued_for_a_closed_pane_goes_to_the_same_plugin_still_running() {
     let plugin_dir = tempdir().unwrap();
     let (mut bridge, plugin_receiver) = bridge(plugin_dir.path());
@@ -348,7 +319,6 @@ fn a_reload_queued_for_a_closed_pane_goes_to_the_same_plugin_still_running() {
                 tab_index: None,
                 size: Size { rows: 5, cols: 80 },
                 cwd: None,
-                skip_cache: false,
             },
             Some(1),
             true,
@@ -366,7 +336,7 @@ fn a_reload_queued_for_a_closed_pane_goes_to_the_same_plugin_still_running() {
         }
     }
     bridge
-        .apply_cached_events(vec![running_id], true, shutdown_sender())
+        .apply_cached_events(vec![running_id], shutdown_sender())
         .unwrap();
     bridge.connected_clients.lock().unwrap().push(1);
     // The same plugin in another pane, loading, with a reload queued for

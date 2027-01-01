@@ -526,9 +526,12 @@ fn assert_name_kept_whole(line: &str) {
 
 fn rename_focused_pane_by_typing(zellij: &TestSession) {
     zellij.send_stdin(&[keys::TMUX_PREFIX, b'.']);
-    zellij.wait_until("rename pane mode active", |grid_snapshot| {
-        grid_snapshot.contains("RENAME PANE")
+    zellij.wait_until("focused pane rename dialog opened", |grid_snapshot| {
+        grid_snapshot.contains("Rename pane: Pane #2") && grid_snapshot.contains("New pane name")
     });
+    for _ in "Pane #2".chars() {
+        zellij.send_stdin(&BACKSPACE);
+    }
     type_text(zellij, TYPED_NAME);
     zellij.send_stdin(&BACKSPACE);
     zellij.send_stdin(&keys::ENTER);
@@ -538,7 +541,7 @@ fn wait_for_renamed_pane(zellij: &TestSession, name_visible: bool) -> GridSnapsh
     zellij.wait_until("the pane renamed", |grid_snapshot| {
         grid_snapshot.workspace_interface_appears()
             && !grid_snapshot.contains("RENAME PANE")
-            && !grid_snapshot.contains("Rename pane ")
+            && !grid_snapshot.contains("Rename pane:")
             && (!name_visible || grid_snapshot.contains(RENAMED))
     })
 }
@@ -1435,16 +1438,19 @@ fn tab_names_with_clusters_keep_tab_widths_and_click_regions() {
     });
 
     zellij.send_stdin(&[keys::TMUX_PREFIX, b',']);
-    zellij.wait_until("rename tab mode active", |grid_snapshot| {
-        grid_snapshot.contains("RENAME TAB")
+    zellij.wait_until("tab rename dialog opened", |grid_snapshot| {
+        grid_snapshot.contains("Rename tab:") && grid_snapshot.contains("New tab name")
     });
+    for _ in tessera_utils::graphemes::clusters(&cli_name_shown) {
+        zellij.send_stdin(&BACKSPACE);
+    }
     type_text(&zellij, TYPED_NAME);
     zellij.send_stdin(&BACKSPACE);
     zellij.send_stdin(&keys::ENTER);
     let grid_snapshot = zellij.wait_until("tab renamed by typing", |grid_snapshot| {
         grid_snapshot.row_of_line(" NORMAL ") == Some(0)
             && !grid_snapshot.contains("RENAME TAB")
-            && !grid_snapshot.contains("Rename tab ")
+            && !grid_snapshot.contains("Rename tab:")
             && grid_snapshot
                 .lines()
                 .first()
@@ -1459,7 +1465,7 @@ fn tab_names_with_clusters_keep_tab_widths_and_click_regions() {
                 && !grid_snapshot.contains("first-tab-content")
                 && grid_snapshot.row_of_line(" NORMAL ") == Some(0)
                 && !grid_snapshot.contains("RENAME TAB")
-                && !grid_snapshot.contains("Rename tab ")
+                && !grid_snapshot.contains("Rename tab:")
                 && grid_snapshot
                     .lines()
                     .first()

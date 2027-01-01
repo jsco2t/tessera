@@ -242,9 +242,12 @@ fn double_clicking_a_tab_name_starts_renaming_the_tab() {
     let tab_column = column_of(&grid_snapshot, 0, "Tab #1").expect("tab bar shows Tab #1");
 
     double_click(&zellij, tab_column + 2, 1);
-    zellij.wait_until("rename tab mode entered", |grid_snapshot| {
-        grid_snapshot.contains("RENAME TAB")
+    zellij.wait_until("double-clicked tab rename dialog opened", |grid_snapshot| {
+        grid_snapshot.contains("Rename tab: Tab #1") && grid_snapshot.contains("New tab name")
     });
+    for _ in "Tab #1".chars() {
+        zellij.send_stdin(b"\x7f");
+    }
     zellij.send_stdin(b"Renamed");
     zellij.send_stdin(&keys::ENTER);
     zellij.wait_until("the tab shows its new name", |grid_snapshot| {
@@ -253,6 +256,7 @@ fn double_clicking_a_tab_name_starts_renaming_the_tab() {
             .first()
             .is_some_and(|tab_bar| tab_bar.contains("Renamed") && !tab_bar.contains("Tab #1"))
             && grid_snapshot.workspace_interface_appears()
+            && !grid_snapshot.contains("Rename tab:")
     });
     assert!(!String::from_utf8_lossy(&terminal.stdin_bytes()).contains("Renamed"));
     zellij.quit();

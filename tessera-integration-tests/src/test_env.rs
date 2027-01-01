@@ -105,6 +105,18 @@ fn remove_roots_of_dead_test_processes(parent: &Path) {
 }
 
 fn isolate_process_environment(test_root: &Path) {
+    // Snapshot discovery must survive the application's isolated HOME and cwd
+    // without invoking Cargo from that disposable environment.
+    if std::env::var_os("INSTA_WORKSPACE_ROOT").is_none() {
+        let workspace = option_env!("INSTA_WORKSPACE_ROOT")
+            .map(Path::new)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .expect("integration tests live in the workspace")
+            });
+        std::env::set_var("INSTA_WORKSPACE_ROOT", workspace);
+    }
     std::env::set_var("TMPDIR", test_root.join("tmp"));
     std::env::set_var("TESSERA_SOCKET_DIR", test_root.join("sock"));
     std::env::set_var("HOME", test_root.join("home"));

@@ -135,13 +135,28 @@ fn a_failed_resurrection_keeps_the_saved_session_available_for_repair() {
     let original_layout = fs::read(&layout_path).unwrap();
     fs::write(&layout_path, "layout { pane incompatible_property=true; }").unwrap();
     let saved_files = || {
-        fs::read_dir(layout_path.parent().unwrap())
-            .unwrap()
-            .map(|entry| {
+        let root = layout_path.parent().unwrap();
+        let mut pending = vec![root.to_path_buf()];
+        let mut entries = BTreeMap::new();
+        // Saved viewports live in generation directories. Compare the entire
+        // saved tree, including directories, rather than only its manifest.
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(directory).unwrap() {
                 let entry = entry.unwrap();
-                (entry.file_name(), fs::read(entry.path()).unwrap())
-            })
-            .collect::<BTreeMap<_, _>>()
+                let path = entry.path();
+                let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                let kind = entry.file_type().unwrap();
+                let contents = if kind.is_dir() {
+                    pending.push(path);
+                    None
+                } else {
+                    assert!(kind.is_file(), "unexpected saved entry: {}", path.display());
+                    Some(fs::read(path).unwrap())
+                };
+                entries.insert(relative, contents);
+            }
+        }
+        entries
     };
     let before = saved_files();
     let index = SessionIndex::open_default().unwrap();

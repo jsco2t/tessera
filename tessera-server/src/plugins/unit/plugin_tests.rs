@@ -28,9 +28,7 @@ use insta::assert_snapshot;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tempfile::tempdir;
-use tessera_utils::data::{
-    BareKey, Event, InputMode, KeyWithModifier, ModeInfo, PermissionStatus, PermissionType,
-};
+use tessera_utils::data::{BareKey, Event, InputMode, KeyWithModifier, ModeInfo};
 use tessera_utils::errors::ErrorContext;
 use tessera_utils::input::actions::Action;
 use tessera_utils::input::keybinds::Keybinds;
@@ -159,68 +157,12 @@ macro_rules! log_actions_in_thread_struct {
     };
 }
 
-macro_rules! grant_permissions_and_log_actions_in_thread {
-    ( $arc_mutex_log:expr, $exit_event:path, $receiver:expr, $exit_after_count:expr, $permission_type:expr, $cache_path:expr, $plugin_thread_sender:expr, $client_id:expr ) => {
+macro_rules! log_actions_until {
+    ( $arc_mutex_log:expr, $receiver:expr, $is_done:expr ) => {
         std::thread::Builder::new()
             .name("fake_screen_thread".to_string())
             .spawn({
                 let log = $arc_mutex_log.clone();
-                let mut exit_event_count = 0;
-                let cache_path = $cache_path.clone();
-                let plugin_thread_sender = $plugin_thread_sender.clone();
-                move || loop {
-                    let (event, _err_ctx) = $receiver
-                        .recv_timeout(std::time::Duration::from_secs(10))
-                        .expect("failed to receive event on channel");
-                    match event {
-                        $exit_event(..) => {
-                            exit_event_count += 1;
-                            log.lock().unwrap().push(event);
-                            if exit_event_count == $exit_after_count {
-                                break;
-                            }
-                        },
-                        ScreenInstruction::RequestPluginPermissions(_, plugin_permission) => {
-                            if plugin_permission.permissions.contains($permission_type) {
-                                let _ = plugin_thread_sender.send(
-                                    PluginInstruction::PermissionRequestResult(
-                                        0,
-                                        Some($client_id),
-                                        plugin_permission.permissions,
-                                        PermissionStatus::Granted,
-                                        Some(cache_path.clone()),
-                                    ),
-                                );
-                            } else {
-                                let _ = plugin_thread_sender.send(
-                                    PluginInstruction::PermissionRequestResult(
-                                        0,
-                                        Some($client_id),
-                                        plugin_permission.permissions,
-                                        PermissionStatus::Denied,
-                                        Some(cache_path.clone()),
-                                    ),
-                                );
-                            }
-                        },
-                        _ => {
-                            log.lock().unwrap().push(event);
-                        },
-                    }
-                }
-            })
-            .unwrap()
-    };
-}
-
-macro_rules! grant_permissions_and_log_actions_until {
-    ( $arc_mutex_log:expr, $receiver:expr, $permission_type:expr, $cache_path:expr, $plugin_thread_sender:expr, $client_id:expr, $is_done:expr ) => {
-        std::thread::Builder::new()
-            .name("fake_screen_thread".to_string())
-            .spawn({
-                let log = $arc_mutex_log.clone();
-                let cache_path = $cache_path.clone();
-                let plugin_thread_sender = $plugin_thread_sender.clone();
                 let is_done = $is_done;
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
                 move || loop {
@@ -229,23 +171,6 @@ macro_rules! grant_permissions_and_log_actions_until {
                         break;
                     };
                     match event {
-                        ScreenInstruction::RequestPluginPermissions(_, plugin_permission) => {
-                            let status = if plugin_permission.permissions.contains($permission_type)
-                            {
-                                PermissionStatus::Granted
-                            } else {
-                                PermissionStatus::Denied
-                            };
-                            let _ = plugin_thread_sender.send(
-                                PluginInstruction::PermissionRequestResult(
-                                    0,
-                                    Some($client_id),
-                                    plugin_permission.permissions,
-                                    status,
-                                    Some(cache_path.clone()),
-                                ),
-                            );
-                        },
                         event => {
                             let done = is_done(&event);
                             log.lock().unwrap().push(event);
@@ -260,15 +185,13 @@ macro_rules! grant_permissions_and_log_actions_until {
     };
 }
 
-macro_rules! grant_permissions_and_log_actions_in_thread_naked_variant {
-    ( $arc_mutex_log:expr, $exit_event:path, $receiver:expr, $exit_after_count:expr, $permission_type:expr, $cache_path:expr, $plugin_thread_sender:expr, $client_id:expr ) => {
+macro_rules! log_actions_in_thread_naked_variant {
+    ( $arc_mutex_log:expr, $exit_event:path, $receiver:expr, $exit_after_count:expr ) => {
         std::thread::Builder::new()
             .name("fake_screen_thread".to_string())
             .spawn({
                 let log = $arc_mutex_log.clone();
                 let mut exit_event_count = 0;
-                let cache_path = $cache_path.clone();
-                let plugin_thread_sender = $plugin_thread_sender.clone();
                 move || loop {
                     let (event, _err_ctx) = $receiver
                         .recv_timeout(std::time::Duration::from_secs(10))
@@ -281,83 +204,7 @@ macro_rules! grant_permissions_and_log_actions_in_thread_naked_variant {
                                 break;
                             }
                         },
-                        ScreenInstruction::RequestPluginPermissions(_, plugin_permission) => {
-                            if plugin_permission.permissions.contains($permission_type) {
-                                let _ = plugin_thread_sender.send(
-                                    PluginInstruction::PermissionRequestResult(
-                                        0,
-                                        Some($client_id),
-                                        plugin_permission.permissions,
-                                        PermissionStatus::Granted,
-                                        Some(cache_path.clone()),
-                                    ),
-                                );
-                            } else {
-                                let _ = plugin_thread_sender.send(
-                                    PluginInstruction::PermissionRequestResult(
-                                        0,
-                                        Some($client_id),
-                                        plugin_permission.permissions,
-                                        PermissionStatus::Denied,
-                                        Some(cache_path.clone()),
-                                    ),
-                                );
-                            }
-                        },
-                        _ => {
-                            log.lock().unwrap().push(event);
-                        },
-                    }
-                }
-            })
-            .unwrap()
-    };
-}
 
-macro_rules! grant_permissions_and_log_actions_in_thread_struct_variant {
-    ( $arc_mutex_log:expr, $exit_event:path, $receiver:expr, $exit_after_count:expr, $permission_type:expr, $cache_path:expr, $plugin_thread_sender:expr, $client_id:expr ) => {
-        std::thread::Builder::new()
-            .name("fake_screen_thread".to_string())
-            .spawn({
-                let log = $arc_mutex_log.clone();
-                let mut exit_event_count = 0;
-                let cache_path = $cache_path.clone();
-                let plugin_thread_sender = $plugin_thread_sender.clone();
-                move || loop {
-                    let (event, _err_ctx) = $receiver
-                        .recv_timeout(std::time::Duration::from_secs(10))
-                        .expect("failed to receive event on channel");
-                    match event {
-                        $exit_event { .. } => {
-                            exit_event_count += 1;
-                            log.lock().unwrap().push(event);
-                            if exit_event_count == $exit_after_count {
-                                break;
-                            }
-                        },
-                        ScreenInstruction::RequestPluginPermissions(_, plugin_permission) => {
-                            if plugin_permission.permissions.contains($permission_type) {
-                                let _ = plugin_thread_sender.send(
-                                    PluginInstruction::PermissionRequestResult(
-                                        0,
-                                        Some($client_id),
-                                        plugin_permission.permissions,
-                                        PermissionStatus::Granted,
-                                        Some(cache_path.clone()),
-                                    ),
-                                );
-                            } else {
-                                let _ = plugin_thread_sender.send(
-                                    PluginInstruction::PermissionRequestResult(
-                                        0,
-                                        Some($client_id),
-                                        plugin_permission.permissions,
-                                        PermissionStatus::Denied,
-                                        Some(cache_path.clone()),
-                                    ),
-                                );
-                            }
-                        },
                         _ => {
                             log.lock().unwrap().push(event);
                         },
@@ -781,9 +628,6 @@ pub fn load_native_plugin() {
     // message (this is what the fixture plugin does)
     // we then listen on our mock screen receiver to make sure we got a PluginBytes instruction
     // that contains said render, and assert against it
-    let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
     let plugin_should_float = Some(false);
     let plugin_title = Some("test_plugin".to_owned());
@@ -802,15 +646,11 @@ pub fn load_native_plugin() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -826,7 +666,6 @@ pub fn load_native_plugin() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -858,17 +697,6 @@ pub fn load_native_plugin() {
             None
         });
     assert_snapshot!("load_native_plugin", format!("{:#?}", plugin_bytes_event));
-    assert!(
-        !received_screen_instructions
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|instruction| matches!(
-                instruction,
-                ScreenInstruction::RequestPluginPermissions(..)
-            )),
-        "trusted native components must load without prompting for permissions"
-    );
 }
 
 #[test]
@@ -878,9 +706,6 @@ pub fn load_new_plugin_with_plugin_alias() {
     // message (this is what the fixture plugin does)
     // we then listen on our mock screen receiver to make sure we got a PluginBytes instruction
     // that contains said render, and assert against it
-    let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
     let plugin_should_float = Some(false);
     let plugin_title = Some("test_plugin".to_owned());
@@ -897,15 +722,11 @@ pub fn load_new_plugin_with_plugin_alias() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -921,7 +742,6 @@ pub fn load_new_plugin_with_plugin_alias() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -957,12 +777,9 @@ pub fn load_new_plugin_with_plugin_alias() {
 
 #[test]
 pub fn plugin_workers() {
-    let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
-                                          // destructor removes the directory
+    // destructor removes the directory
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
     let plugin_should_float = Some(false);
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let plugin_title = Some("test_plugin".to_owned());
     let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
         _allow_exec_host_cmd: false,
@@ -979,13 +796,9 @@ pub fn plugin_workers() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         |event: &ScreenInstruction| match event {
             ScreenInstruction::PluginBytes(assets) => assets.iter().any(|asset| {
                 String::from_utf8_lossy(&asset.bytes)
@@ -1008,7 +821,6 @@ pub fn plugin_workers() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1058,12 +870,9 @@ pub fn plugin_workers() {
 
 #[test]
 pub fn plugin_workers_persist_state() {
-    let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
-                                          // destructor removes the directory
+    // destructor removes the directory
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
     let plugin_should_float = Some(false);
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let plugin_title = Some("test_plugin".to_owned());
     let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
         _allow_exec_host_cmd: false,
@@ -1080,13 +889,9 @@ pub fn plugin_workers_persist_state() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         |event: &ScreenInstruction| match event {
             ScreenInstruction::PluginBytes(assets) => assets.iter().any(|asset| {
                 String::from_utf8_lossy(&asset.bytes)
@@ -1109,7 +914,6 @@ pub fn plugin_workers_persist_state() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1172,7 +976,6 @@ pub fn can_subscribe_to_hd_events() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1192,15 +995,11 @@ pub fn can_subscribe_to_hd_events() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1216,7 +1015,6 @@ pub fn can_subscribe_to_hd_events() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1257,7 +1055,6 @@ pub fn switch_to_mode_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1284,15 +1081,11 @@ pub fn switch_to_mode_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1308,7 +1101,6 @@ pub fn switch_to_mode_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1342,7 +1134,6 @@ pub fn new_tabs_with_layout_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1362,15 +1153,11 @@ pub fn new_tabs_with_layout_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::NewTab,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1386,7 +1173,6 @@ pub fn new_tabs_with_layout_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1434,7 +1220,6 @@ pub fn new_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1454,15 +1239,11 @@ pub fn new_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::NewTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1478,7 +1259,6 @@ pub fn new_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1512,7 +1292,6 @@ pub fn go_to_next_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1532,15 +1311,11 @@ pub fn go_to_next_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::SwitchTabNext,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1556,7 +1331,6 @@ pub fn go_to_next_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1589,7 +1363,6 @@ pub fn go_to_previous_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1609,15 +1382,11 @@ pub fn go_to_previous_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::SwitchTabPrev,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1633,7 +1402,6 @@ pub fn go_to_previous_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1666,7 +1434,6 @@ pub fn resize_focused_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1686,15 +1453,11 @@ pub fn resize_focused_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::Resize,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1710,7 +1473,6 @@ pub fn resize_focused_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1743,7 +1505,6 @@ pub fn resize_focused_pane_with_direction_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1763,15 +1524,11 @@ pub fn resize_focused_pane_with_direction_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::Resize,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1787,7 +1544,6 @@ pub fn resize_focused_pane_with_direction_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1820,7 +1576,6 @@ pub fn focus_next_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1840,15 +1595,11 @@ pub fn focus_next_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::FocusNextPane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1864,7 +1615,6 @@ pub fn focus_next_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1897,7 +1647,6 @@ pub fn focus_previous_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1917,15 +1666,11 @@ pub fn focus_previous_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::FocusPreviousPane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -1941,7 +1686,6 @@ pub fn focus_previous_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -1974,7 +1718,6 @@ pub fn focus_last_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -1994,15 +1737,11 @@ pub fn focus_last_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::FocusLastPane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2018,7 +1757,6 @@ pub fn focus_last_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2055,7 +1793,6 @@ pub fn move_focus_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2075,15 +1812,11 @@ pub fn move_focus_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::MoveFocusLeft,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2099,7 +1832,6 @@ pub fn move_focus_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2132,7 +1864,6 @@ pub fn move_focus_or_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2152,15 +1883,11 @@ pub fn move_focus_or_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::MoveFocusLeftOrPreviousTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2176,7 +1903,6 @@ pub fn move_focus_or_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2209,7 +1935,6 @@ pub fn edit_scrollback_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2229,15 +1954,11 @@ pub fn edit_scrollback_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::EditScrollback,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2253,7 +1974,6 @@ pub fn edit_scrollback_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2286,7 +2006,6 @@ pub fn write_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2306,15 +2025,11 @@ pub fn write_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::WriteCharacter,
         screen_receiver,
-        1,
-        &PermissionType::WriteToStdin,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2330,7 +2045,6 @@ pub fn write_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2363,7 +2077,6 @@ pub fn write_chars_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2383,15 +2096,11 @@ pub fn write_chars_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::WriteCharacter,
         screen_receiver,
-        1,
-        &PermissionType::WriteToStdin,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2407,7 +2116,6 @@ pub fn write_chars_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2440,7 +2148,6 @@ pub fn toggle_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2460,15 +2167,11 @@ pub fn toggle_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ToggleTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2484,7 +2187,6 @@ pub fn toggle_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2517,7 +2219,6 @@ pub fn move_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2537,15 +2238,11 @@ pub fn move_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::MovePane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2561,7 +2258,6 @@ pub fn move_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2594,7 +2290,6 @@ pub fn move_pane_with_direction_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2614,15 +2309,11 @@ pub fn move_pane_with_direction_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::MovePaneLeft,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2638,7 +2329,6 @@ pub fn move_pane_with_direction_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2671,7 +2361,6 @@ pub fn clear_screen_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2692,15 +2381,11 @@ pub fn clear_screen_plugin_command() {
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
 
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ClearScreen,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2716,7 +2401,6 @@ pub fn clear_screen_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2749,7 +2433,6 @@ pub fn scroll_up_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2770,15 +2453,11 @@ pub fn scroll_up_plugin_command() {
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
 
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ScrollUp,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2794,7 +2473,6 @@ pub fn scroll_up_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2827,7 +2505,6 @@ pub fn scroll_down_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2847,15 +2524,11 @@ pub fn scroll_down_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ScrollDown,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2871,7 +2544,6 @@ pub fn scroll_down_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2904,7 +2576,6 @@ pub fn scroll_to_top_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -2924,15 +2595,11 @@ pub fn scroll_to_top_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ScrollToTop,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -2948,7 +2615,6 @@ pub fn scroll_to_top_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -2981,7 +2647,6 @@ pub fn scroll_to_bottom_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3001,15 +2666,11 @@ pub fn scroll_to_bottom_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ScrollToBottom,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3025,7 +2686,6 @@ pub fn scroll_to_bottom_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3058,7 +2718,6 @@ pub fn page_scroll_up_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3078,15 +2737,11 @@ pub fn page_scroll_up_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PageScrollUp,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3102,7 +2757,6 @@ pub fn page_scroll_up_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3135,7 +2789,6 @@ pub fn page_scroll_down_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3155,15 +2808,11 @@ pub fn page_scroll_down_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PageScrollDown,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3179,7 +2828,6 @@ pub fn page_scroll_down_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3212,7 +2860,6 @@ pub fn toggle_focus_fullscreen_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3232,15 +2879,11 @@ pub fn toggle_focus_fullscreen_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ToggleActiveTerminalFullscreen,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3256,7 +2899,6 @@ pub fn toggle_focus_fullscreen_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3289,7 +2931,6 @@ pub fn toggle_pane_frames_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3309,15 +2950,11 @@ pub fn toggle_pane_frames_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::TogglePaneFrames,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3333,7 +2970,6 @@ pub fn toggle_pane_frames_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3366,7 +3002,6 @@ pub fn toggle_pane_embed_or_eject_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3386,15 +3021,11 @@ pub fn toggle_pane_embed_or_eject_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::TogglePaneEmbedOrFloating,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3410,7 +3041,6 @@ pub fn toggle_pane_embed_or_eject_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3442,7 +3072,6 @@ pub fn toggle_pane_embed_or_eject_plugin_command() {
 pub fn new_pane_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -3469,15 +3098,11 @@ pub fn new_pane_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3493,7 +3118,6 @@ pub fn new_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3525,7 +3149,6 @@ pub fn new_pane_plugin_command() {
 pub fn toggle_floating_panes_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3545,15 +3168,11 @@ pub fn toggle_floating_panes_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ToggleFloatingPanes,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3569,7 +3188,6 @@ pub fn toggle_floating_panes_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3601,7 +3219,6 @@ pub fn toggle_floating_panes_plugin_command() {
 pub fn toggle_floating_panes_with_tab_id_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3621,15 +3238,11 @@ pub fn toggle_floating_panes_with_tab_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ToggleFloatingPanesWithTabId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3645,7 +3258,6 @@ pub fn toggle_floating_panes_with_tab_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3678,7 +3290,6 @@ pub fn undo_rename_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3698,15 +3309,11 @@ pub fn undo_rename_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::UndoRenamePane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3722,7 +3329,6 @@ pub fn undo_rename_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3755,7 +3361,6 @@ pub fn close_focus_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3775,15 +3380,11 @@ pub fn close_focus_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::CloseFocusedPane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3799,7 +3400,6 @@ pub fn close_focus_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3832,7 +3432,6 @@ pub fn toggle_active_tab_sync_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3852,15 +3451,11 @@ pub fn toggle_active_tab_sync_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ToggleActiveSyncTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3876,7 +3471,6 @@ pub fn toggle_active_tab_sync_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3909,7 +3503,6 @@ pub fn close_focused_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -3929,15 +3522,11 @@ pub fn close_focused_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::CloseTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -3953,7 +3542,6 @@ pub fn close_focused_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -3986,7 +3574,6 @@ pub fn undo_rename_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -4006,15 +3593,11 @@ pub fn undo_rename_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::UndoRenameTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4030,7 +3613,6 @@ pub fn undo_rename_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4063,7 +3645,6 @@ pub fn previous_swap_layout_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -4083,15 +3664,11 @@ pub fn previous_swap_layout_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PreviousSwapLayout,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4107,7 +3684,6 @@ pub fn previous_swap_layout_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4140,7 +3716,6 @@ pub fn next_swap_layout_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -4160,15 +3735,11 @@ pub fn next_swap_layout_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::NextSwapLayout,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4184,7 +3755,6 @@ pub fn next_swap_layout_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4217,7 +3787,6 @@ pub fn go_to_tab_name_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -4237,15 +3806,11 @@ pub fn go_to_tab_name_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::GoToTabName,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4261,7 +3826,6 @@ pub fn go_to_tab_name_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4294,7 +3858,6 @@ pub fn focus_or_create_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -4314,15 +3877,11 @@ pub fn focus_or_create_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::GoToTabName,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4338,7 +3897,6 @@ pub fn focus_or_create_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4371,7 +3929,6 @@ pub fn go_to_tab() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -4391,15 +3948,11 @@ pub fn go_to_tab() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::GoToTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4415,7 +3968,6 @@ pub fn go_to_tab() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4448,7 +4000,6 @@ pub fn start_or_reload_plugin() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -4468,15 +4019,11 @@ pub fn start_or_reload_plugin() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::StartOrReloadPluginPane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4492,7 +4039,6 @@ pub fn start_or_reload_plugin() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4525,7 +4071,6 @@ pub fn quit_tessera_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -4552,15 +4097,11 @@ pub fn quit_tessera_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4576,7 +4117,6 @@ pub fn quit_tessera_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4609,7 +4149,6 @@ pub fn detach_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -4636,15 +4175,11 @@ pub fn detach_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4660,7 +4195,6 @@ pub fn detach_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4693,7 +4227,6 @@ pub fn open_file_floating_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -4720,15 +4253,11 @@ pub fn open_file_floating_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4744,7 +4273,6 @@ pub fn open_file_floating_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4781,7 +4309,6 @@ pub fn open_file_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -4808,15 +4335,11 @@ pub fn open_file_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4832,7 +4355,6 @@ pub fn open_file_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4869,7 +4391,6 @@ pub fn open_file_with_line_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -4897,15 +4418,11 @@ pub fn open_file_with_line_plugin_command() {
     );
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -4921,7 +4438,6 @@ pub fn open_file_with_line_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -4958,7 +4474,6 @@ pub fn open_file_with_line_floating_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -4985,15 +4500,11 @@ pub fn open_file_with_line_floating_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5009,7 +4520,6 @@ pub fn open_file_with_line_floating_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5046,7 +4556,6 @@ pub fn open_terminal_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -5073,15 +4582,11 @@ pub fn open_terminal_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5097,7 +4602,6 @@ pub fn open_terminal_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5130,7 +4634,6 @@ pub fn open_terminal_floating_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -5157,15 +4660,11 @@ pub fn open_terminal_floating_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5181,7 +4680,6 @@ pub fn open_terminal_floating_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5214,7 +4712,6 @@ pub fn open_command_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -5241,15 +4738,11 @@ pub fn open_command_pane_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5265,7 +4758,6 @@ pub fn open_command_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5298,7 +4790,6 @@ pub fn open_command_pane_floating_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -5325,15 +4816,11 @@ pub fn open_command_pane_floating_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5349,7 +4836,6 @@ pub fn open_command_pane_floating_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5382,7 +4868,6 @@ pub fn switch_to_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -5402,15 +4887,11 @@ pub fn switch_to_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::GoToTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5426,7 +4907,6 @@ pub fn switch_to_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5459,7 +4939,6 @@ pub fn hide_self_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -5479,15 +4958,11 @@ pub fn hide_self_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::SuppressPane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5503,7 +4978,6 @@ pub fn hide_self_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5536,7 +5010,6 @@ pub fn show_self_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -5556,15 +5029,11 @@ pub fn show_self_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::FocusPaneWithId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
     let _ = plugin_thread_sender.send(PluginInstruction::Load(
@@ -5579,7 +5048,6 @@ pub fn show_self_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5612,7 +5080,6 @@ pub fn close_terminal_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -5632,15 +5099,11 @@ pub fn close_terminal_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ClosePane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5656,7 +5119,6 @@ pub fn close_terminal_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5689,7 +5151,6 @@ pub fn close_plugin_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -5709,15 +5170,11 @@ pub fn close_plugin_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ClosePane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5733,7 +5190,6 @@ pub fn close_plugin_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5766,7 +5222,6 @@ pub fn focus_terminal_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -5786,15 +5241,11 @@ pub fn focus_terminal_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::FocusPaneWithId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5810,7 +5261,6 @@ pub fn focus_terminal_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5843,7 +5293,6 @@ pub fn focus_plugin_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -5863,15 +5312,11 @@ pub fn focus_plugin_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::FocusPaneWithId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5887,7 +5332,6 @@ pub fn focus_plugin_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5920,7 +5364,6 @@ pub fn rename_terminal_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -5940,15 +5383,11 @@ pub fn rename_terminal_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::RenamePane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -5964,7 +5403,6 @@ pub fn rename_terminal_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -5997,7 +5435,6 @@ pub fn rename_plugin_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6017,15 +5454,11 @@ pub fn rename_plugin_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::RenamePane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -6041,7 +5474,6 @@ pub fn rename_plugin_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6074,7 +5506,6 @@ pub fn rename_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6094,15 +5525,11 @@ pub fn rename_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::RenameTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -6118,7 +5545,6 @@ pub fn rename_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6151,7 +5577,6 @@ pub fn send_configuration_to_plugins() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6180,15 +5605,11 @@ pub fn send_configuration_to_plugins() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::GoToTabName,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -6204,7 +5625,6 @@ pub fn send_configuration_to_plugins() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6240,7 +5660,6 @@ pub fn run_command_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, background_jobs_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_background_jobs_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6267,15 +5686,11 @@ pub fn run_command_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -6291,7 +5706,6 @@ pub fn run_command_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6324,7 +5738,6 @@ pub fn run_command_with_env_vars_and_cwd_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, background_jobs_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_background_jobs_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6351,15 +5764,11 @@ pub fn run_command_with_env_vars_and_cwd_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -6375,7 +5784,6 @@ pub fn run_command_with_env_vars_and_cwd_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6408,7 +5816,6 @@ pub fn web_request_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, background_jobs_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_background_jobs_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6435,15 +5842,11 @@ pub fn web_request_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::WebAccess,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -6459,7 +5862,6 @@ pub fn web_request_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6492,7 +5894,6 @@ pub fn unblock_input_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6512,15 +5913,11 @@ pub fn unblock_input_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadCliPipes,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -6536,7 +5933,6 @@ pub fn unblock_input_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6554,7 +5950,6 @@ pub fn unblock_input_plugin_command() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         caller_pane_id: None,
         popup: None,
@@ -6585,7 +5980,6 @@ pub fn block_input_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6605,15 +5999,11 @@ pub fn block_input_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadCliPipes,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -6629,7 +6019,6 @@ pub fn block_input_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6648,7 +6037,6 @@ pub fn block_input_plugin_command() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         caller_pane_id: None,
         popup: None,
@@ -6679,7 +6067,6 @@ pub fn pipe_output_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6699,15 +6086,11 @@ pub fn pipe_output_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let received_server_instruction = Arc::new(Mutex::new(vec![]));
     let server_thread = log_actions_in_thread!(
@@ -6730,7 +6113,6 @@ pub fn pipe_output_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6748,7 +6130,6 @@ pub fn pipe_output_plugin_command() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         caller_pane_id: None,
         popup: None,
@@ -6780,7 +6161,6 @@ pub fn pipe_message_to_plugin_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6800,15 +6180,11 @@ pub fn pipe_message_to_plugin_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        3,
-        &PermissionType::ReadCliPipes,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        3
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -6824,7 +6200,6 @@ pub fn pipe_message_to_plugin_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6841,7 +6216,6 @@ pub fn pipe_message_to_plugin_plugin_command() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         caller_pane_id: None,
         popup: None,
@@ -6878,7 +6252,6 @@ pub fn switch_session_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6898,15 +6271,11 @@ pub fn switch_session_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let received_server_instruction = Arc::new(Mutex::new(vec![]));
     let server_thread = log_actions_in_thread!(
@@ -6929,7 +6298,6 @@ pub fn switch_session_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -6968,7 +6336,6 @@ pub fn switch_session_with_layout_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -6988,15 +6355,11 @@ pub fn switch_session_with_layout_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let received_server_instruction = Arc::new(Mutex::new(vec![]));
     let server_thread = log_actions_in_thread!(
@@ -7019,7 +6382,6 @@ pub fn switch_session_with_layout_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7058,7 +6420,6 @@ pub fn switch_session_with_layout_and_cwd_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7078,15 +6439,11 @@ pub fn switch_session_with_layout_and_cwd_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let received_server_instruction = Arc::new(Mutex::new(vec![]));
     let server_thread = log_actions_in_thread!(
@@ -7109,7 +6466,6 @@ pub fn switch_session_with_layout_and_cwd_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7145,7 +6501,6 @@ pub fn disconnect_other_clients_plugins_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7165,15 +6520,11 @@ pub fn disconnect_other_clients_plugins_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let received_server_instruction = Arc::new(Mutex::new(vec![]));
     let server_thread = log_actions_in_thread!(
@@ -7196,7 +6547,6 @@ pub fn disconnect_other_clients_plugins_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7232,7 +6582,6 @@ pub fn reconfigure_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7252,15 +6601,11 @@ pub fn reconfigure_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let received_server_instruction = Arc::new(Mutex::new(vec![]));
     let server_thread = log_actions_in_thread_struct!(
@@ -7283,7 +6628,6 @@ pub fn reconfigure_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7321,7 +6665,6 @@ pub fn run_plugin_in_specific_cwd() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder.clone()), None);
     let plugin_should_float = Some(false);
@@ -7343,15 +6686,11 @@ pub fn run_plugin_in_specific_cwd() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let received_server_instruction = Arc::new(Mutex::new(vec![]));
     let server_thread = log_actions_in_thread!(
@@ -7374,7 +6713,6 @@ pub fn run_plugin_in_specific_cwd() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7410,7 +6748,6 @@ pub fn hide_pane_with_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7430,15 +6767,11 @@ pub fn hide_pane_with_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::SuppressPane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -7454,7 +6787,6 @@ pub fn hide_pane_with_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7487,7 +6819,6 @@ pub fn show_pane_with_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7507,15 +6838,11 @@ pub fn show_pane_with_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::FocusPaneWithId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -7531,7 +6858,6 @@ pub fn show_pane_with_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7564,7 +6890,6 @@ pub fn open_command_pane_background_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
     let plugin_should_float = Some(false);
@@ -7591,15 +6916,11 @@ pub fn open_command_pane_background_plugin_command() {
         1
     );
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -7615,7 +6936,6 @@ pub fn open_command_pane_background_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7652,7 +6972,6 @@ pub fn rerun_command_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7672,15 +6991,11 @@ pub fn rerun_command_pane_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::RerunCommandPane,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -7696,7 +7011,6 @@ pub fn rerun_command_pane_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7729,7 +7043,6 @@ pub fn resize_pane_with_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7749,15 +7062,11 @@ pub fn resize_pane_with_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ResizePaneWithId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -7773,7 +7082,6 @@ pub fn resize_pane_with_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7806,7 +7114,6 @@ pub fn edit_scrollback_for_pane_with_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7826,15 +7133,11 @@ pub fn edit_scrollback_for_pane_with_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::EditScrollbackForPaneWithId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -7850,7 +7153,6 @@ pub fn edit_scrollback_for_pane_with_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7883,7 +7185,6 @@ pub fn write_to_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7903,15 +7204,11 @@ pub fn write_to_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::WriteToPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -7927,7 +7224,6 @@ pub fn write_to_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -7960,7 +7256,6 @@ pub fn write_chars_to_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -7980,15 +7275,11 @@ pub fn write_chars_to_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::WriteToPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8004,7 +7295,6 @@ pub fn write_chars_to_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8037,7 +7327,6 @@ pub fn move_pane_with_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8057,15 +7346,11 @@ pub fn move_pane_with_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::MovePaneWithPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8081,7 +7366,6 @@ pub fn move_pane_with_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8114,7 +7398,6 @@ pub fn move_pane_with_pane_id_in_direction_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8134,15 +7417,11 @@ pub fn move_pane_with_pane_id_in_direction_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::MovePaneWithPaneIdInDirection,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8158,7 +7437,6 @@ pub fn move_pane_with_pane_id_in_direction_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8191,7 +7469,6 @@ pub fn clear_screen_for_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8211,15 +7488,11 @@ pub fn clear_screen_for_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ClearScreenForPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8235,7 +7508,6 @@ pub fn clear_screen_for_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8268,7 +7540,6 @@ pub fn scroll_up_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8288,15 +7559,11 @@ pub fn scroll_up_in_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ScrollUpInPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8312,7 +7579,6 @@ pub fn scroll_up_in_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8345,7 +7611,6 @@ pub fn scroll_down_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8365,15 +7630,11 @@ pub fn scroll_down_in_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ScrollDownInPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8389,7 +7650,6 @@ pub fn scroll_down_in_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8422,7 +7682,6 @@ pub fn scroll_to_top_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8442,15 +7701,11 @@ pub fn scroll_to_top_in_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ScrollToTopInPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8466,7 +7721,6 @@ pub fn scroll_to_top_in_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8499,7 +7753,6 @@ pub fn scroll_to_bottom_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8519,15 +7772,11 @@ pub fn scroll_to_bottom_in_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ScrollToBottomInPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8543,7 +7792,6 @@ pub fn scroll_to_bottom_in_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8576,7 +7824,6 @@ pub fn page_scroll_up_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8596,15 +7843,11 @@ pub fn page_scroll_up_in_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PageScrollUpInPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8620,7 +7863,6 @@ pub fn page_scroll_up_in_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8653,7 +7895,6 @@ pub fn page_scroll_down_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8673,15 +7914,11 @@ pub fn page_scroll_down_in_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PageScrollDownInPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8697,7 +7934,6 @@ pub fn page_scroll_down_in_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8730,7 +7966,6 @@ pub fn toggle_pane_id_fullscreen_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8750,15 +7985,11 @@ pub fn toggle_pane_id_fullscreen_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::TogglePaneIdFullscreen,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8774,7 +8005,6 @@ pub fn toggle_pane_id_fullscreen_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8807,7 +8037,6 @@ pub fn toggle_pane_embed_or_eject_for_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8827,15 +8056,11 @@ pub fn toggle_pane_embed_or_eject_for_pane_id_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::TogglePaneEmbedOrEjectForPaneId,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8851,7 +8076,6 @@ pub fn toggle_pane_embed_or_eject_for_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8884,7 +8108,6 @@ pub fn close_tab_with_index_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8904,15 +8127,11 @@ pub fn close_tab_with_index_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::CloseTabWithIndex,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -8928,7 +8147,6 @@ pub fn close_tab_with_index_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -8961,7 +8179,6 @@ pub fn break_panes_to_new_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -8981,15 +8198,11 @@ pub fn break_panes_to_new_tab_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread_struct_variant!(
+    let screen_thread = log_actions_in_thread_struct!(
         received_screen_instructions,
         ScreenInstruction::BreakPanesToNewTab,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -9005,7 +8218,6 @@ pub fn break_panes_to_new_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -9038,7 +8250,6 @@ pub fn break_panes_to_tab_with_index_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -9058,15 +8269,11 @@ pub fn break_panes_to_tab_with_index_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread_struct_variant!(
+    let screen_thread = log_actions_in_thread_struct!(
         received_screen_instructions,
         ScreenInstruction::BreakPanesToTabWithIndex,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -9082,7 +8289,6 @@ pub fn break_panes_to_tab_with_index_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -9115,7 +8321,6 @@ pub fn reload_plugin_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -9135,15 +8340,12 @@ pub fn reload_plugin_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
-        ScreenInstruction::RequestStateUpdateForPlugins, // happens on successful plugin (re)load
+        ScreenInstruction::RequestStateUpdateForPlugins,
+        // happens on successful plugin (re)load
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -9159,7 +8361,6 @@ pub fn reload_plugin_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -9186,7 +8387,6 @@ pub fn load_new_plugin_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -9206,15 +8406,12 @@ pub fn load_new_plugin_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
-        ScreenInstruction::RequestStateUpdateForPlugins, // happens on successful plugin (re)load
+        ScreenInstruction::RequestStateUpdateForPlugins,
+        // happens on successful plugin (re)load
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -9230,7 +8427,6 @@ pub fn load_new_plugin_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -9257,7 +8453,6 @@ pub fn rebind_keys_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -9277,15 +8472,11 @@ pub fn rebind_keys_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let received_server_instruction = Arc::new(Mutex::new(vec![]));
     let server_thread = log_actions_in_thread_struct!(
@@ -9308,7 +8499,6 @@ pub fn rebind_keys_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -9344,7 +8534,6 @@ pub fn list_clients_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -9364,15 +8553,11 @@ pub fn list_clients_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ListClientsToPlugin,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -9388,7 +8573,6 @@ pub fn list_clients_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -9459,7 +8643,6 @@ fn load_fixture_allowing_exec(
         },
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -9720,7 +8903,6 @@ fn load_diagnostics_fixture(
         },
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -9732,18 +8914,13 @@ pub fn request_diagnostics_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ReadDiagnostics,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         |event: &ScreenInstruction| matches!(event, ScreenInstruction::RequestDiagnostics(..))
     );
     load_diagnostics_fixture(&plugin_thread_sender, client_id);
@@ -9778,18 +8955,13 @@ pub fn diagnostics_are_delivered_to_the_requesting_plugin() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ReadDiagnostics,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         |event: &ScreenInstruction| match event {
             ScreenInstruction::PluginBytes(plugin_render_assets) => {
                 plugin_render_assets.iter().any(|plugin_render_asset| {
@@ -9899,18 +9071,13 @@ pub fn a_command_answering_with_an_error_counts_as_failed() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         |_event: &ScreenInstruction| false
     );
     load_fixture_allowing_exec(&plugin_thread_sender, client_id, &[], false);
@@ -9970,18 +9137,13 @@ fn exec_cmd_error_record(
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ReadDiagnostics,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         |_event: &ScreenInstruction| false
     );
     load_fixture_allowing_exec(
@@ -10101,18 +9263,13 @@ pub fn a_plugin_panic_lands_once_in_its_error_log() {
     use tessera_utils::diagnostics::PluginErrorKind;
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ReadCliPipes,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         |_event: &ScreenInstruction| false
     );
     load_fixture_allowing_exec(&plugin_thread_sender, client_id, &[], false);
@@ -10128,7 +9285,6 @@ pub fn a_plugin_panic_lands_once_in_its_error_log() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         caller_pane_id: None,
         popup: None,
@@ -10171,18 +9327,13 @@ pub fn each_instance_s_crash_lands_in_its_plugin_s_error_log() {
     use tessera_utils::diagnostics::PluginErrorKind;
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ReadCliPipes,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         |_event: &ScreenInstruction| false
     );
     load_fixture_allowing_exec(&plugin_thread_sender, client_id, &[], false);
@@ -10200,7 +9351,6 @@ pub fn each_instance_s_crash_lands_in_its_plugin_s_error_log() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         caller_pane_id: None,
         popup: None,
@@ -10304,18 +9454,13 @@ pub fn a_cli_pipe_sent_during_a_native_reload_reaches_a_live_instance() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ReadCliPipes,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         |_event: &ScreenInstruction| false
     );
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -10340,7 +9485,6 @@ pub fn a_cli_pipe_sent_during_a_native_reload_reaches_a_live_instance() {
         },
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -10359,7 +9503,6 @@ pub fn a_cli_pipe_sent_during_a_native_reload_reaches_a_live_instance() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         caller_pane_id: None,
         popup: None,
@@ -10408,7 +9551,6 @@ fn cli_pipe_to(
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id,
         caller_pane_id: None,
         popup: None,
@@ -10669,7 +9811,6 @@ fn load_failure_report_of(
         Size { cols: 80, rows: 20 },
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -10721,7 +9862,6 @@ pub fn the_plugin_thread_fills_in_the_plugins_section() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
@@ -10733,13 +9873,9 @@ pub fn the_plugin_thread_fills_in_the_plugins_section() {
             .find(|text| text.contains("PluginDiagnostics { plugin_id: 0,")),
         _ => None,
     };
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ReadDiagnostics,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
         move |event: &ScreenInstruction| rendered_plugins(event).is_some()
     );
     load_diagnostics_fixture(&plugin_thread_sender, client_id);
@@ -10781,7 +9917,6 @@ pub fn before_close_plugin_event() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -10801,15 +9936,11 @@ pub fn before_close_plugin_event() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::HighlightAndUnhighlightPanes,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -10825,7 +9956,6 @@ pub fn before_close_plugin_event() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -10858,7 +9988,6 @@ pub fn show_cursor_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -10878,15 +10007,11 @@ pub fn show_cursor_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ShowPluginCursor,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -10902,7 +10027,6 @@ pub fn show_cursor_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -10939,7 +10063,6 @@ pub fn hide_cursor_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -10959,15 +10082,11 @@ pub fn hide_cursor_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::ShowPluginCursor,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -10984,7 +10103,6 @@ pub fn hide_cursor_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11021,7 +10139,6 @@ pub fn copy_to_clipboard_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -11041,15 +10158,11 @@ pub fn copy_to_clipboard_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::CopyTextToClipboard,
         screen_receiver,
-        1,
-        &PermissionType::WriteToClipboard,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -11065,7 +10178,6 @@ pub fn copy_to_clipboard_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11102,7 +10214,6 @@ pub fn run_action_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -11122,15 +10233,11 @@ pub fn run_action_plugin_command() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::MoveFocusLeft,
         screen_receiver,
-        1,
-        &PermissionType::RunActionsAsUser,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -11146,7 +10253,6 @@ pub fn run_action_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11182,7 +10288,6 @@ pub fn run_action_plugin_command() {
 pub fn send_sigint_to_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
 
@@ -11197,15 +10302,11 @@ pub fn send_sigint_to_pane_id_plugin_command() {
     );
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let plugin_should_float = Some(false);
@@ -11237,7 +10338,6 @@ pub fn send_sigint_to_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11273,7 +10373,6 @@ pub fn send_sigint_to_pane_id_plugin_command() {
 pub fn send_sigkill_to_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(Some(plugin_host_folder), None, None);
 
@@ -11288,15 +10387,11 @@ pub fn send_sigkill_to_pane_id_plugin_command() {
     );
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let plugin_should_float = Some(false);
@@ -11328,7 +10423,6 @@ pub fn send_sigkill_to_pane_id_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11364,20 +10458,15 @@ pub fn send_sigkill_to_pane_id_plugin_command() {
 pub fn generate_random_name_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -11410,7 +10499,6 @@ pub fn generate_random_name_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11455,20 +10543,15 @@ pub fn generate_random_name_plugin_command() {
 pub fn dump_layout_success_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -11501,7 +10584,6 @@ pub fn dump_layout_success_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11546,20 +10628,15 @@ pub fn dump_layout_success_plugin_command() {
 pub fn dump_layout_not_found_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -11592,7 +10669,6 @@ pub fn dump_layout_not_found_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11637,20 +10713,15 @@ pub fn dump_layout_not_found_plugin_command() {
 pub fn get_layout_dir_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -11683,7 +10754,6 @@ pub fn get_layout_dir_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11728,19 +10798,14 @@ pub fn get_layout_dir_plugin_command() {
 pub fn get_focused_pane_info_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread_struct_variant!(
+    let screen_thread = log_actions_in_thread_struct!(
         received_screen_instructions,
         ScreenInstruction::GetFocusedPaneInfo,
         screen_receiver,
-        1,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
         1
     );
 
@@ -11774,7 +10839,6 @@ pub fn get_focused_pane_info_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11814,20 +10878,15 @@ pub fn get_focused_pane_info_plugin_command() {
 pub fn dump_session_layout_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -11860,7 +10919,6 @@ pub fn dump_session_layout_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11899,20 +10957,15 @@ pub fn dump_session_layout_plugin_command() {
 pub fn dump_session_layout_for_tab_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -11945,7 +10998,6 @@ pub fn dump_session_layout_for_tab_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -11984,20 +11036,15 @@ pub fn dump_session_layout_for_tab_plugin_command() {
 pub fn parse_layout_success_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -12030,7 +11077,6 @@ pub fn parse_layout_success_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12075,20 +11121,15 @@ pub fn parse_layout_success_plugin_command() {
 pub fn parse_layout_error_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -12121,7 +11162,6 @@ pub fn parse_layout_error_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12166,20 +11206,15 @@ pub fn parse_layout_error_plugin_command() {
 pub fn save_layout_success_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -12212,7 +11247,6 @@ pub fn save_layout_success_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12257,20 +11291,15 @@ pub fn save_layout_success_plugin_command() {
 pub fn save_layout_already_exists_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        3,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        3
     );
 
     let plugin_should_float = Some(false);
@@ -12303,7 +11332,6 @@ pub fn save_layout_already_exists_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12362,20 +11390,15 @@ pub fn save_layout_already_exists_plugin_command() {
 pub fn save_layout_with_overwrite_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -12408,7 +11431,6 @@ pub fn save_layout_with_overwrite_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12453,20 +11475,15 @@ pub fn save_layout_with_overwrite_plugin_command() {
 pub fn save_layout_invalid_kdl_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -12499,7 +11516,6 @@ pub fn save_layout_invalid_kdl_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12544,20 +11560,15 @@ pub fn save_layout_invalid_kdl_plugin_command() {
 pub fn rename_layout_success_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        3,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        3
     );
 
     let plugin_should_float = Some(false);
@@ -12590,7 +11601,6 @@ pub fn rename_layout_success_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12649,18 +11659,13 @@ pub fn rename_layout_success_plugin_command() {
 pub fn rename_layout_not_found_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_until!(
+    let screen_thread = log_actions_until!(
         received_screen_instructions,
         screen_receiver,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1,
         |event: &ScreenInstruction| match event {
             ScreenInstruction::PluginBytes(plugin_render_assets) => {
                 plugin_render_assets.iter().any(|plugin_render_asset| {
@@ -12701,7 +11706,6 @@ pub fn rename_layout_not_found_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12787,20 +11791,15 @@ pub fn delete_layout_success_plugin_command() {
 pub fn delete_layout_not_found_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -12833,7 +11832,6 @@ pub fn delete_layout_not_found_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12878,20 +11876,15 @@ pub fn delete_layout_not_found_plugin_command() {
 pub fn save_layout_path_traversal_blocked_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -12924,7 +11917,6 @@ pub fn save_layout_path_traversal_blocked_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -12971,7 +11963,6 @@ pub fn edit_layout_plugin_command() {
     let plugin_host_folder = PathBuf::from(temp_host_folder.path());
     let temp_layout_folder = tempdir().unwrap();
     let layout_folder_path = PathBuf::from(temp_layout_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, pty_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_pty_receiver(
             Some(plugin_host_folder),
@@ -12987,15 +11978,11 @@ pub fn edit_layout_plugin_command() {
         pty_receiver,
         1
     );
-    let _screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let _screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        3,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+        3
     );
 
     let plugin_should_float = Some(false);
@@ -13028,7 +12015,6 @@ pub fn edit_layout_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13074,19 +12060,14 @@ pub fn edit_layout_plugin_command() {
 pub fn override_layout_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder.clone()), None);
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::OverrideLayout,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
         1
     );
 
@@ -13120,7 +12101,6 @@ pub fn override_layout_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13158,9 +12138,6 @@ pub fn override_layout_plugin_command() {
 
 #[test]
 pub fn plugin_receives_config_change_event() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
 
     let mut initial_config = BTreeMap::new();
@@ -13186,15 +12163,11 @@ pub fn plugin_receives_config_change_event() {
     };
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -13210,7 +12183,6 @@ pub fn plugin_receives_config_change_event() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13272,9 +12244,6 @@ pub fn plugin_receives_config_change_event() {
 #[test]
 pub fn plugin_does_not_receive_event_when_config_unchanged() {
     // Test that plugin does NOT receive event when config hasn't changed
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
 
     // Initial plugin configuration
@@ -13300,15 +12269,11 @@ pub fn plugin_does_not_receive_event_when_config_unchanged() {
     };
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2, // Only expect initial load and one update, no config change event
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     // Load plugin
@@ -13325,7 +12290,6 @@ pub fn plugin_does_not_receive_event_when_config_unchanged() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13379,7 +12343,6 @@ pub fn plugin_does_not_receive_event_when_config_unchanged() {
 pub fn get_session_environment_variables_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
 
     let mut test_env_vars = std::collections::BTreeMap::new();
     test_env_vars.insert("TEST_ENV_VAR_1".to_string(), "test_value_123".to_string());
@@ -13393,15 +12356,11 @@ pub fn get_session_environment_variables_plugin_command() {
         create_plugin_thread(Some(plugin_host_folder.clone()), Some(test_env_vars));
 
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ReadSessionEnvironmentVariables,
-        cache_path,
-        plugin_thread_sender,
-        1
+        2
     );
 
     let plugin_should_float = Some(false);
@@ -13434,7 +12393,6 @@ pub fn get_session_environment_variables_plugin_command() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13484,9 +12442,6 @@ use crate::panes::PaneId;
 
 #[test]
 pub fn set_pane_regex_highlights_via_plugin() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
     let plugin_should_float = Some(false);
     let plugin_title = Some("test_plugin".to_owned());
@@ -13505,15 +12460,11 @@ pub fn set_pane_regex_highlights_via_plugin() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread_struct_variant!(
+    let screen_thread = log_actions_in_thread_struct!(
         received_screen_instructions,
         ScreenInstruction::SetPluginRegexHighlights,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -13529,7 +12480,6 @@ pub fn set_pane_regex_highlights_via_plugin() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13577,9 +12527,6 @@ pub fn set_pane_regex_highlights_via_plugin() {
 
 #[test]
 pub fn clear_pane_highlights_via_plugin() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
     let plugin_should_float = Some(false);
     let plugin_title = Some("test_plugin".to_owned());
@@ -13598,15 +12545,11 @@ pub fn clear_pane_highlights_via_plugin() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread_struct_variant!(
+    let screen_thread = log_actions_in_thread_struct!(
         received_screen_instructions,
         ScreenInstruction::ClearPluginHighlights,
         screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -13622,7 +12565,6 @@ pub fn clear_pane_highlights_via_plugin() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13661,9 +12603,6 @@ pub fn clear_pane_highlights_via_plugin() {
 
 #[test]
 pub fn highlight_clicked_event_delivered_to_plugin() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
     let plugin_should_float = Some(false);
     let plugin_title = Some("test_plugin".to_owned());
@@ -13682,15 +12621,11 @@ pub fn highlight_clicked_event_delivered_to_plugin() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
+    let screen_thread = log_actions_in_thread!(
         received_screen_instructions,
         ScreenInstruction::PluginBytes,
         screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        2
     );
 
     let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
@@ -13706,7 +12641,6 @@ pub fn highlight_clicked_event_delivered_to_plugin() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13755,7 +12689,6 @@ pub fn mode_update_payload_is_lightweight_for_opted_in_plugins() {
     // Plugin B subscribes to InitialKeybinds + ModeUpdate (receives stripped keybinds)
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -13796,23 +12729,11 @@ pub fn mode_update_payload_is_lightweight_for_opted_in_plugins() {
         .name("fake_screen_thread".to_string())
         .spawn({
             let log = received_screen_instructions.clone();
-            let cache_path = cache_path.clone();
-            let plugin_thread_sender = plugin_thread_sender.clone();
             move || loop {
                 let (event, _err_ctx) = screen_receiver
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("failed to receive event on channel");
                 match event {
-                    ScreenInstruction::RequestPluginPermissions(plugin_id, plugin_permission) => {
-                        let _ =
-                            plugin_thread_sender.send(PluginInstruction::PermissionRequestResult(
-                                plugin_id,
-                                Some(client_id),
-                                plugin_permission.permissions,
-                                PermissionStatus::Granted,
-                                Some(cache_path.clone()),
-                            ));
-                    },
                     ScreenInstruction::Exit => {
                         break;
                     },
@@ -13838,7 +12759,6 @@ pub fn mode_update_payload_is_lightweight_for_opted_in_plugins() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13857,7 +12777,6 @@ pub fn mode_update_payload_is_lightweight_for_opted_in_plugins() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -13938,7 +12857,6 @@ pub fn mode_update_payload_is_lightweight_for_opted_in_plugins() {
 pub fn reconfiguration_resends_keybinds_to_opted_in_plugins() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -13967,23 +12885,11 @@ pub fn reconfiguration_resends_keybinds_to_opted_in_plugins() {
         .name("fake_screen_thread".to_string())
         .spawn({
             let log = received_screen_instructions.clone();
-            let cache_path = cache_path.clone();
-            let plugin_thread_sender = plugin_thread_sender.clone();
             move || loop {
                 let (event, _err_ctx) = screen_receiver
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("failed to receive event on channel");
                 match event {
-                    ScreenInstruction::RequestPluginPermissions(plugin_id, plugin_permission) => {
-                        let _ =
-                            plugin_thread_sender.send(PluginInstruction::PermissionRequestResult(
-                                plugin_id,
-                                Some(client_id),
-                                plugin_permission.permissions,
-                                PermissionStatus::Granted,
-                                Some(cache_path.clone()),
-                            ));
-                    },
                     ScreenInstruction::Exit => {
                         break;
                     },
@@ -14008,7 +12914,6 @@ pub fn reconfiguration_resends_keybinds_to_opted_in_plugins() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -14073,7 +12978,6 @@ pub fn reconfiguration_resends_keybinds_to_opted_in_plugins() {
 pub fn cli_pipe_is_released_when_plugin_panics_while_handling_it() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, server_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_server_receiver(Some(plugin_host_folder), None);
     let plugin_should_float = Some(false);
@@ -14093,15 +12997,11 @@ pub fn cli_pipe_is_released_when_plugin_panics_while_handling_it() {
         rows: 20,
     };
     let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let _screen_thread = grant_permissions_and_log_actions_in_thread_naked_variant!(
+    let _screen_thread = log_actions_in_thread_naked_variant!(
         received_screen_instructions,
         ScreenInstruction::Exit,
         screen_receiver,
-        1,
-        &PermissionType::ReadCliPipes,
-        cache_path,
-        plugin_thread_sender,
-        client_id
+        1
     );
     let received_server_instruction = Arc::new(Mutex::new(vec![]));
     let server_thread = log_actions_in_thread!(
@@ -14124,7 +13024,6 @@ pub fn cli_pipe_is_released_when_plugin_panics_while_handling_it() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -14142,7 +13041,6 @@ pub fn cli_pipe_is_released_when_plugin_panics_while_handling_it() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         caller_pane_id: None,
         popup: None,
@@ -14182,7 +13080,6 @@ fn run_nested_keybinds_scenario(
 ) -> NestedKeybindsScenario {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
@@ -14199,8 +13096,6 @@ fn run_nested_keybinds_scenario(
             let rendered = rendered.clone();
             let keybinds_requests = keybinds_requests.clone();
             let request_to_result = request_to_result.clone();
-            let cache_path = cache_path.clone();
-            let plugin_thread_sender = plugin_thread_sender.clone();
             move || {
                 let mut unanswered_channels = vec![];
                 let mut request_received_at = None;
@@ -14209,20 +13104,6 @@ fn run_nested_keybinds_scenario(
                         .recv_timeout(std::time::Duration::from_secs(10))
                         .expect("failed to receive event on channel");
                     match event {
-                        ScreenInstruction::RequestPluginPermissions(
-                            plugin_id,
-                            plugin_permission,
-                        ) => {
-                            let _ = plugin_thread_sender.send(
-                                PluginInstruction::PermissionRequestResult(
-                                    plugin_id,
-                                    Some(client_id),
-                                    plugin_permission.permissions,
-                                    PermissionStatus::Granted,
-                                    Some(cache_path.clone()),
-                                ),
-                            );
-                        },
                         ScreenInstruction::GetNestedSessionKeybinds {
                             response_channel, ..
                         } => {
@@ -14284,7 +13165,6 @@ fn run_nested_keybinds_scenario(
             size,
             None,
             None,
-            false,
             None,
             None,
             None,
@@ -14514,8 +13394,6 @@ pub fn nested_session_events_reach_subscribed_plugins() {
 
 #[test]
 pub fn plugin_unloaded_while_loading_does_not_run_once_loaded() {
-    let temp_folder = tempdir().unwrap();
-    let cache_path = PathBuf::from(temp_folder.path()).join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
     let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
         _allow_exec_host_cmd: false,
@@ -14543,7 +13421,6 @@ pub fn plugin_unloaded_while_loading_does_not_run_once_loaded() {
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -14564,15 +13441,6 @@ pub fn plugin_unloaded_while_loading_does_not_run_once_loaded() {
             update_sent = true;
         }
         match screen_receiver.recv_timeout(std::time::Duration::from_millis(100)) {
-            Ok((ScreenInstruction::RequestPluginPermissions(plugin_id, permissions), _)) => {
-                let _ = plugin_thread_sender.send(PluginInstruction::PermissionRequestResult(
-                    plugin_id,
-                    Some(client_id),
-                    permissions.permissions,
-                    PermissionStatus::Granted,
-                    Some(cache_path.clone()),
-                ));
-            },
             Ok((ScreenInstruction::PluginBytes(plugin_render_assets), _))
                 if plugin_render_assets.iter().any(|asset| {
                     asset.plugin_id == first_plugin_id
@@ -14593,8 +13461,6 @@ pub fn plugin_unloaded_while_loading_does_not_run_once_loaded() {
 
 #[test]
 pub fn a_reload_queued_while_a_plugin_loaded_goes_with_its_closed_pane() {
-    let temp_folder = tempdir().unwrap();
-    let cache_path = PathBuf::from(temp_folder.path()).join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
     let run_plugin = RunPlugin {
         _allow_exec_host_cmd: false,
@@ -14622,32 +13488,20 @@ pub fn a_reload_queued_while_a_plugin_loaded_goes_with_its_closed_pane() {
             size,
             None,
             None,
-            false,
             None,
             None,
             None,
         )
     };
-    // Answers permission requests, so loads finish, and says whether the
-    // second plugin was reloaded.
+    // Drain screen events and observe whether the second plugin reloads.
     let mut second_reloaded = false;
     let run_for = |duration: std::time::Duration, second_reloaded: &mut bool| {
         let deadline = std::time::Instant::now() + duration;
         while std::time::Instant::now() < deadline {
-            match screen_receiver.recv_timeout(std::time::Duration::from_millis(100)) {
-                Ok((ScreenInstruction::RequestPluginPermissions(plugin_id, permissions), _)) => {
-                    let _ = plugin_thread_sender.send(PluginInstruction::PermissionRequestResult(
-                        plugin_id,
-                        Some(client_id),
-                        permissions.permissions,
-                        PermissionStatus::Granted,
-                        Some(cache_path.clone()),
-                    ));
-                },
-                Ok((ScreenInstruction::ClearLiveViewsOfPlugin(1), _)) => {
-                    *second_reloaded = true;
-                },
-                _ => {},
+            if let Ok((ScreenInstruction::ClearLiveViewsOfPlugin(1), _)) =
+                screen_receiver.recv_timeout(std::time::Duration::from_millis(100))
+            {
+                *second_reloaded = true;
             }
         }
     };
@@ -14673,48 +13527,6 @@ pub fn a_reload_queued_while_a_plugin_loaded_goes_with_its_closed_pane() {
         !second_reloaded,
         "a reload queued for a pane that closed reloads the next plugin at its location"
     );
-}
-
-fn plugin_env_without_read_pane_contents() -> super::plugin_map::PluginEnv {
-    let dir = std::env::temp_dir();
-    let permissions: std::collections::HashSet<PermissionType> =
-        [PermissionType::ReadApplicationState].into_iter().collect();
-    super::plugin_map::PluginEnv {
-        lifetime: Default::default(),
-        response: Default::default(),
-        plugin_id: 1,
-        client_id: 1,
-        plugin: tessera_utils::input::plugins::PluginConfig {
-            path: PathBuf::from("/tmp/third-party.component"),
-            _allow_exec_host_cmd: false,
-            location: RunPluginLocation::File(PathBuf::from("/tmp/third-party.component")),
-            initial_userspace_configuration: PluginUserConfiguration::new(BTreeMap::new()),
-            initial_cwd: None,
-        },
-        permissions: Arc::new(Mutex::new(Some(permissions))),
-        senders: Default::default(),
-        plugin_own_data_dir: dir.clone(),
-        plugin_own_cache_dir: dir.clone(),
-        _storage_lease: None,
-        path_to_default_shell: dir.clone(),
-        default_shell: None,
-        layout_dir: None,
-        plugin_cwd: dir.clone(),
-        session_cwd: dir.clone(),
-        session_env_vars: BTreeMap::new(),
-        input_pipes_to_unblock: Arc::new(Mutex::new(std::collections::HashSet::new())),
-        input_pipes_to_block: Arc::new(Mutex::new(std::collections::HashSet::new())),
-        default_mode: InputMode::Normal,
-        subscriptions: Arc::new(Mutex::new(std::collections::HashSet::new())),
-        keybinds: Arc::new(Default::default()),
-        intercepting_key_presses: false,
-        pending_popup_size: None,
-        shared: None,
-        api_trace: Default::default(),
-        is_worker: false,
-        error_reports: Default::default(),
-        panic_reported: Default::default(),
-    }
 }
 
 fn pane_manifest_with_command_text() -> tessera_utils::data::PaneManifest {
@@ -14752,204 +13564,6 @@ fn pane_manifest_with_command_text() -> tessera_utils::data::PaneManifest {
     tessera_utils::data::PaneManifest {
         panes: [(0, vec![pane_info])].into_iter().collect(),
     }
-}
-
-fn manifest_leaks_command_text(manifest: &tessera_utils::data::PaneManifest) -> bool {
-    manifest.panes.values().flatten().any(|pane_info| {
-        pane_info.attention.text.contains("hunter2")
-            || pane_info.attention.detail.command.is_some()
-            || pane_info
-                .command_state
-                .running
-                .as_ref()
-                .and_then(|r| r.command.as_ref())
-                .is_some()
-    })
-}
-
-#[test]
-pub fn pane_update_hides_command_text_from_plugins_without_read_pane_contents() {
-    let env = plugin_env_without_read_pane_contents();
-    let mut event = Event::PaneUpdate(pane_manifest_with_command_text());
-    super::native_bridge::redact_event_for_plugin(&env, &mut event);
-    let Event::PaneUpdate(manifest) = event else {
-        panic!("event changed kind");
-    };
-    assert!(!manifest_leaks_command_text(&manifest));
-}
-
-#[test]
-pub fn session_update_hides_command_text_from_plugins_without_read_pane_contents() {
-    let env = plugin_env_without_read_pane_contents();
-    let current_session = tessera_utils::data::SessionInfo {
-        name: "here".to_owned(),
-        is_current_session: true,
-        panes: pane_manifest_with_command_text(),
-        ..Default::default()
-    };
-    let mut event = Event::SessionUpdate(vec![current_session], vec![]);
-    super::native_bridge::redact_event_for_plugin(&env, &mut event);
-    let Event::SessionUpdate(sessions, _) = event else {
-        panic!("event changed kind");
-    };
-    assert!(
-        !manifest_leaks_command_text(&sessions[0].panes),
-        "SessionUpdate carries command text to a plugin without ReadPaneContents"
-    );
-}
-
-pub(super) fn plugin_env_with_permissions(
-    granted: &[PermissionType],
-) -> super::plugin_map::PluginEnv {
-    let env = plugin_env_without_read_pane_contents();
-    *env.permissions.lock().unwrap() = Some(granted.iter().cloned().collect());
-    env
-}
-
-fn session_pane_commands() -> Vec<(tessera_utils::data::PluginCommand, PermissionType)> {
-    use tessera_utils::data::{PaneId, PluginCommand};
-    let session_name = "other-session".to_owned();
-    let pane_id = PaneId::Terminal(1);
-    vec![
-        (
-            PluginCommand::ManageSession {
-                request_id: "request-17".into(),
-                session_name: session_name.clone(),
-                session_id: "a123456789bc".to_owned(),
-                command: tessera_utils::data::SessionManagementCommand::NewTab,
-            },
-            PermissionType::ChangeApplicationState,
-        ),
-        (
-            PluginCommand::MarkSessionPaneSeen {
-                session_name: session_name.clone(),
-                pane_id,
-            },
-            PermissionType::ChangeApplicationState,
-        ),
-        (
-            PluginCommand::MarkAllSeen {
-                session_name: Some(session_name.clone()),
-            },
-            PermissionType::ChangeApplicationState,
-        ),
-        (
-            PluginCommand::WriteToSessionPane {
-                session_name: session_name.clone(),
-                pane_id,
-                bytes: b"typed".to_vec(),
-            },
-            PermissionType::WriteToStdin,
-        ),
-        (
-            PluginCommand::SendKeyToSessionPane {
-                session_name: session_name.clone(),
-                pane_id,
-                key: KeyWithModifier::new(BareKey::Enter),
-            },
-            PermissionType::WriteToStdin,
-        ),
-        (
-            PluginCommand::ToggleSessionPaneMute {
-                session_name: session_name.clone(),
-                pane_id,
-            },
-            PermissionType::ChangeApplicationState,
-        ),
-        (
-            PluginCommand::ToggleSessionPaneIgnoreOutput {
-                session_name: session_name.clone(),
-                pane_id,
-            },
-            PermissionType::ChangeApplicationState,
-        ),
-        (
-            PluginCommand::ToggleSessionPaneWatch {
-                session_name: session_name.clone(),
-                pane_id,
-            },
-            PermissionType::ChangeApplicationState,
-        ),
-        (
-            PluginCommand::FocusSessionPane {
-                session_name,
-                pane_id,
-            },
-            PermissionType::ChangeApplicationState,
-        ),
-    ]
-}
-
-const EVERY_PERMISSION: [PermissionType; 6] = [
-    PermissionType::ReadApplicationState,
-    PermissionType::ChangeApplicationState,
-    PermissionType::WriteToStdin,
-    PermissionType::ReadPaneContents,
-    PermissionType::RunCommands,
-    PermissionType::OpenTerminalsOrPlugins,
-];
-
-#[test]
-pub fn session_pane_commands_need_their_permission() {
-    for (command, required) in session_pane_commands() {
-        let granted = plugin_env_with_permissions(&[required]);
-        assert_eq!(
-            super::tessera_exports::check_command_permission(&granted, &command).0,
-            PermissionStatus::Granted,
-            "{:?} with {:?}",
-            command,
-            required
-        );
-        let everything_else: Vec<PermissionType> = EVERY_PERMISSION
-            .iter()
-            .filter(|permission| **permission != required)
-            .cloned()
-            .collect();
-        let denied = plugin_env_with_permissions(&everything_else);
-        assert_eq!(
-            super::tessera_exports::check_command_permission(&denied, &command),
-            (PermissionStatus::Denied, Some(required)),
-            "{:?} without {:?}",
-            command,
-            required
-        );
-    }
-}
-
-#[test]
-pub fn requesting_diagnostics_needs_read_diagnostics() {
-    let command = tessera_utils::data::PluginCommand::RequestDiagnostics(Default::default());
-    let granted = plugin_env_with_permissions(&[PermissionType::ReadDiagnostics]);
-    assert_eq!(
-        super::tessera_exports::check_command_permission(&granted, &command).0,
-        PermissionStatus::Granted
-    );
-    let denied = plugin_env_with_permissions(&EVERY_PERMISSION);
-    assert_eq!(
-        super::tessera_exports::check_command_permission(&denied, &command),
-        (
-            PermissionStatus::Denied,
-            Some(PermissionType::ReadDiagnostics)
-        )
-    );
-}
-
-#[test]
-pub fn diagnostics_events_need_read_diagnostics() {
-    let event = Event::Diagnostics(Default::default());
-    let granted = plugin_env_with_permissions(&[PermissionType::ReadDiagnostics]);
-    assert_eq!(
-        super::native_bridge::check_event_permission(&granted, &event).0,
-        PermissionStatus::Granted
-    );
-    let denied = plugin_env_with_permissions(&EVERY_PERMISSION);
-    assert_eq!(
-        super::native_bridge::check_event_permission(&denied, &event),
-        (
-            PermissionStatus::Denied,
-            Some(PermissionType::ReadDiagnostics)
-        )
-    );
 }
 
 fn attention_with_command_text() -> tessera_utils::attention::PaneAttention {
@@ -15013,70 +13627,6 @@ fn global_attention_with_command_text() -> tessera_utils::attention::GlobalAtten
             },
         )],
     )
-}
-
-fn redacted(granted: &[PermissionType], mut event: Event) -> String {
-    let env = plugin_env_with_permissions(granted);
-    super::native_bridge::redact_event_for_plugin(&env, &mut event);
-    format!("{:?}", event)
-}
-
-const WITHOUT_PANE_READ: [PermissionType; 1] = [PermissionType::ReadApplicationState];
-const WITH_PANE_READ: [PermissionType; 2] = [
-    PermissionType::ReadApplicationState,
-    PermissionType::ReadPaneContents,
-];
-
-#[test]
-pub fn saved_session_preview_hides_pane_contents_without_pane_read_permission() {
-    let preview = Event::SavedSessionPreview(tessera_utils::data::SavedSessionPreview {
-        session_name: "saved".to_owned(),
-        tabs: vec![tessera_utils::data::SavedTabPreview {
-            name: "tab".to_owned(),
-            focused: true,
-            panes: vec![tessera_utils::data::SavedPanePreview {
-                title: Some("visible-title".to_owned()),
-                contents: Some("hunter2".to_owned()),
-                ..Default::default()
-            }],
-        }],
-        ..Default::default()
-    });
-    let hidden = redacted(&WITHOUT_PANE_READ, preview.clone());
-    assert!(!hidden.contains("hunter2"));
-    assert!(hidden.contains("visible-title"));
-    assert!(redacted(&WITH_PANE_READ, preview).contains("hunter2"));
-}
-
-#[test]
-pub fn command_started_and_finished_hide_the_command_without_pane_read_permission() {
-    let started = Event::CommandStarted(
-        tessera_utils::data::PaneId::Terminal(1),
-        Some(command_text()),
-    );
-    let finished =
-        Event::CommandFinished(tessera_utils::data::PaneId::Terminal(1), command_outcome());
-    assert!(!redacted(&WITHOUT_PANE_READ, started.clone()).contains("hunter2"));
-    assert!(!redacted(&WITHOUT_PANE_READ, finished.clone()).contains("hunter2"));
-    assert!(redacted(&WITH_PANE_READ, started).contains("hunter2"));
-    assert!(redacted(&WITH_PANE_READ, finished).contains("hunter2"));
-}
-
-#[test]
-pub fn pane_attention_changed_hides_the_command_text_without_pane_read_permission() {
-    let event = Event::PaneAttentionChanged(
-        tessera_utils::data::PaneId::Terminal(1),
-        attention_with_command_text(),
-    );
-    assert!(!redacted(&WITHOUT_PANE_READ, event.clone()).contains("hunter2"));
-    assert!(redacted(&WITH_PANE_READ, event).contains("hunter2"));
-}
-
-#[test]
-pub fn global_attention_update_hides_the_command_text_without_pane_read_permission() {
-    let event = Event::GlobalAttentionUpdate(global_attention_with_command_text());
-    assert!(!redacted(&WITHOUT_PANE_READ, event.clone()).contains("hunter2"));
-    assert!(redacted(&WITH_PANE_READ, event).contains("hunter2"));
 }
 
 struct FixtureRun {
@@ -15209,7 +13759,6 @@ fn run_attention_fixture(drive: impl FnOnce(&SenderWithContext<PluginInstruction
         size,
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -15515,7 +14064,6 @@ impl SettingsEntriesScenario {
             },
             None,
             None,
-            false,
             None,
             None,
             None,
@@ -15671,4 +14219,45 @@ pub fn a_reloaded_plugin_loses_its_settings_entry_until_it_registers_again() {
             "PluginSettingsEntries([PluginSettingsEntry { plugin_id: 1, title: \"Fixture settings\" }])",
         );
     });
+}
+
+pub(super) fn native_plugin_env() -> super::plugin_map::PluginEnv {
+    let dir = std::env::temp_dir();
+    super::plugin_map::PluginEnv {
+        lifetime: Default::default(),
+        response: Default::default(),
+        plugin_id: 1,
+        client_id: 1,
+        plugin: tessera_utils::input::plugins::PluginConfig {
+            path: PathBuf::from("fixture-plugin-for-tests"),
+            _allow_exec_host_cmd: false,
+            location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
+                "fixture-plugin-for-tests",
+            )),
+            initial_userspace_configuration: PluginUserConfiguration::new(BTreeMap::new()),
+            initial_cwd: None,
+        },
+        senders: Default::default(),
+        plugin_own_data_dir: dir.clone(),
+        plugin_own_cache_dir: dir.clone(),
+        _storage_lease: None,
+        path_to_default_shell: dir.clone(),
+        default_shell: None,
+        layout_dir: None,
+        plugin_cwd: dir.clone(),
+        session_cwd: dir.clone(),
+        session_env_vars: BTreeMap::new(),
+        input_pipes_to_unblock: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        input_pipes_to_block: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        default_mode: InputMode::Normal,
+        subscriptions: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        keybinds: Arc::new(Default::default()),
+        intercepting_key_presses: false,
+        pending_popup_size: None,
+        shared: None,
+        api_trace: Default::default(),
+        is_worker: false,
+        error_reports: Default::default(),
+        panic_reported: Default::default(),
+    }
 }

@@ -46,7 +46,6 @@ fn cached_background_permission_results_reach_existing_instances_before_client_c
                     tab_index: None,
                     size: Size { rows: 5, cols: 80 },
                     cwd: None,
-                    skip_cache: false,
                 },
                 Some(client_id),
                 true,
@@ -102,13 +101,13 @@ fn cached_background_permission_results_reach_existing_instances_before_client_c
         )
         .unwrap();
     bridge
-        .apply_cached_events(plugin_ids.clone(), false, shutdown_sender.clone())
+        .apply_cached_events(plugin_ids.clone(), shutdown_sender.clone())
         .unwrap();
     for attached in [false, true] {
         if attached {
             bridge.add_client(client_id).unwrap();
             bridge
-                .apply_cached_events(plugin_ids.clone(), false, shutdown_sender.clone())
+                .apply_cached_events(plugin_ids.clone(), shutdown_sender.clone())
                 .unwrap();
             bridge
                 .update_plugins(

@@ -517,7 +517,10 @@ fn source_session_shutdown_waits_for_a_running_checkout() {
         1,
         "a queued checkout started during shutdown"
     );
-    assert_eq!(records[0].state, "ready");
+    assert_eq!(
+        records[0].state,
+        tessera_utils::worktrees::WorktreeState::Ready
+    );
     store.remove(&records[0].session_id).unwrap();
     queued.wait_for_client_to_exit();
 }
@@ -598,7 +601,7 @@ fn queued_checkout_keeps_its_directory_after_the_client_detaches_and_config_chan
     tessera_integration_tests::wait_for("both accepted checkouts become ready", || {
         store
             .list()
-            .is_ok_and(|records| records.len() == 2 && records.iter().all(|w| w.state == "ready"))
+            .is_ok_and(|records| records.len() == 2 && records.iter().all(|w| w.state.is_ready()))
     });
     let records = store.list().unwrap();
     let record = records
@@ -691,7 +694,7 @@ fn queued_manager_checkout_keeps_the_recorded_source_folder_at_acceptance() {
     let mut queued = None;
     tessera_integration_tests::wait_for("queued checkout becomes ready", || {
         queued = store.list().unwrap().into_iter().find(|record| {
-            record.state == "ready" && record.branch.ends_with("/keep-accepted-source")
+            record.state.is_ready() && record.branch.ends_with("/keep-accepted-source")
         });
         queued.is_some()
     });
@@ -1370,7 +1373,7 @@ fn navigator_creates_groups_stops_and_explicitly_removes_owned_worktree_resource
     assert!(store.get(&completed_history[1]).unwrap().is_some());
     assert_eq!(
         store.get(&record.session_id).unwrap().unwrap().state,
-        "removed"
+        tessera_utils::worktrees::WorktreeState::Removed
     );
     parent.send_stdin(&keys::ESC);
     parent.send_stdin(&keys::ESC);
@@ -1715,7 +1718,7 @@ fn captured_native_open_intent_cannot_reallocate_or_attach_reused_name_after_cle
     assert!(!record.path.exists());
     assert_eq!(
         store.get(&record.session_id).unwrap().unwrap().state,
-        "removed"
+        tessera_utils::worktrees::WorktreeState::Removed
     );
     let mut foreign = TestRunner::new(size)
         .with_session_name(&record.name)

@@ -70,7 +70,7 @@ impl WorktreePanel {
                 .filter(|record| record.checkout_problem.is_some())
             {
                 if let Some(record) = records.iter_mut().find(|record| {
-                    record.state == "ready"
+                    record.state.is_ready()
                         && record.session_id == previous.session_id
                         && record.path == previous.path
                 }) {
@@ -257,7 +257,7 @@ impl WorktreePanel {
                 BareKey::Up => self.selected=self.selected.saturating_sub(1),
                 BareKey::Down => self.selected=(self.selected+1).min(self.records.len().saturating_sub(1)),
                 BareKey::Enter => match self.records.get(self.selected) {
-                    Some(record) if record.state=="ready" => return Some(Action::Open(record.session_id.clone())),
+                    Some(record) if record.state.is_ready() => return Some(Action::Open(record.session_id.clone())),
                     Some(_) => self.error=Some("The checkout may still be running. If it was interrupted, inspect the recorded path before requesting removal.".into()),
                     None => self.error=Some(Self::empty_message().into()),
                 },
@@ -430,7 +430,7 @@ impl WorktreePanel {
                     (self.records.len() > 1).then(|| hint("", "selection unavailable"))
                 }),
             );
-            if record.state == "ready" {
+            if record.state.is_ready() {
                 let action = match (record.checkout_problem.is_some(), compact) {
                     (true, true) => "retry",
                     (true, false) => "retry opening worktree",
@@ -787,7 +787,7 @@ impl WorktreeView {
         let status = if record.checkout_problem.is_some() {
             "unavailable".into()
         } else {
-            sanitize_display_text(&record.state)
+            sanitize_display_text(record.state.as_str())
         };
         let status = format!(" [{status}]");
         let name = sanitize_display_text(&record.name);
@@ -867,7 +867,7 @@ mod tests {
             branch: "tessera/123456789abc/path-to-a-very-long-branch-suffix".into(),
             path: "/home/developer/source-projects/my-very-long-checkout".into(),
             parent_name: "main-project".into(),
-            state: "ready".into(),
+            state: WorktreeState::Ready,
             checkout_problem: Some("Restore the checkout's permissions and make sure the source repository is readable and reachable before trying again.".into()),
             ..Default::default()
         }]);
@@ -1165,7 +1165,7 @@ mod tests {
         panel.refresh(vec![WorktreeSession {
             session_id: "replaced123".into(),
             name: "unrelated".into(),
-            state: "ready".into(),
+            state: WorktreeState::Ready,
             ..Default::default()
         }]);
         let pending = rendered_lines(&mut panel, 8, 31);
@@ -1293,7 +1293,7 @@ mod tests {
         panel.show(vec![WorktreeSession {
             session_id: "child123".into(),
             name: "feature".into(),
-            state: "ready".into(),
+            state: WorktreeState::Ready,
             ..Default::default()
         }]);
         let lines = rendered_lines(&mut panel, 8, 31);
@@ -1308,7 +1308,7 @@ mod tests {
         panel.show(vec![WorktreeSession {
             session_id: "child123".into(),
             name: "feature".into(),
-            state: "ready".into(),
+            state: WorktreeState::Ready,
             checkout_problem: Some("Restore the checkout's permissions.".into()),
             ..Default::default()
         }]);
@@ -1335,7 +1335,7 @@ mod tests {
             name: "long worktree name for a feature under development".into(),
             branch: "long branch name".into(),
             path: "/long/project/path/to/a/checkout".into(),
-            state: "ready".into(),
+            state: WorktreeState::Ready,
             ..Default::default()
         }]);
         panel.key(&key(BareKey::Delete));
@@ -1357,7 +1357,7 @@ mod tests {
                 .map(|name| WorktreeSession {
                     session_id: name.into(),
                     name: name.into(),
-                    state: "ready".into(),
+                    state: WorktreeState::Ready,
                     ..Default::default()
                 })
                 .collect(),
@@ -1388,7 +1388,7 @@ mod tests {
     fn opening_a_materializing_worktree_allows_for_an_active_checkout() {
         let mut panel = WorktreePanel::default();
         panel.show(vec![WorktreeSession {
-            state: "materializing".into(),
+            state: WorktreeState::Materializing,
             ..Default::default()
         }]);
         assert!(panel.key(&key(BareKey::Enter)).is_none());
@@ -1401,12 +1401,12 @@ mod tests {
         panel.show(vec![
             WorktreeSession {
                 session_id: "child123".into(),
-                state: "ready".into(),
+                state: WorktreeState::Ready,
                 ..Default::default()
             },
             WorktreeSession {
                 session_id: "child456".into(),
-                state: "ready".into(),
+                state: WorktreeState::Ready,
                 ..Default::default()
             },
         ]);
@@ -1425,7 +1425,7 @@ mod tests {
         assert!(
             matches!(panel.key(&key(BareKey::Char('y'))),Some(Action::Remove(id)) if id=="child123")
         );
-        panel.records[0].state = "planned".into();
+        panel.records[0].state = WorktreeState::Planned;
         assert!(panel.key(&key(BareKey::Enter)).is_none());
         assert!(panel.error.unwrap().contains("interrupted"));
     }

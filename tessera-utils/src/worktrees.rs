@@ -12,7 +12,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 mod git_process;
+mod state;
 use git_process::GitControl;
+pub use state::WorktreeState;
 
 pub const WORKTREE_STARTUP_READY: &[u8] = b"ready\n";
 const REMOVED_HISTORY_LIMIT: usize = 100;
@@ -103,7 +105,7 @@ pub struct WorktreeSession {
     pub common_dir: PathBuf,
     pub admin_dir: PathBuf,
     pub base_commit: String,
-    pub state: String,
+    pub state: WorktreeState,
     /// Identity of an empty directory reserved before Git starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_reservation: Option<CheckoutReservation>,
@@ -179,7 +181,7 @@ pub fn related_worktrees(records: Vec<WorktreeSession>, source_id: &str) -> Vec<
     }
     records
         .into_iter()
-        .filter(|r| r.state != "removed" && family.contains(&r.session_id))
+        .filter(|r| !r.state.is_removed() && family.contains(&r.session_id))
         .collect()
 }
 
@@ -620,7 +622,7 @@ impl WorktreeStore {
     }
 
     fn save(&self, record: &WorktreeSession) -> Result<()> {
-        if record.state != "removed" {
+        if !record.state.is_removed() {
             return Self::save_record(&self.conn, record);
         }
         let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
@@ -673,13 +675,16 @@ impl WorktreeStore {
                 .prepare(
                     "SELECT w.id FROM managed_worktrees w
                      LEFT JOIN managed_worktree_removals r ON w.id = r.id
-                     WHERE json_extract(w.record, '$.state') = 'removed'
+                     WHERE json_extract(w.record, '$.state') = ?2
                        AND json_extract(w.record, '$.session_id') = w.id
                      ORDER BY r.sequence DESC, w.rowid DESC LIMIT -1 OFFSET ?1",
                 )
                 .map_err(error)?;
             let rows = statement
-                .query_map([retain as i64], |row| row.get::<_, String>(0))
+                .query_map(
+                    params![retain as i64, WorktreeState::Removed.as_str()],
+                    |row| row.get::<_, String>(0),
+                )
                 .map_err(error)?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(error)?
         };
@@ -719,14 +724,14 @@ impl WorktreeStore {
                 "SELECT json_extract(record, '$.parent_id'), json_extract(record, '$.parent_name')
                  FROM managed_worktrees WHERE id = ?1
                    AND json_extract(record, '$.session_id') = ?1
-                   AND json_extract(record, '$.state') = 'removed'
+                   AND json_extract(record, '$.state') = ?3
                    AND EXISTS(
                        SELECT 1 FROM managed_worktrees history
-                       WHERE json_extract(history.record, '$.state') = 'removed'
+                       WHERE json_extract(history.record, '$.state') = ?3
                          AND json_extract(history.record, '$.session_id') = history.id
                        LIMIT 1 OFFSET ?2
                    )",
-                params![id, retain as i64],
+                params![id, retain as i64, WorktreeState::Removed.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
@@ -778,7 +783,7 @@ impl WorktreeStore {
 
     pub fn list(&self) -> Result<Vec<WorktreeSession>> {
         let mut records = self.custody_records()?;
-        records.retain(|record| record.state != "removed");
+        records.retain(|record| !record.state.is_removed());
         Ok(records)
     }
 
@@ -793,7 +798,7 @@ impl WorktreeStore {
     ) -> Result<Vec<WorktreeSession>> {
         let mut records = self.list_related(source_id)?;
         for record in &mut records {
-            if record.state == "ready" {
+            if record.state.is_ready() {
                 // Only probe filesystem access here. Opening or removing must
                 // still check Git registration and leases under their own rules.
                 record.checkout_problem = self.verify_checkout_access(record).err();
@@ -878,7 +883,7 @@ impl WorktreeStore {
             "This session has no owned worktree. Use n in the worktree navigator to create one."
                 .to_owned(),
         )?;
-        if record.state != "ready" {
+        if !record.state.is_ready() {
             return Err(format!("Worktree is {}. Inspect its recorded state and recovery guidance before opening it.",record.state));
         }
         verify(&record)?;
@@ -927,7 +932,10 @@ impl WorktreeStore {
         }
         let (name, inserted) = restore(&record)?;
         record.name = name;
-        if self.get(id)?.is_none_or(|current| current.state != "ready") {
+        if self
+            .get(id)?
+            .is_none_or(|current| !current.state.is_ready())
+        {
             if inserted {
                 rollback(&record)?;
             }
@@ -988,7 +996,7 @@ impl WorktreeStore {
         }
         let lease = self.lease(id)?;
         let record = self.get(id)?.ok_or("Missing worktree custody record")?;
-        if record.state != "ready" {
+        if !record.state.is_ready() {
             return Err(format!("Worktree session is {}. Open Git worktrees from Sessions to clean up or recreate this worktree.",record.state));
         }
         match deadline {
@@ -1134,7 +1142,7 @@ impl WorktreeStore {
             admin_dir: common_dir.join("worktrees").join(&id),
             common_dir,
             base_commit,
-            state: "planned".into(),
+            state: WorktreeState::Planned,
             checkout_reservation: None,
             checkout_problem: None,
             registered_name: None,
@@ -1150,7 +1158,7 @@ impl WorktreeStore {
                 return Err(reason);
             }
             reserve(&record)?;
-            record.state = "ready".into();
+            record.state = WorktreeState::Ready;
             self.save(&record)?;
             Ok(())
         })();
@@ -1162,14 +1170,14 @@ impl WorktreeStore {
         &self,
         record: &mut WorktreeSession,
         args: &[&str],
-        failed_state: &str,
+        failed_state: WorktreeState,
         control: Option<GitControl<'_>>,
     ) -> Result<()> {
         match git_process::run(&record.common_dir, args, control) {
             Ok(_) => Ok(()),
             Err(failure) => {
                 if failure.effects_known {
-                    record.state = failed_state.into();
+                    record.state = failed_state;
                     self.save(record)?;
                 }
                 Err(failure.message)
@@ -1207,7 +1215,7 @@ impl WorktreeStore {
                     return Err("The new checkout must give full access only to its owner.".into());
                 }
             }
-            record.state = "reserved".into();
+            record.state = WorktreeState::Reserved;
             self.save(record)?;
             Ok(file)
         })();
@@ -1217,7 +1225,7 @@ impl WorktreeStore {
             {
                 record.checkout_reservation = None;
             }
-            record.state = "reservation-failed".into();
+            record.state = WorktreeState::ReservationFailed;
             let message = format!("Cannot reserve a private directory in worktree_dir: {message}");
             match self.save(record) {
                 Ok(()) => message,
@@ -1264,7 +1272,7 @@ impl WorktreeStore {
         if let Some(reason) = control.and_then(GitControl::stop_reason) {
             return Err(reason);
         }
-        record.state = "materializing".into();
+        record.state = WorktreeState::Materializing;
         self.save(record)?;
         self.mutate_git(
             record,
@@ -1277,7 +1285,7 @@ impl WorktreeStore {
                 &base,
                 "",
             ],
-            "materialization-failed",
+            WorktreeState::MaterializationFailed,
             control,
         )?;
         if record.checkout_reservation.is_some() {
@@ -1290,7 +1298,7 @@ impl WorktreeStore {
                 }
             });
             if let Err(error) = verify_reservation {
-                record.state = "materialization-failed".into();
+                record.state = WorktreeState::MaterializationFailed;
                 self.save(record)?;
                 return Err(error);
             }
@@ -1298,7 +1306,7 @@ impl WorktreeStore {
         self.mutate_git(
             record,
             &["worktree", "add", "--", &path, &branch],
-            "materialization-failed",
+            WorktreeState::MaterializationFailed,
             control,
         )?;
         if let Some(reservation) = reservation {
@@ -1309,7 +1317,7 @@ impl WorktreeStore {
             }
         }
         record.checkout_reservation = None;
-        record.state = "materialized".into();
+        record.state = WorktreeState::Materialized;
         self.save(record)?;
         self.verify_checkout_controlled(record, control)
     }
@@ -1474,26 +1482,17 @@ impl WorktreeStore {
         }
         let _lease = self.lease(id)?;
         let mut r=self.get(id)?.ok_or("This session has no owned worktree. Start Tessera in a Git repository, open Git worktrees from Sessions, and press n.")?;
-        if r.state == "removed" {
+        if r.state.is_removed() {
             return Ok(());
         }
-        if r.state == "removed-git" {
+        if r.state.can_release_session() {
             // Git completion was checkpointed. Retry only the remaining session
             // release; never touch a replacement checkout or branch.
             release(&r)?;
-            r.state = "removed".into();
+            r.state = WorktreeState::Removed;
             return self.save(&r);
         }
-        if !matches!(
-            r.state.as_str(),
-            "planned"
-                | "reserved"
-                | "reservation-failed"
-                | "materialized"
-                | "ready"
-                | "materialization-failed"
-                | "removal-failed"
-        ) {
+        if !r.state.can_retry_cleanup() {
             return Err(format!("Git effects are uncertain after interrupted state '{}'; Git may still be running. Inspect Git processes and run git worktree list from the source repository; recover the listed checkout and branch manually. Custody is retained; no cleanup or session release is attempted.",r.state));
         }
         self.verify_placement(&r)?;
@@ -1527,10 +1526,7 @@ impl WorktreeStore {
         }
         let checkout_present = path_present(&r.path)?;
         let registration_present = path_present(&r.admin_dir)?;
-        let before_git = matches!(
-            r.state.as_str(),
-            "planned" | "reserved" | "reservation-failed"
-        );
+        let before_git = r.state.is_before_git();
         if checkout_present && !registration_present && r.checkout_reservation.is_some() {
             if let Some(reason) = control.and_then(GitControl::stop_reason) {
                 return Err(reason);
@@ -1565,13 +1561,13 @@ impl WorktreeStore {
         if let Some(reason) = control.and_then(GitControl::stop_reason) {
             return Err(reason);
         }
-        r.state = "removing-git".into();
+        r.state = WorktreeState::RemovingGit;
         self.save(&r)?;
         if checkout_present && registration_present {
             self.mutate_git(
                 &mut r,
                 &["worktree", "remove", "--", &checkout],
-                "removal-failed",
+                WorktreeState::RemovalFailed,
                 control,
             )?;
         }
@@ -1579,14 +1575,14 @@ impl WorktreeStore {
             self.mutate_git(
                 &mut r,
                 &["update-ref", "-d", &branch_ref, &base],
-                "removal-failed",
+                WorktreeState::RemovalFailed,
                 control,
             )?;
         }
-        r.state = "removed-git".into();
+        r.state = WorktreeState::RemovedGit;
         self.save(&r)?;
         release(&r)?;
-        r.state = "removed".into();
+        r.state = WorktreeState::Removed;
         self.save(&r)
     }
 }
@@ -1595,6 +1591,102 @@ impl WorktreeStore {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn unknown_persisted_state_keeps_real_custody_visible_and_non_actionable() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        repo(&source);
+        let root = temp.path().join("managed");
+        let store = WorktreeStore::open(&root).unwrap();
+        let ready = store
+            .create(&source, "parent123", "project", "ready")
+            .unwrap();
+        let unknown = store
+            .create(&source, "parent123", "project", "future")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE managed_worktrees SET record=json_set(record,'$.state',?2) WHERE id=?1",
+                params![unknown.session_id, "future-checkpoint-v2"],
+            )
+            .unwrap();
+        let branches = git(&source, &["for-each-ref", "refs/heads"]);
+        drop(store);
+
+        let reopened = WorktreeStore::open(&root).unwrap();
+        let listed = reopened.list().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed
+            .iter()
+            .any(|record| record.session_id == ready.session_id));
+        let future = listed
+            .iter()
+            .find(|record| record.session_id == unknown.session_id)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(future).unwrap()["state"],
+            "future-checkpoint-v2"
+        );
+        assert!(reopened.ready_for_open(&unknown.session_id).is_err());
+        assert!(reopened.runtime_lease(&unknown.session_id).is_err());
+        let released = std::cell::Cell::new(false);
+        assert!(reopened
+            .remove_with(&unknown.session_id, |_| {
+                released.set(true);
+                Ok(())
+            })
+            .is_err());
+        assert!(
+            !released.get(),
+            "unknown custody must not release session resources"
+        );
+        assert_eq!(reopened.compact_removed_history_with_limit(0).unwrap(), 0);
+        assert_eq!(reopened.list().unwrap().len(), 2);
+        assert!(unknown.path.is_dir());
+        assert_eq!(git(&source, &["for-each-ref", "refs/heads"]), branches);
+    }
+
+    #[test]
+    fn literal_legacy_records_compact_only_completed_removals() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = WorktreeStore::open(&temp.path().join("managed")).unwrap();
+        for (id, state) in [
+            ("legacy-removed", "removed"),
+            ("legacy-release", "removed-git"),
+            ("future-record", "future-checkpoint-v2"),
+        ] {
+            let mut encoded = serde_json::to_value(WorktreeSession {
+                session_id: id.into(),
+                parent_id: "parent123".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            // Literal old on-disk state, independent of the new enum encoder.
+            encoded["state"] = serde_json::Value::String(state.into());
+            store
+                .conn
+                .execute(
+                    "INSERT INTO managed_worktrees(id,record) VALUES (?1,?2)",
+                    params![id, encoded.to_string()],
+                )
+                .unwrap();
+            let decoded = store.get(id).unwrap().unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), encoded);
+        }
+        assert_eq!(store.compact_removed_history_with_limit(0).unwrap(), 1);
+        assert!(store.get("legacy-removed").unwrap().is_none());
+        assert_eq!(
+            store.get("legacy-release").unwrap().unwrap().state,
+            WorktreeState::RemovedGit
+        );
+        assert!(matches!(
+            store.get("future-record").unwrap().unwrap().state,
+            WorktreeState::Unknown(_)
+        ));
+        assert_eq!(store.list().unwrap().len(), 2);
+    }
 
     #[cfg(unix)]
     fn checkout_fixture_dir() -> tempfile::TempDir {
@@ -1845,10 +1937,10 @@ mod tests {
         fs::set_permissions(&checkout.path, fs::Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(ordinary.session_id, checkout.session_id);
-        assert_eq!(ordinary.state, "ready");
+        assert_eq!(ordinary.state, WorktreeState::Ready);
         assert_eq!(ordinary.checkout_problem, None);
         assert_eq!(related, [ordinary]);
-        assert_eq!(listed.state, "ready");
+        assert_eq!(listed.state, WorktreeState::Ready);
         assert!(listed
             .checkout_problem
             .as_deref()
@@ -1856,7 +1948,7 @@ mod tests {
         assert!(open_result.is_err());
         assert_eq!(
             store.get(&checkout.session_id).unwrap().unwrap().state,
-            "ready"
+            WorktreeState::Ready
         );
         assert!(store.ready_for_open(&checkout.session_id).is_ok());
     }
@@ -1888,7 +1980,7 @@ mod tests {
             .unwrap()
             .pop()
             .unwrap();
-        assert_eq!(listed.state, "ready");
+        assert_eq!(listed.state, WorktreeState::Ready);
         assert!(listed
             .checkout_problem
             .as_deref()
@@ -2009,7 +2101,7 @@ mod tests {
         let records = store.list().unwrap();
         assert_eq!(records.len(), 1);
         let checkout = &records[0];
-        assert_eq!(checkout.state, "reservation-failed");
+        assert_eq!(checkout.state, WorktreeState::ReservationFailed);
         assert!(!checkout.path.exists());
         assert_eq!(git(&source, &["for-each-ref", "refs/heads"]), branches);
 
@@ -2239,7 +2331,7 @@ mod tests {
         let records = reopened.list().unwrap();
         assert_eq!(records.len(), 1);
         let record = &records[0];
-        assert_eq!(record.state, "materialized");
+        assert_eq!(record.state, WorktreeState::Materialized);
         assert!(record.path.join(".git").exists());
         assert!(reopened.runtime_lease(&record.session_id).is_err());
         reopened.remove(&record.session_id).unwrap();
@@ -2262,7 +2354,7 @@ mod tests {
             .is_err());
         assert_eq!(
             store.get(&record.session_id).unwrap().unwrap().state,
-            "removed-git"
+            WorktreeState::RemovedGit
         );
         assert!(!record.path.exists());
         repo(&record.path);
@@ -2427,7 +2519,7 @@ mod tests {
         failed.session_id = "claimfail123".into();
         failed.path = store.root.join(&failed.session_id);
         failed.admin_dir = failed.common_dir.join("worktrees").join(&failed.session_id);
-        failed.state = "planned".into();
+        failed.state = WorktreeState::Planned;
         let fresh = store.new_lease(&failed.session_id).unwrap();
         store.save(&failed).unwrap();
         assert!(
@@ -2460,7 +2552,7 @@ mod tests {
         failed.path = store.root.join(&failed.session_id);
         failed.admin_dir = failed.common_dir.join("worktrees").join(&failed.session_id);
         failed.branch = format!("tessera/{}/feature", failed.session_id);
-        failed.state = "planned".into();
+        failed.state = WorktreeState::Planned;
         let fresh = store.new_lease(&failed.session_id).unwrap();
         store.save(&failed).unwrap();
         // Model a path occupied after durable intent and before Git's effect.
@@ -2475,13 +2567,13 @@ mod tests {
         );
         assert_eq!(
             store.get(&failed.session_id).unwrap().unwrap().state,
-            "materialization-failed"
+            WorktreeState::MaterializationFailed
         );
         std::fs::rename(&failed.path, temp.path().join("user-restored-path")).unwrap();
         store.remove(&failed.session_id).unwrap();
         assert_eq!(
             store.get(&failed.session_id).unwrap().unwrap().state,
-            "removed"
+            WorktreeState::Removed
         );
         assert!(existing.path.exists());
         assert!(temp.path().join("user-restored-path/user-file").exists());
@@ -2508,14 +2600,14 @@ mod tests {
             .join("worktrees")
             .join(&worktree.session_id);
         worktree.branch = format!("tessera/{}/feature", worktree.session_id);
-        worktree.state = "planned".into();
+        worktree.state = WorktreeState::Planned;
         let lease = store.new_lease(&worktree.session_id).unwrap();
         store.save(&worktree).unwrap();
         fs::create_dir(&worktree.path).unwrap();
 
         let error = store.materialize(&mut worktree, None).unwrap_err();
         assert!(error.contains("reserve a private directory"), "{error}");
-        assert_eq!(worktree.state, "reservation-failed");
+        assert_eq!(worktree.state, WorktreeState::ReservationFailed);
         assert!(fs::read_dir(&worktree.path).unwrap().next().is_none());
         drop(lease);
         assert!(store.remove(&worktree.session_id).is_err());
@@ -2524,7 +2616,7 @@ mod tests {
         store.remove(&worktree.session_id).unwrap();
         assert_eq!(
             store.get(&worktree.session_id).unwrap().unwrap().state,
-            "removed"
+            WorktreeState::Removed
         );
     }
 
@@ -2620,7 +2712,7 @@ mod tests {
             cleanup.is_err() && startup.is_err(),
             "no competing owner may enter before ready handoff"
         );
-        assert_eq!(created.state, "ready");
+        assert_eq!(created.state, WorktreeState::Ready);
         store.remove(&record.session_id).unwrap();
     }
     #[test]
@@ -2662,7 +2754,7 @@ mod tests {
         let reopened = WorktreeStore::open(&root).unwrap();
         assert_eq!(
             reopened.get(&record.session_id).unwrap().unwrap().state,
-            "removed"
+            WorktreeState::Removed
         );
         assert!(reopened.runtime_lease(&record.session_id).is_err());
     }
@@ -2691,7 +2783,7 @@ mod tests {
         );
         assert_ne!(
             store.get(&record.session_id).unwrap().unwrap().state,
-            "removed"
+            WorktreeState::Removed
         );
     }
     #[test]
@@ -2848,7 +2940,7 @@ fi
         }
         let after = store.remove(&record.session_id);
         let state = store.get(&record.session_id).unwrap().unwrap().state;
-        assert!(before.is_err()&&after.is_err()&&state!="removed","uncertain effects must never release custody: before={before:?}, after={after:?}, final state={state}");
+        assert!(before.is_err()&&after.is_err()&&!state.is_removed(),"uncertain effects must never release custody: before={before:?}, after={after:?}, final state={state}");
         assert!(git(&source, &["branch", "--list"]).contains(&record.branch));
     }
     #[cfg(unix)]
@@ -2927,7 +3019,7 @@ fi
         assert!(before.is_err() && after.is_err());
         assert_eq!(
             store.get(&record.session_id).unwrap().unwrap().state,
-            "removing-git"
+            WorktreeState::RemovingGit
         );
         assert_eq!(
             std::fs::read_to_string(root.join("session-resource")).unwrap(),
@@ -2945,7 +3037,7 @@ fi
             WorktreeSession {
                 session_id: "child2".into(),
                 parent_id: "parent1".into(),
-                state: "materialized".into(),
+                state: WorktreeState::Materialized,
                 ..Default::default()
             },
             WorktreeSession {
@@ -2995,7 +3087,7 @@ fi
             let legacy_row = WorktreeSession {
                 session_id: id.clone(),
                 parent_id: "parent123".into(),
-                state: "removed".into(),
+                state: WorktreeState::Removed,
                 ..Default::default()
             };
             store
@@ -3010,7 +3102,7 @@ fi
             .save(&WorktreeSession {
                 session_id: "repair".into(),
                 parent_id: "parent123".into(),
-                state: "removed-git".into(),
+                state: WorktreeState::RemovedGit,
                 ..Default::default()
             })
             .unwrap();
@@ -3027,9 +3119,12 @@ fi
                 .unwrap()
                 .unwrap()
                 .state,
-            "removed"
+            WorktreeState::Removed
         );
-        assert_eq!(store.get("repair").unwrap().unwrap().state, "removed-git");
+        assert_eq!(
+            store.get("repair").unwrap().unwrap().state,
+            WorktreeState::RemovedGit
+        );
         assert!(root.join("leases/legacy-0").is_file());
         assert!(
             WorktreeStore::runtime_lease_at(&root, &root.join("worktrees.sqlite"), "legacy-0")
@@ -3090,7 +3185,7 @@ fi
         );
         store.refresh_display_names(&child).unwrap();
         let child = store.get(&child.session_id).unwrap().unwrap();
-        assert_eq!(child.state, "removed");
+        assert_eq!(child.state, WorktreeState::Removed);
         assert_eq!(child.parent_id, "parent123");
         assert_eq!(child.parent_name, "project");
         let family = store.list_related(&grandchild.session_id).unwrap();
@@ -3179,7 +3274,7 @@ fi
         assert!(startup_refused&&cleanup.is_err()&&record.path.exists(),"missing marker must not replace the live lock inode: startup_refused={startup_refused}, cleanup={cleanup:?}");
         assert_ne!(
             store.get(&record.session_id).unwrap().unwrap().state,
-            "removed"
+            WorktreeState::Removed
         );
     }
 
@@ -3249,7 +3344,7 @@ fi
         );
         assert_eq!(
             store.get(&record.session_id).unwrap().unwrap().state,
-            "removed"
+            WorktreeState::Removed
         );
     }
 
@@ -3277,7 +3372,7 @@ fi
             &record.session_id,
             |snapshot| {
                 let mut removing = snapshot.clone();
-                removing.state = "removing-git".into();
+                removing.state = WorktreeState::RemovingGit;
                 store.save(&removing)?;
                 index
                     .restore_managed_worktree_with_status(

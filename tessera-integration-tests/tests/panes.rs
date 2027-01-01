@@ -206,18 +206,26 @@ fn undo_rename_pane() {
     split_right_and_wait_for_prompt(&zellij);
 
     zellij.send_stdin(&[keys::TMUX_PREFIX, b'.']);
+    zellij.wait_until("pane rename dialog opened", |grid| {
+        grid.contains("Rename pane: Pane #2") && grid.contains("New pane name")
+    });
     zellij.send_stdin(b"aa");
 
-    zellij.wait_until("typed name applied in rename mode", |grid_snapshot| {
-        grid_snapshot.contains("aa") && grid_snapshot.contains("RENAME PANE")
-    });
+    zellij.wait_until(
+        "typed draft appears in the pane rename dialog",
+        |grid_snapshot| grid_snapshot.contains("aa") && grid_snapshot.contains("Rename pane:"),
+    );
 
     zellij.send_stdin(&keys::ESC);
-    zellij.wait_until("rename undone, back in pane mode", |grid_snapshot| {
-        grid_snapshot.contains("Pane #2") && !grid_snapshot.contains("aa")
-    });
+    zellij.wait_until(
+        "rename cancelled and the original pane name restored",
+        |grid_snapshot| {
+            grid_snapshot.contains("Pane #2")
+                && !grid_snapshot.contains("aa")
+                && !grid_snapshot.contains("Rename pane:")
+        },
+    );
 
-    zellij.send_stdin(&keys::ESC);
     let grid_snapshot = zellij.wait_until("pane name reverted to default", |grid_snapshot| {
         grid_snapshot.contains("Pane #2")
             && !grid_snapshot.contains("aa")

@@ -77,7 +77,6 @@ pub(crate) struct Popup {
     pub anchor_pane: Option<PaneId>,
     pub held_back: bool,
     first_frame_deadline: Option<Instant>,
-    pub awaiting_permission: bool,
 }
 
 impl Popup {
@@ -88,7 +87,7 @@ impl Popup {
         }
     }
     fn takes_focus(&self) -> bool {
-        self.behavior.focused || self.awaiting_permission
+        self.behavior.focused
     }
     fn first_frame_has_expired(&self) -> bool {
         self.first_frame_deadline
@@ -297,7 +296,6 @@ impl Tab {
             anchor_pane: None,
             held_back: false,
             first_frame_deadline: None,
-            awaiting_permission: false,
         });
         self.reflow_popups_for_client(client_id, Some(plugin_id));
         self.set_force_render();
@@ -669,10 +667,6 @@ impl Tab {
             return false;
         };
         let key_with_modifier = key_with_modifier.into();
-        // Paste fragments have no key. Permission answers require a key event.
-        if popup.awaiting_permission && key_with_modifier.is_none() {
-            return true;
-        }
         if self.live_views.borrow().is_captured(plugin_id, client_id) {
             self.live_views.borrow_mut().send_key(
                 client_id,
@@ -691,62 +685,16 @@ impl Tab {
             ),
             None => return false,
         };
-        match adjusted_input {
-            Some(AdjustedInput::WriteKeyToPlugin(key_with_modifier)) => {
-                let _ = self.senders.send_to_plugin(PluginInstruction::Update(vec![(
-                    Some(plugin_id),
-                    Some(client_id),
-                    Event::Key(key_with_modifier),
-                )]));
-            },
-            Some(AdjustedInput::PermissionRequestResult(permissions, status)) => {
-                if let Some(pane) = self.popup_pane_mut(plugin_id) {
-                    pane.request_permissions_from_user(None);
-                }
-                self.set_popup_awaiting_permission(plugin_id, false);
-                let _ = self
-                    .senders
-                    .send_to_plugin(PluginInstruction::PermissionRequestResult(
-                        plugin_id,
-                        Some(client_id),
-                        permissions,
-                        status,
-                        None,
-                    ));
-                self.set_force_render();
-            },
-            _ => {},
+        if let Some(AdjustedInput::WriteKeyToPlugin(key_with_modifier)) = adjusted_input {
+            let _ = self.senders.send_to_plugin(PluginInstruction::Update(vec![(
+                Some(plugin_id),
+                Some(client_id),
+                Event::Key(key_with_modifier),
+            )]));
         }
         true
     }
-    pub fn set_popup_awaiting_permission(
-        &mut self,
-        plugin_id: u32,
-        awaiting_permission: bool,
-    ) -> Option<ClientId> {
-        let client_id = self.popup_client_for_plugin(plugin_id)?;
-        let stack = self.popups.get_mut(&client_id)?;
-        let position = stack
-            .iter()
-            .position(|popup| popup.plugin_id() == Some(plugin_id))?;
-        if stack[position].awaiting_permission == awaiting_permission {
-            return Some(client_id);
-        }
-        let mut popup = stack.remove(position);
-        popup.awaiting_permission = awaiting_permission;
-        popup.pane.set_should_render(true);
-        popup.pane.render_full_viewport();
-        if awaiting_permission {
-            stack.push(popup);
-        } else {
-            stack.insert(position, popup);
-        }
-        self.reflow_popups_for_client(client_id, None);
-        self.mark_popups_for_full_render();
-        self.set_force_render();
-        let _ = self.update_input_modes();
-        Some(client_id)
-    }
+
     pub fn set_popup_focused(&mut self, plugin_id: u32, focused: bool) -> Option<ClientId> {
         let client_id = self.popup_client_for_plugin(plugin_id)?;
         let stack = self.popups.get_mut(&client_id)?;
@@ -940,9 +888,6 @@ impl Tab {
         let is_press = event.event_type == MouseEventType::Press
             && (event.left || event.right || event.middle);
         if !inside && is_press {
-            if popup.awaiting_permission {
-                return Some(PopupMouseOutcome::Consumed);
-            }
             return match popup.behavior.outside_click {
                 OutsideClick::Close => Some(PopupMouseOutcome::CloseRequested),
                 OutsideClick::Block => Some(PopupMouseOutcome::Consumed),

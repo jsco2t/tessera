@@ -20169,7 +20169,8 @@ pub fn focusing_a_suppressed_pane_finds_it_by_its_own_id() {
     tab.replace_pane_with_editor_pane(PaneId::Terminal(5), PaneId::Terminal(1))
         .unwrap();
     assert!(!tab.has_non_suppressed_pane_with_pid(&PaneId::Terminal(1)));
-    tab.focus_suppressed_pane_for_all_clients(PaneId::Terminal(1));
+    tab.focus_pane_with_id(PaneId::Terminal(1), true, false, 1)
+        .unwrap();
     assert!(tab.floating_panes.panes_contain(&PaneId::Terminal(1)));
     assert_eq!(
         tab.floating_panes.active_pane_id(1),
@@ -20182,7 +20183,8 @@ pub fn focusing_a_suppressed_pane_without_floating_room_tiles_it() {
     let size = Size { cols: 121, rows: 9 };
     let mut tab = create_new_tab(size, false);
     new_suppressed_pane_in_tab(&mut tab, 2);
-    tab.focus_suppressed_pane_for_all_clients(PaneId::Terminal(2));
+    tab.focus_pane_with_id(PaneId::Terminal(2), true, false, 1)
+        .unwrap();
     assert!(tab.tiled_panes.panes_contain(&PaneId::Terminal(2)));
     assert!(!tab.floating_panes.panes_contain(&PaneId::Terminal(2)));
     assert_eq!(tab.floating_panes.active_pane_id(1), None);
@@ -20814,7 +20816,8 @@ pub fn focusing_a_suppressed_pane_prefers_the_entry_stored_under_its_own_id() {
         detached_terminal_pane(7),
         None,
     );
-    tab.focus_suppressed_pane_for_all_clients(PaneId::Terminal(6));
+    tab.focus_pane_with_id(PaneId::Terminal(6), true, false, 1)
+        .unwrap();
     assert!(tab.floating_panes.panes_contain(&PaneId::Terminal(6)));
     assert!(tab.has_pane_with_pid(&PaneId::Terminal(2)));
     assert!(!tab.has_non_suppressed_pane_with_pid(&PaneId::Terminal(2)));

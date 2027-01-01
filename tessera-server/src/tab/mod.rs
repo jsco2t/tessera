@@ -21,8 +21,8 @@ use std::path::PathBuf;
 use tessera_utils::data::PaneContents;
 use tessera_utils::data::{
     bar_role_label, bar_shows_mode, BareKey, BorderStyle, BorderStyleOverride, Direction,
-    HiddenBars, KeyModifier, KeyWithModifier, NewPanePlacement, PaneInfo, PermissionStatus,
-    PermissionType, PluginPermission, RegexHighlight, ResizeStrategy, Style, StyledText,
+    HiddenBars, KeyModifier, KeyWithModifier, NewPanePlacement, PaneInfo, RegexHighlight,
+    ResizeStrategy, Style, StyledText,
 };
 use tessera_utils::errors::prelude::*;
 use tessera_utils::input::command::RunCommand;
@@ -601,10 +601,7 @@ pub trait Pane {
     fn set_should_render_boundaries(&mut self, _should_render: bool) {}
     fn selectable(&self) -> bool;
     fn set_selectable(&mut self, selectable: bool);
-    fn request_permissions_from_user(&mut self, _permissions: Option<PluginPermission>) {}
-    fn is_requesting_permissions(&self) -> bool {
-        false
-    }
+
     fn render(&mut self, client_id: Option<ClientId>) -> Result<Option<crate::output::PaneRender>>; // TODO: better
     fn render_frame(
         &mut self,
@@ -1119,10 +1116,7 @@ pub trait Pane {
     }
     fn update_rounded_corners(&mut self, _rounded_corners: bool) {}
     fn invalidate_frame_cache(&mut self) {}
-    fn set_should_be_suppressed(&mut self, _should_be_suppressed: bool) {}
-    fn query_should_be_suppressed(&self) -> bool {
-        false
-    }
+
     fn drain_fake_cursors(&mut self) -> Option<HashSet<(usize, usize)>> {
         None
     }
@@ -1201,7 +1195,6 @@ pub enum GuestChoiceIndicator {
 pub enum AdjustedInput {
     WriteBytesToTerminal(Vec<u8>),
     ReRunCommandInThisPane(RunCommand),
-    PermissionRequestResult(Vec<PermissionType>, PermissionStatus),
     CloseThisPane,
     DropToShellInThisPane { working_dir: Option<PathBuf> },
     WriteKeyToPlugin(KeyWithModifier),
@@ -5235,19 +5228,7 @@ impl Tab {
             pane.set_is_nested_guest(is_nested_guest);
         }
     }
-    pub fn is_pane_requesting_permissions(&self, pane_id: PaneId) -> bool {
-        self.tiled_panes
-            .get_pane(pane_id)
-            .or_else(|| self.floating_panes.get_pane(pane_id))
-            .or_else(|| {
-                self.suppressed_panes
-                    .values()
-                    .find(|s_p| s_p.1.pid() == pane_id)
-                    .map(|s_p| &s_p.1)
-            })
-            .map(|pane| pane.is_requesting_permissions())
-            .unwrap_or(false)
-    }
+
     pub fn is_pane_nested_guest(&self, pane_id: PaneId) -> bool {
         if let Some(pane) = self
             .tiled_panes
@@ -6033,23 +6014,7 @@ impl Tab {
                         .send_to_plugin(PluginInstruction::Update(plugin_updates))
                         .with_context(err_context)?;
                 },
-                Some(AdjustedInput::PermissionRequestResult(permissions, status)) => {
-                    if active_pane.query_should_be_suppressed() {
-                        active_pane.set_should_be_suppressed(false);
-                        self.suppress_pane(PaneId::Plugin(pid), client_id);
-                    }
-                    self.request_plugin_permissions(pid, None);
-                    self.senders
-                        .send_to_plugin(PluginInstruction::PermissionRequestResult(
-                            pid,
-                            client_id,
-                            permissions,
-                            status,
-                            None,
-                        ))
-                        .with_context(err_context)?;
-                    should_update_ui = true;
-                },
+
                 Some(_) => {},
                 None => {},
             },
@@ -9195,32 +9160,6 @@ impl Tab {
                 }
             })
     }
-    pub fn focus_suppressed_pane_for_all_clients(&mut self, pane_id: PaneId) {
-        if self.make_hidden_stack_list_member_visible(pane_id) {
-            self.tiled_panes.focus_pane_for_all_clients(pane_id);
-            return;
-        }
-        match self.take_suppressed_pane_by_pid(pane_id) {
-            Some(pane) => {
-                self.show_floating_panes();
-                self.add_floating_pane(pane, pane_id, None, true, None)
-                    .non_fatal();
-                if self.floating_panes.panes_contain(&pane_id) {
-                    self.floating_panes.focus_pane_for_all_clients(pane_id);
-                } else {
-                    if !self.floating_panes.has_panes() {
-                        self.hide_floating_panes();
-                    }
-                    if self.tiled_panes.panes_contain(&pane_id) {
-                        self.tiled_panes.focus_pane_for_all_clients(pane_id);
-                    }
-                }
-            },
-            None => {
-                log::error!("Could not find suppressed pane with id: {:?}", pane_id);
-            },
-        }
-    }
     pub fn suppress_pane(&mut self, pane_id: PaneId, _client_id: Option<ClientId>) {
         // this method places a pane in the suppressed pane with its own ID - this means we'll
         // not take it out of there when another pane is closed (eg. like happens with the
@@ -9229,20 +9168,6 @@ impl Tab {
         if let Some(pane) = self.extract_pane(pane_id, true) {
             self.insert_suppressed_pane(pane_id, (false, pane));
         }
-    }
-    fn take_suppressed_pane_by_pid(&mut self, pane_id: PaneId) -> Option<Box<dyn Pane>> {
-        let stored_under_own_id = self
-            .suppressed_panes
-            .get(&pane_id)
-            .map(|(_, pane)| pane.pid() == pane_id)
-            .unwrap_or(false);
-        if stored_under_own_id {
-            return self.suppressed_panes.remove(&pane_id).map(|(_, pane)| pane);
-        }
-        self.suppressed_panes
-            .extract_if(|_key, (_, pane)| pane.pid() == pane_id)
-            .next()
-            .map(|(_key, (_, pane))| pane)
     }
     fn make_hidden_stack_list_member_visible(&mut self, pane_id: PaneId) -> bool {
         self.swap_in_hidden_stack_list_member(pane_id, None)
@@ -9723,48 +9648,7 @@ impl Tab {
         self.swap_layouts.set_is_tiled_damaged();
         Ok(())
     }
-    pub fn request_plugin_permissions(&mut self, pid: u32, permissions: Option<PluginPermission>) {
-        if let Some(popup_pane) = self.popup_pane_mut(pid) {
-            let asks_for_permissions = permissions.is_some();
-            popup_pane.request_permissions_from_user(permissions);
-            if asks_for_permissions {
-                self.reveal_popup(pid);
-            }
-            self.set_popup_awaiting_permission(pid, asks_for_permissions);
-            self.set_force_render();
-            return;
-        }
-        let mut should_focus_pane = false;
-        if let Some(plugin_pane) = self
-            .tiled_panes
-            .get_pane_mut(PaneId::Plugin(pid))
-            .or_else(|| self.floating_panes.get_pane_mut(PaneId::Plugin(pid)))
-            .or_else(|| {
-                let mut suppressed_pane = self
-                    .suppressed_panes
-                    .values_mut()
-                    .find(|s_p| s_p.1.pid() == PaneId::Plugin(pid))
-                    .map(|s_p| &mut s_p.1);
-                if let Some(suppressed_pane) = suppressed_pane.as_mut() {
-                    if permissions.is_some() {
-                        // here what happens is that we're requesting permissions for a pane that
-                        // is suppressed, meaning the user cannot see the permission request
-                        // so we temporarily focus this pane as a floating pane, marking it so that
-                        // once the permissions are accepted/rejected by the user, it will be
-                        // suppressed again
-                        suppressed_pane.set_should_be_suppressed(true);
-                        should_focus_pane = true;
-                    }
-                }
-                suppressed_pane
-            })
-        {
-            plugin_pane.request_permissions_from_user(permissions);
-        }
-        if should_focus_pane {
-            self.focus_suppressed_pane_for_all_clients(PaneId::Plugin(pid));
-        }
-    }
+
     pub fn rerun_terminal_pane_with_id(
         &mut self,
         terminal_pane_id: u32,

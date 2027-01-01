@@ -37,12 +37,12 @@ fn open_dialog(zellij: &TestSession) {
             && grid_snapshot.contains("Remote servers (0)")
             && !grid_snapshot.contains("Share this machine")
             && grid_snapshot.contains(ADD_SERVER)
-            && grid_snapshot.contains("<→> - open")
+            && grid_snapshot.contains("<→>/<Enter> host list")
     });
     zellij.send_stdin(&keys::RIGHT);
     zellij.wait_until(
         "right moves from the pages into the page",
-        |grid_snapshot| grid_snapshot.contains("<Enter> - add"),
+        |grid_snapshot| grid_snapshot.contains("<Enter> add"),
     );
 }
 
@@ -66,16 +66,17 @@ fn the_registration_form_uses_an_ssh_alias_without_password_or_token_fields() {
             && grid_snapshot.contains("SSH alias")
             && !grid_snapshot.contains("Login token")
             && !grid_snapshot.contains("Certificate")
+            && !grid_snapshot.contains("Password")
     });
     zellij.send_stdin(b"myhost");
     zellij.wait_until("the alias is typed", |grid_snapshot| {
-        grid_snapshot.contains("myhost") && grid_snapshot.contains("<Esc> - clear")
+        grid_snapshot.contains("myhost") && grid_snapshot.contains("<Esc>/<Ctrl c> clear")
     });
     zellij.send_stdin(&keys::ESC);
     zellij.wait_until("escape clears the alias", |grid_snapshot| {
         grid_snapshot.contains(FORM_TITLE)
             && !grid_snapshot.contains("myhost")
-            && grid_snapshot.contains("<Esc> - cancel")
+            && grid_snapshot.contains("<Esc>/<Ctrl c> cancel")
     });
     zellij.send_stdin(&keys::ESC);
     zellij.wait_until(

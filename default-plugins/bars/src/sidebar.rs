@@ -2,7 +2,9 @@
 //! cursor, mode and the current-session overlays belong to the viewing client.
 use crate::{session_indicator::SessionIndicator, ClientSeed};
 use session_manager::attention::{AnimationGate, AttentionIndex, FrameCache, Mark, TimerRequest};
-use session_manager::browser::{pane_id, resolve_activation, same_preview_structure, BrowserModel};
+use session_manager::browser::{
+    pane_id, resolve_activation, same_preview_structure, BrowserModel, BrowserSession, TabIdentity,
+};
 use session_manager::session_tree::{SessionTree, TreeNode, TreePane, TreeTab};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -41,8 +43,8 @@ impl PendingCheckout {
 enum Node {
     Inbox,
     Session(String),
-    Tab(String, usize),
-    Pane(String, usize, PaneId),
+    Tab(String, TabIdentity),
+    Pane(String, TabIdentity, PaneId),
 }
 #[derive(Debug, Clone)]
 struct Row {
@@ -144,8 +146,6 @@ impl SlotConfig {
 }
 #[derive(Debug, Clone, PartialEq)]
 enum Intent {
-    #[cfg(test)]
-    Manage(String, String, SessionManagementCommand),
     Notice(String),
     NewSession,
     SwitchToWorktree(WorktreeConnectTarget),
@@ -184,8 +184,6 @@ pub struct Sidebar {
     pending_prompts: BTreeMap<u64, PendingPrompt>,
     pending_worktree_creations: BTreeMap<ClientId, PendingCheckout>,
     #[cfg(test)]
-    next_prompt: u64,
-    #[cfg(test)]
     management_reads: usize,
     slots: BTreeMap<SlotId, SlotConfig>,
     browser: BrowserModel,
@@ -213,11 +211,9 @@ pub struct Sidebar {
     frame_dirty: bool,
     frame_timers: Vec<f64>,
     row_cache: std::cell::RefCell<RowCache>,
-    session_inventory: std::cell::RefCell<BTreeMap<ClientId, Rc<Vec<SessionInfo>>>>,
+    session_inventory: std::cell::RefCell<BTreeMap<ClientId, Rc<Vec<BrowserSession>>>>,
     #[cfg(test)]
     intents: Vec<Intent>,
-    #[cfg(test)]
-    pub test_focused_clients: BTreeSet<ClientId>,
     #[cfg(test)]
     focus_queries: std::cell::Cell<usize>,
     #[cfg(test)]
@@ -254,18 +250,11 @@ impl Sidebar {
             _ => BTreeSet::new(),
         };
         self.management_sequence += 1;
-        #[cfg(not(test))]
         let request = match runtime_id.as_deref() {
             Some(runtime_id) => {
                 manage_session_in_runtime(&session, &session_id, runtime_id, command.clone())
             },
             None => manage_session(&session, &session_id, command.clone()),
-        };
-        #[cfg(test)]
-        let request = {
-            self.intents
-                .push(Intent::Manage(session, session_id.clone(), command.clone()));
-            new_session_management_request_id()
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         self.pending_management.insert(
@@ -530,36 +519,24 @@ impl Sidebar {
         }
     }
     fn read_management_snapshot(&mut self) -> Option<Vec<SessionInfo>> {
-        #[cfg(not(test))]
-        {
-            get_session_list()
-                .ok()
-                .map(|snapshot| snapshot.live_sessions)
-        }
         #[cfg(test)]
         {
             self.management_reads += 1;
-            Some(self.browser.sessions.clone())
         }
+        get_session_list()
+            .ok()
+            .map(|snapshot| snapshot.live_sessions)
     }
     /// Resolve advisory inventories only at explicit user action boundaries.
     pub fn refresh_management_snapshot(&mut self, client: ClientId) -> bool {
-        #[cfg(not(test))]
-        {
-            match get_session_list() {
-                Ok(snapshot) => self.accept_management_snapshot(client, snapshot.live_sessions),
-                Err(_) => {
-                    self.dispatch(Intent::Notice(
-                        "Could not refresh the selected session. Try again.".into(),
-                    ));
-                    false
-                },
-            }
-        }
-        #[cfg(test)]
-        {
-            let _ = client;
-            true
+        match get_session_list() {
+            Ok(snapshot) => self.accept_management_snapshot(client, snapshot.live_sessions),
+            Err(_) => {
+                self.dispatch(Intent::Notice(
+                    "Could not refresh the selected session. Try again.".into(),
+                ));
+                false
+            },
         }
     }
     fn accept_management_snapshot(&mut self, client: ClientId, sessions: Vec<SessionInfo>) -> bool {
@@ -634,14 +611,24 @@ impl Sidebar {
                 .and_then(|session| self.management_title(session, &node)),
             _ => None,
         };
-        let title = inventory_title.or_else(|| self.management_title(session, &node))?;
+        let title = inventory_title.or_else(|| match &node {
+            Node::Session(_) => Some(session.name.clone()),
+            Node::Tab(_, identity) => session.tab(*identity).map(|tab| tab.name.clone()),
+            Node::Pane(_, identity, id) => session.tab(*identity).and_then(|tab| {
+                session
+                    .panes
+                    .panes
+                    .get(&tab.position)?
+                    .iter()
+                    .find(|pane| pane_id(pane) == *id && self.content_pane(session, pane))
+                    .map(|pane| pane.title.clone())
+            }),
+            Node::Inbox => None,
+        })?;
         let has_stable_item_id = match &node {
             Node::Session(_) => true,
-            Node::Tab(_, tab_id) => self.authoritative_tab(view, name, *tab_id).is_some(),
-            Node::Pane(_, tab_id, id) => self
-                .authoritative_tab(view, name, *tab_id)
-                .and_then(|(tab, panes)| panes?.panes.get(&tab.position))
-                .is_some_and(|panes| panes.iter().any(|pane| pane_id(pane) == *id)),
+            Node::Tab(_, tab) => session.live_item_target(*tab, None).is_some(),
+            Node::Pane(_, tab, pane) => session.live_item_target(*tab, Some(*pane)).is_some(),
             Node::Inbox => false,
         };
         Some(ManagementTarget {
@@ -655,15 +642,17 @@ impl Sidebar {
     fn management_title(&self, session: &SessionInfo, node: &Node) -> Option<String> {
         match node {
             Node::Session(_) => Some(session.name.clone()),
-            Node::Tab(_, id) => session
+            Node::Tab(_, TabIdentity::Live(id)) => session
                 .tabs
                 .iter()
                 .find(|tab| tab.tab_id == *id)
                 .map(|tab| tab.name.clone()),
-            Node::Pane(_, tab_id, id) => Self::tab_panes(session, *tab_id)
+            Node::Pane(_, TabIdentity::Live(tab_id), id) => Self::tab_panes(session, *tab_id)
                 .find(|p| pane_id(p) == *id && self.content_pane(session, p))
                 .map(|pane| pane.title.clone()),
-            Node::Inbox => None,
+            Node::Inbox
+            | Node::Tab(_, TabIdentity::Preview(_))
+            | Node::Pane(_, TabIdentity::Preview(_), _) => None,
         }
     }
     fn ask_about_selected_item(&mut self, client: ClientId, operation: ItemOperation) {
@@ -701,7 +690,7 @@ impl Sidebar {
                 .sessions_for(client)
                 .iter()
                 .find(|info| &info.name == session)
-                .and_then(|info| info.tabs.iter().find(|tab| tab.tab_id == *tab_id))
+                .and_then(|info| info.tab(*tab_id))
                 .map(|tab| tab.display_name().to_owned())
                 .unwrap_or(title),
             _ => title,
@@ -745,14 +734,7 @@ impl Sidebar {
         {
             return;
         }
-        #[cfg(not(test))]
         let request_id = prompt(request);
-        #[cfg(test)]
-        let request_id = {
-            let _ = request;
-            self.next_prompt += 1;
-            self.next_prompt
-        };
         self.pending_prompts
             .insert(request_id, PendingPrompt { client, operation });
     }
@@ -779,15 +761,17 @@ impl Sidebar {
                     Node::Session(_) => {
                         SessionManagementCommand::RenameSession { name: name.clone() }
                     },
-                    Node::Tab(_, tab_id) => SessionManagementCommand::RenameTab {
-                        tab_id: *tab_id as u64,
-                        name: name.clone(),
+                    Node::Tab(_, TabIdentity::Live(tab_id)) => {
+                        SessionManagementCommand::RenameTab {
+                            tab_id: *tab_id as u64,
+                            name: name.clone(),
+                        }
                     },
                     Node::Pane(_, _, pane_id) => SessionManagementCommand::RenamePane {
                         pane_id: *pane_id,
                         name: name.clone(),
                     },
-                    Node::Inbox => return,
+                    Node::Inbox | Node::Tab(_, TabIdentity::Preview(_)) => return,
                 };
                 self.manage_confirmed_item(client, &node, session_id, runtime_id, command);
             },
@@ -803,13 +787,13 @@ impl Sidebar {
             ) => {
                 let command = match &node {
                     Node::Session(_) => SessionManagementCommand::CloseSession,
-                    Node::Tab(_, tab_id) => SessionManagementCommand::CloseTab {
+                    Node::Tab(_, TabIdentity::Live(tab_id)) => SessionManagementCommand::CloseTab {
                         tab_id: *tab_id as u64,
                     },
                     Node::Pane(_, _, pane_id) => {
                         SessionManagementCommand::ClosePane { pane_id: *pane_id }
                     },
-                    Node::Inbox => return,
+                    Node::Inbox | Node::Tab(_, TabIdentity::Preview(_)) => return,
                 };
                 self.manage_confirmed_item(client, &node, session_id, runtime_id, command);
             },
@@ -819,14 +803,10 @@ impl Sidebar {
                 if let std::collections::btree_map::Entry::Vacant(pending) =
                     self.pending_worktree_creations.entry(client)
                 {
-                    #[cfg(not(test))]
                     let result = create_worktree_session_in_background(branch);
-                    #[cfg(test)]
-                    let result = Err("Checkout submission requires a native host.".into());
                     match result {
                         Ok(ticket) => {
                             pending.insert(PendingCheckout::new(ticket));
-                            #[cfg(not(test))]
                             set_timeout_for_client(CHECKOUT_RESULT_POLL.as_secs_f64());
                         },
                         Err(error) => self.dispatch(Intent::Notice(error)),
@@ -846,7 +826,6 @@ impl Sidebar {
         };
         let Some(result) = pending.ticket.try_result() else {
             pending.next_poll = Instant::now() + CHECKOUT_RESULT_POLL;
-            #[cfg(not(test))]
             set_timeout_for_client(CHECKOUT_RESULT_POLL.as_secs_f64());
             return;
         };
@@ -874,7 +853,10 @@ impl Sidebar {
         ) {
             None
         } else {
-            #[cfg(not(test))]
+            #[cfg(test)]
+            {
+                self.management_reads += 1;
+            }
             let sessions = match get_session_list() {
                 Ok(snapshot) => snapshot.live_sessions,
                 Err(_) => {
@@ -883,11 +865,6 @@ impl Sidebar {
                     ));
                     return;
                 },
-            };
-            #[cfg(test)]
-            let sessions = {
-                self.management_reads += 1;
-                self.browser.sessions.clone()
             };
             Some(sessions)
         };
@@ -943,7 +920,9 @@ impl Sidebar {
         }
         match self.selected_management_target(client) {
             Some(ManagementTarget {
-                node: Node::Tab(session, tab_id) | Node::Pane(session, tab_id, _),
+                node:
+                    Node::Tab(session, TabIdentity::Live(tab_id))
+                    | Node::Pane(session, TabIdentity::Live(tab_id), _),
                 session_id,
                 runtime_id: Some(runtime_id),
                 has_stable_item_id: true,
@@ -1029,21 +1008,9 @@ impl Sidebar {
             return Some((position, pane));
         }
         // Before the first tab snapshot there is no usable focus to query.
-        #[cfg(not(test))]
         active_tab?;
         #[cfg(test)]
-        let focused = {
-            self.focus_queries.set(self.focus_queries.get() + 1);
-            Some((
-                0,
-                if self.test_focused_clients.contains(&client) {
-                    PaneId::Plugin(*self.slots.keys().next()?)
-                } else {
-                    PaneId::Terminal(0)
-                },
-            ))
-        };
-        #[cfg(not(test))]
+        self.focus_queries.set(self.focus_queries.get() + 1);
         let focused = get_focused_pane_info().ok();
         if let Some(focused) = focused {
             self.focused_panes.borrow_mut().insert(client, focused);
@@ -1269,8 +1236,7 @@ impl Sidebar {
     }
     fn dispatch(&mut self, intent: Intent) {
         #[cfg(test)]
-        self.intents.push(intent);
-        #[cfg(not(test))]
+        self.intents.push(intent.clone());
         match intent {
             Intent::Notice(message) => {
                 prompt(PromptRequest::notify(message).title("Sidebar"));
@@ -1449,34 +1415,7 @@ impl Sidebar {
             })
     }
 
-    fn authoritative_tab<'a>(
-        &'a self,
-        client: &'a Client,
-        session_name: &str,
-        tab_id: usize,
-    ) -> Option<(&'a TabInfo, Option<&'a PaneManifest>)> {
-        // Preview and suggestion rows can use display positions as synthetic
-        // tab IDs. Only Screen or a live session manifest can supply stable IDs.
-        let session = self
-            .browser
-            .sessions
-            .iter()
-            .find(|s| s.name == session_name);
-        let is_local = self.inventory_session_name(client).map_or_else(
-            || session.is_some_and(|s| s.is_current_session),
-            |name| name == session_name,
-        );
-        let local_view = is_local.then_some(client);
-        let tabs = local_view
-            .and_then(|c| c.tabs.as_deref())
-            .or_else(|| session.map(|s| s.tabs.as_slice()))?;
-        let panes = local_view
-            .and_then(|c| c.panes.as_ref())
-            .or_else(|| session.map(|s| &s.panes));
-        Some((tabs.iter().find(|tab| tab.tab_id == tab_id)?, panes))
-    }
-
-    fn sessions_for(&self, id: ClientId) -> Rc<Vec<SessionInfo>> {
+    fn sessions_for(&self, id: ClientId) -> Rc<Vec<BrowserSession>> {
         if let Some(sessions) = self.session_inventory.borrow().get(&id) {
             return sessions.clone();
         }
@@ -1487,7 +1426,7 @@ impl Sidebar {
         sessions
     }
 
-    fn build_session_inventory(&self, id: ClientId) -> Vec<SessionInfo> {
+    fn build_session_inventory(&self, id: ClientId) -> Vec<BrowserSession> {
         #[cfg(test)]
         self.inventory_builds.set(self.inventory_builds.get() + 1);
         let client = self.clients.get(&id);
@@ -1516,7 +1455,6 @@ impl Sidebar {
         }
     }
     fn refresh_worktrees(&mut self) {
-        #[cfg(not(test))]
         match list_worktree_sessions() {
             Ok(records) => self.worktrees = records,
             Err(error) => {
@@ -1777,7 +1715,7 @@ impl Sidebar {
                         tab.display_name()
                     };
                     rows.push(Row {
-                        node: Some(Node::Tab(session.name.clone(), tab.tab_id)),
+                        node: Some(Node::Tab(session.name.clone(), session.tab_identity(tab))),
                         text: if compact {
                             compact_label(tab_label, index + 1)
                         } else {
@@ -1813,7 +1751,11 @@ impl Sidebar {
                     let attention = mark.status == AttentionStatus::NeedsYou;
                     let active = tab.active && pane.focused;
                     rows.push(Row {
-                        node: Some(Node::Pane(session.name.clone(), tab.tab_id, id)),
+                        node: Some(Node::Pane(
+                            session.name.clone(),
+                            session.tab_identity(tab),
+                            id,
+                        )),
                         text: format!(
                             "    {}{} {}",
                             if active { "*" } else { " " },
@@ -1981,10 +1923,8 @@ impl Sidebar {
                     },
                 });
                 // A preview's numeric tab position can coincide with a different live tab ID.
-                let promoted_preview = tab_id.is_some_and(|tab_id| {
-                    next.is_some_and(|session| !session.tabs.is_empty())
-                        && self.authoritative_tab(client, name, tab_id).is_none()
-                });
+                let promoted_preview = matches!(tab_id, Some(TabIdentity::Preview(_)))
+                    && next.is_some_and(|session| !session.tabs.is_empty());
                 if replaced_or_gone || promoted_preview {
                     Some((id, Node::Inbox))
                 } else if let Some(next) = next.filter(|session| session.name != *name) {
@@ -2005,12 +1945,9 @@ impl Sidebar {
     }
     fn activate(&mut self, id: ClientId) {
         self.activate_with_refresh(id, |sidebar| {
-            #[cfg(not(test))]
             if let Ok(snapshot) = get_session_list() {
                 sidebar.apply_session_snapshot(snapshot.live_sessions);
             }
-            #[cfg(test)]
-            let _ = sidebar;
         });
     }
     fn open_session_manager(&mut self, client: ClientId, initial_view: Option<&'static str>) {
@@ -2063,11 +2000,6 @@ impl Sidebar {
                 })
             })
             .map(|record| record.session_id.clone());
-        let selected_preview = tab_id.is_some_and(|tab_id| {
-            self.clients
-                .get(&id)
-                .is_some_and(|client| self.authoritative_tab(client, &name, tab_id).is_none())
-        });
         // Refresh the host snapshot before selecting a destination: the session tree's
         // periodic snapshots can precede the client's latest focus movement.
         refresh(self);
@@ -2090,13 +2022,7 @@ impl Sidebar {
             }
             return;
         };
-        let gains_stable_tabs = selected_preview
-            && self
-                .browser
-                .sessions
-                .iter()
-                .any(|live| live.name == session.name && !live.tabs.is_empty());
-        if gains_stable_tabs
+        if tab_id.is_some_and(|identity| session.tab(identity).is_none())
             || previous_session
                 .is_some_and(|previous| Self::session_identity_changed(previous, session))
         {
@@ -2106,7 +2032,7 @@ impl Sidebar {
             return;
         }
         let tab = tab_id
-            .and_then(|id| session.tabs.iter().find(|t| t.tab_id == id))
+            .and_then(|id| session.tab(id))
             .or_else(|| session.tabs.iter().find(|t| t.active))
             .or_else(|| session.tabs.first());
         let Some(tab) = tab else {
@@ -2368,10 +2294,7 @@ impl Sidebar {
                 self.broadcast_panes = Some(panes.clone());
                 // PaneInfo::is_focused is the union of every client's focus. Never
                 // use that union to overwrite another client's return destination.
-                #[cfg(not(test))]
                 let focused = context.client_id.and_then(|id| self.focused_pane(id));
-                #[cfg(test)]
-                let focused: Option<(usize, PaneId)> = None;
                 let ids = context
                     .client_id
                     .map(|id| vec![id])
@@ -2530,7 +2453,7 @@ impl Sidebar {
     }
     #[cfg(test)]
     pub fn render(&mut self, rows: usize, cols: usize, slot: SlotId, id: ClientId) {
-        let output = self.render_output(rows, cols, slot, id);
+        let output = self.render_output_at(rows, cols, slot, id, self.animation_time_ms);
         crate::output::emit(&output);
     }
     // Apply host effects before producing frame bytes.
@@ -2541,12 +2464,19 @@ impl Sidebar {
         slot: SlotId,
         id: ClientId,
     ) -> String {
+        self.render_output_at(rows, cols, slot, id, crate::timers::now_ms())
+    }
+    fn render_output_at(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        slot: SlotId,
+        id: ClientId,
+        now_ms: u64,
+    ) -> String {
         self.client_connected(id);
         let key = (slot, id);
-        #[cfg(not(test))]
-        {
-            self.animation_time_ms = crate::timers::now_ms();
-        }
+        self.animation_time_ms = now_ms;
         if !self.animation_visible(slot, id) {
             self.animation_views.remove(&key);
             self.animation_frames.remove(&key);
@@ -3057,8 +2987,115 @@ fn compact_label(name: &str, index: usize) -> String {
 
 type RowCache = BTreeMap<(ClientId, bool), std::rc::Rc<Vec<Row>>>;
 #[cfg(test)]
+mod test_host;
+#[cfg(test)]
 mod tests {
+    use super::test_host::scripted;
     use super::*;
+
+    #[test]
+    fn native_host_refresh_rejects_query_failure() {
+        let (_scope, host) = scripted();
+        let mut bar = manageable();
+        host.fail_inventory("Inventory unavailable");
+        assert!(!bar.refresh_management_snapshot(1));
+        assert!(host
+            .commands()
+            .iter()
+            .any(|command| matches!(command, PluginCommand::GetSessionList)));
+        assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
+    }
+
+    #[test]
+    fn native_host_refresh_rejects_replaced_runtime() {
+        let (_scope, host) = scripted();
+        let mut bar = manageable();
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
+        let mut replacement = bar.browser.sessions.clone();
+        replacement[0].runtime_id = Some("replacement-runtime".into());
+        host.inventory(&replacement);
+        assert!(!bar.refresh_management_snapshot(1));
+        assert!(host
+            .commands()
+            .iter()
+            .any(|command| matches!(command, PluginCommand::GetSessionList)));
+        assert!(bar.pending_management.is_empty());
+    }
+
+    #[test]
+    fn native_host_management_records_actual_frozen_targets_and_request_ids() {
+        let (_scope, host) = scripted();
+        let mut bar = manageable();
+        let request = queue_management(
+            &mut bar,
+            1,
+            SessionManagementCommand::NewPane { tab_id: 42 },
+        );
+        assert!(
+            matches!(host.management().as_slice(), [PluginCommand::ManageSessionInRuntime {
+            request_id, session_name, session_id, runtime_id, command: SessionManagementCommand::NewPane { tab_id: 42 }
+        }] if request_id == &request && session_name == "alpha" && session_id == "aaaaaaaaaaaa" && runtime_id == "initial-runtime")
+        );
+        bar.send_management(
+            1,
+            "alpha".into(),
+            "aaaaaaaaaaaa".into(),
+            None,
+            SessionManagementCommand::NewTab,
+        );
+        assert!(
+            matches!(host.management().last(), Some(PluginCommand::ManageSession {
+            request_id, session_name, session_id, command: SessionManagementCommand::NewTab
+        }) if bar.pending_management.contains_key(request_id) && session_name == "alpha" && session_id == "aaaaaaaaaaaa")
+        );
+    }
+
+    #[test]
+    fn native_host_prompt_and_checkout_use_real_ids_tickets_and_completion() {
+        let (_scope, host) = scripted();
+        let mut bar = manageable();
+        press(&mut bar, 1, "Ctrl g");
+        let request = host
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                PluginCommand::Prompt { request_id, .. } => Some(*request_id),
+                _ => None,
+            })
+            .unwrap();
+        assert!(bar.pending_prompts.contains_key(&request));
+        let (reply, ticket) = WorktreeCreationTicket::channel();
+        host.checkout(ticket);
+        bar.update(
+            &Event::PromptResult(
+                request,
+                PromptResult::Answered(PromptValue::Text("feature".into())),
+            ),
+            EventContext {
+                client_id: Some(1),
+                slot_id: None,
+            },
+        );
+        assert!(bar.pending_worktree_creations.contains_key(&1));
+        assert!(host.commands().iter().any(|command| matches!(command, PluginCommand::CreateWorktreeSessionInBackground { branch } if branch == "feature")));
+        assert!(host.commands().iter().any(|command| matches!(command, PluginCommand::SetClientTimeout(seconds) if *seconds == CHECKOUT_RESULT_POLL.as_secs_f64())));
+        bar.poll_worktree_creation(Some(2));
+        assert!(bar.pending_worktree_creations.contains_key(&1));
+        assert!(reply.accept());
+        bar.poll_worktree_creation(Some(1));
+        let target = WorktreeConnectTarget {
+            name: "checkout".into(),
+            session_id: "exact-worktree".into(),
+            path: "/checkout".into(),
+        };
+        assert!(reply.finish(Ok(target.clone())));
+        bar.poll_worktree_creation(Some(1));
+        assert!(bar.pending_worktree_creations.is_empty());
+        assert!(
+            matches!(host.commands().last(), Some(PluginCommand::SwitchSession(connect)) if connect.name.as_deref() == Some("checkout") && connect.managed_worktree_id.as_deref() == Some("exact-worktree") && connect.cwd.as_ref() == Some(&target.path))
+        );
+    }
     fn manageable() -> Sidebar {
         let mut bar = ready();
         bar.browser.sessions[0].session_id = Some("aaaaaaaaaaaa".into());
@@ -3133,9 +3170,12 @@ mod tests {
     }
     #[test]
     fn sidebar_reports_an_earlier_failure_while_a_later_command_is_pending() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let rename = queue_rename(&mut bar);
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "c");
         let create = bar
             .pending_management
@@ -3145,6 +3185,7 @@ mod tests {
             .unwrap();
 
         let error = failed_completion(&rename, "The selected tab could not be renamed");
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, error.clone());
         assert_eq!(
             bar.intents.last(),
@@ -3156,20 +3197,24 @@ mod tests {
         assert!(bar.pending_management.contains_key(&create));
 
         add_created_tab(&mut bar);
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, completion(&create));
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, error);
         assert!(bar.pending_management.is_empty());
         assert!(matches!(
-            bar.intents.as_slice(),
+            _host.management_targets().as_slice(),
             [
-                Intent::Manage(_, _, SessionManagementCommand::RenameTab { tab_id: 42, .. }),
-                Intent::Manage(_, _, SessionManagementCommand::NewTab),
-                Intent::Notice(_),
+                (_, _, SessionManagementCommand::RenameTab { tab_id: 42, .. }),
+                (_, _, SessionManagementCommand::NewTab)
             ]
         ));
+        assert!(matches!(bar.intents.as_slice(), [Intent::Notice(_),]));
     }
     #[test]
     fn sidebar_confirms_a_closed_pane_when_its_reply_is_lost() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let close = queue_management(
             &mut bar,
@@ -3182,32 +3227,37 @@ mod tests {
         bar.browser.sessions[0].panes.panes.clear();
         bar.pending_management.get_mut(&close).unwrap().deadline =
             Instant::now() - Duration::from_secs(1);
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
         assert!(!bar.pending_management.contains_key(&close));
         assert!(bar.pending_management.contains_key(&create));
         assert_eq!(bar.management_reads, 1);
 
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, completion(&close));
         assert!(bar.pending_management.contains_key(&create));
         add_created_tab(&mut bar);
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, completion(&create));
         assert!(bar.pending_management.is_empty());
         assert!(matches!(
-            bar.intents.as_slice(),
+            _host.management_targets().as_slice(),
             [
-                Intent::Manage(
+                (
                     _,
                     _,
                     SessionManagementCommand::ClosePane {
                         pane_id: PaneId::Terminal(7)
                     }
                 ),
-                Intent::Manage(_, _, SessionManagementCommand::NewTab),
+                (_, _, SessionManagementCommand::NewTab),
             ]
         ));
     }
     #[test]
     fn sidebar_reports_an_explicit_close_refusal_even_when_the_item_is_gone() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let request = queue_management(
             &mut bar,
@@ -3225,6 +3275,7 @@ mod tests {
         );
         bar.browser.sessions[0].panes.panes.clear();
 
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, failed_completion(&request, "Close refused"));
 
         assert!(!bar.pending_management.contains_key(&request));
@@ -3236,56 +3287,63 @@ mod tests {
         assert_eq!(bar.management_reads, 0);
         let mut lost_reply = failed_completion(&later, "The connection closed");
         lost_reply.insert("session_management_error_kind".into(), "unconfirmed".into());
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, lost_reply);
         assert!(bar.pending_management.is_empty());
         assert!(matches!(
-            bar.intents.as_slice(),
-            [Intent::Manage(..), Intent::Manage(..), Intent::Notice(_)]
+            _host.management_targets().as_slice(),
+            [(_, _, _), (_, _, _)]
         ));
+        assert!(matches!(bar.intents.as_slice(), [Intent::Notice(_)]));
         assert_eq!(bar.management_reads, 1);
     }
     #[test]
     fn sidebar_management_confirmation_requires_ack_and_actual_metadata() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let request = queue_rename(&mut bar);
         bar.browser.sessions[0].tabs[0].name = "confirmed".into();
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
         assert!(bar.pending_management.contains_key(&request));
         assert_eq!(bar.management_reads, 0);
+        _host.inventory(&bar.browser.sessions);
         bar.management_ack(Some(2), &completion(&request));
         assert!(bar.pending_management.contains_key(&request));
         let mut wrong_identity = completion(&request);
         wrong_identity.insert("session_management_id".into(), "bbbbbbbbbbbb".into());
+        _host.inventory(&bar.browser.sessions);
         bar.management_ack(Some(1), &wrong_identity);
         assert!(bar.pending_management.contains_key(&request));
+        _host.inventory(&bar.browser.sessions);
         bar.management_ack(Some(1), &completion(&request));
         assert!(bar.pending_management.is_empty());
         assert_eq!(bar.management_reads, 1);
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
         assert_eq!(bar.management_reads, 1);
-        assert_eq!(
-            bar.intents
-                .iter()
-                .filter(|i| matches!(i, Intent::Manage(..)))
-                .count(),
-            1
-        );
+        assert_eq!(_host.management().len(), 1);
     }
     #[test]
     fn sidebar_close_waits_if_the_target_metadata_is_missing_but_the_endpoint_remains() {
+        let (_scope, _host) = scripted();
         for endpoint_missing in [false, true] {
+            _host.clear_commands();
             let mut bar = manageable();
             let close = queue_management(&mut bar, 1, SessionManagementCommand::CloseSession);
             bar.browser.sessions.clear();
             let now = Instant::now();
             bar.pending_management.get_mut(&close).unwrap().deadline = now;
+            _host.inventory(&bar.browser.sessions);
             bar.management_tick(1, now, |session_id| {
                 assert_eq!(session_id, "aaaaaaaaaaaa");
                 endpoint_missing
             });
             assert!(bar.pending_management.is_empty());
             assert_eq!(bar.management_reads, 1);
-            assert_eq!(bar.intents.len(), if endpoint_missing { 1 } else { 2 });
+            assert_eq!(_host.management().len(), 1);
+            assert_eq!(bar.intents.len(), if endpoint_missing { 0 } else { 1 });
             if !endpoint_missing {
                 assert!(matches!(bar.intents.last(), Some(Intent::Notice(message))
                     if message.contains("It may have completed")));
@@ -3294,6 +3352,8 @@ mod tests {
     }
     #[test]
     fn sidebar_lost_close_reply_does_not_confirm_a_replacement_runtime() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let close = queue_management(
             &mut bar,
@@ -3304,19 +3364,25 @@ mod tests {
         bar.browser.sessions[0].tabs.clear();
         bar.pending_management.get_mut(&close).unwrap().deadline = Instant::now();
 
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
 
         assert!(bar.pending_management.is_empty());
         assert_eq!(bar.management_reads, 1);
+        assert!(matches!(_host.management_targets().as_slice(), [(_, _, _)]));
         assert!(matches!(
             bar.intents.as_slice(),
-            [Intent::Manage(..), Intent::Notice(message)] if message.contains("It may have completed")
+            [ Intent::Notice(message)] if message.contains("It may have completed")
         ));
     }
     #[test]
     fn sidebar_reports_the_reason_a_pane_could_not_be_created() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "p");
         let request = bar.pending_management.keys().next().unwrap().clone();
         let mut reply = completion(&request);
@@ -3326,6 +3392,7 @@ mod tests {
             "No room for a new pane".into(),
         );
 
+        _host.inventory(&bar.browser.sessions);
         bar.management_ack(Some(1), &reply);
 
         assert!(bar.pending_management.is_empty());
@@ -3336,30 +3403,39 @@ mod tests {
     }
     #[test]
     fn sidebar_management_old_reload_ack_and_lost_ack_cannot_consume_new_request() {
+        let (_scope, _host) = scripted();
         let mut previous = manageable();
         let old = queue_rename(&mut previous);
+        _host.clear_commands();
         let mut bar = manageable();
         let current = queue_rename(&mut bar);
         assert_ne!(old, current);
+        _host.inventory(&bar.browser.sessions);
         bar.management_ack(Some(1), &completion(&old));
         assert!(bar.pending_management.contains_key(&current));
         assert_eq!(bar.management_reads, 0);
         let pending = bar.pending_management.get_mut(&current).unwrap();
         pending.deadline = Instant::now() - Duration::from_secs(1);
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
         assert!(bar.pending_management.is_empty());
         assert_eq!(bar.management_reads, 0);
         assert!(
             matches!(bar.intents.last(),Some(Intent::Notice(message)) if message.contains("Could not confirm"))
         );
+        _host.inventory(&bar.browser.sessions);
         bar.management_ack(Some(1), &completion(&current));
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
         assert_eq!(bar.management_reads, 0);
     }
     #[test]
     fn sidebar_management_metadata_retries_are_bounded_and_never_replay_writes() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let request = queue_rename(&mut bar);
+        _host.inventory(&bar.browser.sessions);
         bar.management_ack(Some(1), &completion(&request));
         for _ in 0..5 {
             let next_check = bar.pending_management[&request].next_check;
@@ -3370,24 +3446,22 @@ mod tests {
         bar.management_tick(1, pending.deadline, |_| false);
         assert!(bar.pending_management.is_empty());
         assert_eq!(bar.management_reads, 7);
-        assert_eq!(
-            bar.intents
-                .iter()
-                .filter(|i| matches!(i, Intent::Manage(..)))
-                .count(),
-            1
-        );
+        assert_eq!(_host.management().len(), 1);
     }
     #[test]
     fn sidebar_management_confirms_acknowledged_metadata_at_the_deadline() {
+        let (_scope, _host) = scripted();
         for acknowledged in [false, true] {
+            _host.clear_commands();
             let mut bar = manageable();
             let request = queue_rename(&mut bar);
             if acknowledged {
+                _host.inventory(&bar.browser.sessions);
                 bar.management_ack(Some(1), &completion(&request));
             }
             bar.browser.sessions[0].tabs[0].name = "confirmed".into();
             let deadline = bar.pending_management[&request].deadline;
+            _host.inventory(&bar.browser.sessions);
             bar.management_tick(1, deadline, |_| false);
 
             assert!(bar.pending_management.is_empty());
@@ -3402,10 +3476,13 @@ mod tests {
     }
     #[test]
     fn sidebar_management_disconnect_discards_pending_refreshes() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let request = queue_rename(&mut bar);
         let second = queue_management(&mut bar, 2, SessionManagementCommand::NewTab);
         bar.client_connected(2);
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 2, failed_completion(&request, "Wrong client"));
         assert!(bar.pending_management.contains_key(&request));
         assert!(bar.pending_management.contains_key(&second));
@@ -3418,6 +3495,7 @@ mod tests {
             1,
             failed_completion(&request, "Disconnected client"),
         );
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
         assert!(!bar.pending_management.contains_key(&request));
         assert!(bar.pending_management.contains_key(&reconnected));
@@ -3425,19 +3503,23 @@ mod tests {
         assert_eq!(bar.management_reads, 0);
 
         add_created_tab(&mut bar);
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 2, completion(&second));
         assert!(!bar.pending_management.contains_key(&second));
         assert!(bar.pending_management.contains_key(&reconnected));
         bar.browser.sessions[0].tabs[0].name = "confirmed".into();
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, completion(&reconnected));
         assert!(bar.pending_management.is_empty());
         assert!(matches!(
-            bar.intents.as_slice(),
-            [Intent::Manage(..), Intent::Manage(..), Intent::Manage(..)]
+            _host.management_targets().as_slice(),
+            [(_, _, _), (_, _, _), (_, _, _)]
         ));
     }
     #[test]
     fn sidebar_management_client_timers_only_wake_the_owning_clients_due_work() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         bar.send_management(
             2,
@@ -3478,10 +3560,14 @@ mod tests {
     }
     #[test]
     fn sidebar_management_coalesces_refreshes_and_checks_each_requested_result() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let rename = queue_rename(&mut bar);
         let create = queue_management(&mut bar, 1, SessionManagementCommand::NewTab);
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, completion(&create));
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, completion(&rename));
         let reads_before_timer = bar.management_reads;
         for pending in bar.pending_management.values_mut() {
@@ -3490,31 +3576,36 @@ mod tests {
         bar.take_management_timers();
         bar.browser.sessions[0].tabs[0].name = "confirmed".into();
 
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
 
         assert_eq!(bar.management_reads, reads_before_timer + 1);
         assert!(!bar.pending_management.contains_key(&rename));
         assert!(bar.pending_management.contains_key(&create));
         assert_eq!(bar.take_management_timers().len(), 1);
+        _host.inventory(&bar.browser.sessions);
         deliver_completion(&mut bar, 1, completion(&rename));
         assert!(bar.pending_management.contains_key(&create));
         add_created_tab(&mut bar);
         bar.pending_management.get_mut(&create).unwrap().next_check = Instant::now();
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
 
         assert_eq!(bar.management_reads, reads_before_timer + 2);
         assert!(bar.pending_management.is_empty());
         assert!(matches!(
-            bar.intents.as_slice(),
+            _host.management_targets().as_slice(),
             [
-                Intent::Manage(_, _, SessionManagementCommand::RenameTab { .. }),
-                Intent::Manage(_, _, SessionManagementCommand::NewTab),
+                (_, _, SessionManagementCommand::RenameTab { .. }),
+                (_, _, SessionManagementCommand::NewTab),
             ]
         ));
     }
     #[test]
     fn sidebar_later_rename_needs_the_earlier_rename_to_acknowledge_its_own_result() {
+        let (_scope, _host) = scripted();
         for earlier_succeeded in [false, true] {
+            _host.clear_commands();
             let mut bar = manageable();
             let earlier = queue_rename(&mut bar);
             let later = queue_management(
@@ -3527,6 +3618,7 @@ mod tests {
             );
             bar.browser.sessions[0].tabs[0].name = "final name".into();
 
+            _host.inventory(&bar.browser.sessions);
             deliver_completion(&mut bar, 1, completion(&later));
             assert!(!bar.pending_management.contains_key(&later));
             assert!(bar.pending_management.contains_key(&earlier));
@@ -3535,11 +3627,13 @@ mod tests {
             } else {
                 failed_completion(&earlier, "Earlier rename refused")
             };
+            _host.inventory(&bar.browser.sessions);
             deliver_completion(&mut bar, 1, reply);
 
             assert_eq!(bar.management_reads, 1);
             assert!(bar.pending_management.is_empty());
-            assert_eq!(bar.intents.len(), if earlier_succeeded { 2 } else { 3 });
+            assert_eq!(_host.management().len(), 2);
+            assert_eq!(bar.intents.len(), if earlier_succeeded { 0 } else { 1 });
             if !earlier_succeeded {
                 assert_eq!(
                     bar.intents.last(),
@@ -3550,6 +3644,7 @@ mod tests {
     }
     #[test]
     fn sidebar_overlapping_creates_wait_for_their_own_item_ids() {
+        let (_scope, _host) = scripted();
         for (command, result_field) in [
             (
                 SessionManagementCommand::NewTab,
@@ -3560,6 +3655,7 @@ mod tests {
                 "session_management_pane_id",
             ),
         ] {
+            _host.clear_commands();
             let mut bar = manageable();
             let first = queue_management(&mut bar, 1, command.clone());
             let second = queue_management(&mut bar, 1, command.clone());
@@ -3589,13 +3685,16 @@ mod tests {
                     });
                 }
             };
+            _host.inventory(&bar.browser.sessions);
             deliver_completion(&mut bar, 1, reply(&second, 44));
+            _host.inventory(&bar.browser.sessions);
             deliver_completion(&mut bar, 1, reply(&first, 43));
             for pending in bar.pending_management.values_mut() {
                 pending.next_check = Instant::now();
             }
 
             publish(&mut bar, 43);
+            _host.inventory(&bar.browser.sessions);
             management_timer(&mut bar, 1);
 
             assert!(!bar.pending_management.contains_key(&first));
@@ -3603,17 +3702,20 @@ mod tests {
             assert_eq!(bar.management_reads, 3);
             publish(&mut bar, 44);
             bar.pending_management.get_mut(&second).unwrap().next_check = Instant::now();
+            _host.inventory(&bar.browser.sessions);
             management_timer(&mut bar, 1);
             assert!(bar.pending_management.is_empty());
             assert_eq!(bar.management_reads, 4);
             assert!(matches!(
-                bar.intents.as_slice(),
-                [Intent::Manage(..), Intent::Manage(..)]
+                _host.management_targets().as_slice(),
+                [(_, _, _), (_, _, _)]
             ));
         }
     }
     #[test]
     fn sidebar_worktree_completion_requires_the_original_request_and_client() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         bar.client_connected(2);
         let (first, first_ticket) = WorktreeCreationTicket::channel();
@@ -3652,8 +3754,10 @@ mod tests {
 
     #[test]
     fn sidebar_shortcuts_resolve_advisory_identity_without_retargeting_replacements() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
         let actions = bar.shortcut_availability(1);
         assert_eq!((actions.rename_or_close, actions.new_tab), (false, false));
         let mut fresh = bar.browser.sessions.clone();
@@ -3661,21 +3765,29 @@ mod tests {
         assert!(bar.accept_management_snapshot(1, fresh));
         let actions = bar.shortcut_availability(1);
         assert_eq!((actions.rename_or_close, actions.new_tab), (true, true));
-        assert_eq!(bar.clients[&1].cursor, Some(Node::Tab("alpha".into(), 42)));
+        assert_eq!(
+            bar.clients[&1].cursor,
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)))
+        );
         let mut replaced = bar.browser.sessions.clone();
         replaced[0].session_id = Some("bbbbbbbbbbbb".into());
         assert!(!bar.accept_management_snapshot(1, replaced));
-        assert!(!bar.intents.iter().any(|i| matches!(i, Intent::Manage(..))));
+        assert!(_host.management().is_empty());
         assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
     }
     #[test]
     fn sidebar_session_refresh_requires_reselection_after_peer_replacement() {
+        let (_scope, _host) = scripted();
         for same_session_id in [false, true] {
             for (node, key) in [
                 (Node::Session("peer".into()), "d"),
-                (Node::Tab("peer".into(), 42), "p"),
-                (Node::Pane("peer".into(), 42, PaneId::Terminal(7)), "r"),
+                (Node::Tab("peer".into(), TabIdentity::Live(42)), "p"),
+                (
+                    Node::Pane("peer".into(), TabIdentity::Live(42), PaneId::Terminal(7)),
+                    "r",
+                ),
             ] {
+                _host.clear_commands();
                 let mut bar = manageable();
                 let mut peer = bar.browser.sessions[0].clone();
                 peer.name = "peer".into();
@@ -3694,11 +3806,13 @@ mod tests {
                     &Event::SessionUpdate(vec![peer], vec![]),
                     EventContext::default(),
                 );
+                _host.inventory(&bar.browser.sessions);
                 press(&mut bar, 1, key);
                 assert!(bar.pending_management.is_empty(), "{node:?} was replaced");
                 assert!(bar.pending_prompts.is_empty(), "{node:?} was replaced");
 
                 bar.clients.get_mut(&1).unwrap().cursor = Some(node);
+                _host.inventory(&bar.browser.sessions);
                 press(&mut bar, 1, key);
                 assert_eq!(bar.pending_management.len() + bar.pending_prompts.len(), 1);
             }
@@ -3707,6 +3821,7 @@ mod tests {
 
     #[test]
     fn sidebar_switches_to_the_same_peer_when_a_refresh_restores_its_registered_name() {
+        let (_scope, _host) = scripted();
         for with_tabs in [false, true] {
             let mut bar = ready();
             let local = bar.browser.sessions[0].clone();
@@ -3745,6 +3860,7 @@ mod tests {
 
     #[test]
     fn sidebar_switches_to_a_live_peer_without_waiting_for_its_preview() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.browser.sessions.push(SessionInfo {
             name: "peer".into(),
@@ -3769,6 +3885,7 @@ mod tests {
 
     #[test]
     fn sidebar_keeps_the_selected_pane_when_a_snapshot_renames_its_peer() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let local = bar.browser.sessions[0].clone();
         let mut peer = SessionInfo {
@@ -3779,8 +3896,11 @@ mod tests {
         };
         peer.is_current_session = false;
         bar.apply_session_snapshot(vec![local.clone(), peer.clone()]);
-        bar.clients.get_mut(&1).unwrap().cursor =
-            Some(Node::Pane(peer.name.clone(), 42, PaneId::Terminal(7)));
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Pane(
+            peer.name.clone(),
+            TabIdentity::Live(42),
+            PaneId::Terminal(7),
+        ));
 
         let replacement = SessionInfo {
             name: peer.name.clone(),
@@ -3792,6 +3912,7 @@ mod tests {
             &Event::SessionUpdate(vec![local, peer, replacement], vec![]),
             EventContext::default(),
         );
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
 
         assert_eq!(
@@ -3808,6 +3929,8 @@ mod tests {
 
     #[test]
     fn sidebar_activation_never_interprets_a_preview_position_as_a_live_tab_id() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let peer = SessionInfo {
             name: "peer".into(),
@@ -3823,7 +3946,8 @@ mod tests {
                 ..Default::default()
             }],
         );
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("peer".into(), 0));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("peer".into(), TabIdentity::Preview(0)));
         let mut refreshed = peer;
         refreshed.tabs = vec![
             TabInfo {
@@ -3845,7 +3969,8 @@ mod tests {
             .iter()
             .any(|intent| matches!(intent, Intent::Switch { .. } | Intent::SwitchManaged(..))));
 
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("peer".into(), 42));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("peer".into(), TabIdentity::Live(42)));
         bar.activate_with_refresh(1, |_| {});
         assert!(
             matches!(bar.intents.last(), Some(Intent::Switch { name, tab: Some(0), .. }) if name == "peer")
@@ -3854,7 +3979,9 @@ mod tests {
 
     #[test]
     fn sidebar_preview_positions_do_not_turn_into_management_ids() {
+        let (_scope, _host) = scripted();
         for explicit in [false, true] {
+            _host.clear_commands();
             let mut bar = manageable();
             let mut peer = bar.browser.sessions[0].clone();
             peer.name = "peer".into();
@@ -3878,7 +4005,7 @@ mod tests {
             let preview_row = bar
                 .rows(1, false)
                 .iter()
-                .find(|row| row.node == Some(Node::Tab("peer".into(), 0)))
+                .find(|row| row.node == Some(Node::Tab("peer".into(), TabIdentity::Preview(0))))
                 .unwrap()
                 .node
                 .clone();
@@ -3886,7 +4013,9 @@ mod tests {
             let actions = bar.shortcut_availability(1);
             assert!(actions.new_tab);
             assert!(!actions.rename_or_close && !actions.new_pane);
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "p");
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "r");
             assert!(bar.pending_management.is_empty());
             assert!(bar.pending_prompts.is_empty());
@@ -3914,27 +4043,75 @@ mod tests {
                     EventContext::default(),
                 );
             }
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "p");
             assert!(
                 bar.pending_management.is_empty(),
                 "the selection must be made again"
             );
-            bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("peer".into(), 42));
+            bar.clients.get_mut(&1).unwrap().cursor =
+                Some(Node::Tab("peer".into(), TabIdentity::Live(42)));
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "p");
             assert!(matches!(
-                bar.intents.last(),
-                Some(Intent::Manage(
-                    _,
-                    _,
-                    SessionManagementCommand::NewPane { tab_id: 42 }
-                ))
+                _host.management_targets().last(),
+                Some((_, _, SessionManagementCommand::NewPane { tab_id: 42 }))
             ));
         }
     }
 
     #[test]
+    fn sidebar_each_preview_position_requires_reselection_after_coincident_live_ids_arrive() {
+        let (_scope, _host) = scripted();
+        for position in [0, 1] {
+            _host.clear_commands();
+            let mut bar = manageable();
+            let peer = SessionInfo {
+                name: "peer".into(),
+                session_id: Some("bbbbbbbbbbbb".into()),
+                runtime_id: Some("peer-runtime".into()),
+                ..Default::default()
+            };
+            bar.apply_session_snapshot(vec![peer.clone()]);
+            bar.browser.previews.insert(
+                "peer".into(),
+                vec![
+                    SessionPreviewTab {
+                        name: "duplicate".into(),
+                        ..Default::default()
+                    },
+                    SessionPreviewTab {
+                        name: "duplicate".into(),
+                        ..Default::default()
+                    },
+                ],
+            );
+            bar.clients.get_mut(&1).unwrap().cursor =
+                Some(Node::Tab("peer".into(), TabIdentity::Preview(position)));
+            let mut refreshed = peer;
+            refreshed.tabs = [42, 99, position]
+                .into_iter()
+                .enumerate()
+                .map(|(position, tab_id)| TabInfo {
+                    tab_id,
+                    position,
+                    name: "duplicate".into(),
+                    ..Default::default()
+                })
+                .collect();
+            bar.activate_with_refresh(1, |bar| bar.apply_session_snapshot(vec![refreshed]));
+            assert_eq!(bar.clients[&1].cursor, Some(Node::Inbox));
+            assert!(!bar
+                .intents
+                .iter()
+                .any(|intent| matches!(intent, Intent::Switch { .. } | Intent::SwitchManaged(..))));
+            assert!(bar.pending_management.is_empty());
+        }
+    }
+
+    #[test]
     fn focused_navigation_does_not_rebuild_inventory_for_shortcut_hints() {
-        let _host = crate::test_host::bind();
+        let (_scope, _host) = scripted();
         let mut state = crate::State::default();
         state.slot_added(Slot {
             id: 1,
@@ -3942,7 +4119,12 @@ mod tests {
             configuration: [("role".into(), "sidebar".into())].into(),
         });
         state.sidebar = manageable();
-        state.sidebar.test_focused_clients.insert(1);
+        state.sidebar.clients.get_mut(&1).unwrap().tabs = Some(vec![TabInfo {
+            active: true,
+            focused_pane: Some(PaneId::Plugin(1)),
+            ..Default::default()
+        }]);
+        state.sidebar.invalidate_focus(&Event::Visible(true));
         let context = EventContext {
             slot_id: Some(1),
             client_id: Some(1),
@@ -3957,20 +4139,30 @@ mod tests {
     }
     #[test]
     fn sidebar_shortcuts_freeze_targets_and_keep_clients_independent() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         bar.client_connected(2);
         bar.clients.get_mut(&2).unwrap().mode.session_name = Some("alpha".into());
         for (client, node) in [
-            (1, Node::Tab("alpha".into(), 42)),
-            (2, Node::Pane("alpha".into(), 42, PaneId::Terminal(7))),
+            (1, Node::Tab("alpha".into(), TabIdentity::Live(42))),
+            (
+                2,
+                Node::Pane("alpha".into(), TabIdentity::Live(42), PaneId::Terminal(7)),
+            ),
         ] {
             bar.clients.get_mut(&client).unwrap().cursor = Some(node);
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, client, "r");
         }
         assert_eq!(bar.pending_prompts.len(), 2);
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
         bar.prompt_result(
-            1,
+            *bar.pending_prompts
+                .iter()
+                .find(|(_, pending)| pending.client == 1)
+                .unwrap()
+                .0,
             &PromptResult::Answered(PromptValue::Text("編集中".into())),
         );
         assert_eq!(
@@ -3978,8 +4170,8 @@ mod tests {
             "submitting a tab rename must not rescan the whole workspace inventory"
         );
         assert_eq!(
-            bar.intents.last(),
-            Some(&Intent::Manage(
+            _host.management_targets().last(),
+            Some(&(
                 "alpha".into(),
                 "aaaaaaaaaaaa".into(),
                 SessionManagementCommand::RenameTab {
@@ -3989,14 +4181,25 @@ mod tests {
             ))
         );
         assert_eq!(bar.pending_prompts.len(), 1);
-        bar.prompt_result(2, &PromptResult::Cancelled);
+        bar.prompt_result(
+            *bar.pending_prompts
+                .iter()
+                .find(|(_, pending)| pending.client == 2)
+                .unwrap()
+                .0,
+            &PromptResult::Cancelled,
+        );
         assert!(bar.pending_prompts.is_empty());
     }
     #[test]
     fn sidebar_shortcuts_reject_stale_and_replaced_targets() {
+        let (_scope, _host) = scripted();
         for replaced in ["missing tab", "session replacement", "runtime replacement"] {
+            _host.clear_commands();
             let mut bar = manageable();
-            bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+            bar.clients.get_mut(&1).unwrap().cursor =
+                Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "r");
             match replaced {
                 "session replacement" => {
@@ -4008,29 +4211,37 @@ mod tests {
                 _ => bar.browser.sessions[0].tabs.clear(),
             }
             bar.prompt_result(
-                1,
+                *bar.pending_prompts.keys().next().unwrap(),
                 &PromptResult::Answered(PromptValue::Text("must-not-land".into())),
             );
-            assert!(!bar.intents.iter().any(|i| matches!(i, Intent::Manage(..))));
+            assert!(_host.management().is_empty());
             assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
         }
     }
     #[test]
     fn sidebar_close_revalidates_the_frozen_identity_after_selection_and_name_changes() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         let runtime_id = bar.browser.sessions[0].runtime_id.clone().unwrap();
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "d");
         let mut replacement = bar.browser.sessions[0].clone();
         replacement.session_id = Some("bbbbbbbbbbbb".into());
         replacement.is_current_session = false;
         bar.browser.sessions[0].name = "renamed".into();
         bar.browser.sessions.push(replacement);
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
-        bar.prompt_result(1, &PromptResult::Confirmed(true));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
+        _host.inventory(&bar.browser.sessions);
+        bar.prompt_result(
+            *bar.pending_prompts.keys().next().unwrap(),
+            &PromptResult::Confirmed(true),
+        );
         assert_eq!(
-            bar.intents.last(),
-            Some(&Intent::Manage(
+            _host.management_targets().last(),
+            Some(&(
                 "renamed".into(),
                 "aaaaaaaaaaaa".into(),
                 SessionManagementCommand::CloseSession,
@@ -4042,11 +4253,13 @@ mod tests {
             bar.pending_management[&request].runtime_id.as_deref(),
             Some(runtime_id.as_str())
         );
+        _host.inventory(&bar.browser.sessions);
         bar.management_ack(Some(1), &completion(&request));
         assert!(bar.pending_management.contains_key(&request));
         bar.browser.sessions.remove(0);
         let pending = bar.pending_management.get_mut(&request).unwrap();
         pending.next_check = Instant::now();
+        _host.inventory(&bar.browser.sessions);
         management_timer(&mut bar, 1);
         assert!(bar.pending_management.is_empty());
         assert_eq!(
@@ -4056,14 +4269,20 @@ mod tests {
     }
     #[test]
     fn sidebar_new_pane_uses_the_selected_panes_stable_tab_id() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
-        bar.clients.get_mut(&1).unwrap().cursor =
-            Some(Node::Pane("alpha".into(), 42, PaneId::Terminal(7)));
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Pane(
+            "alpha".into(),
+            TabIdentity::Live(42),
+            PaneId::Terminal(7),
+        ));
         assert!(bar.shortcut_availability(1).new_pane);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "p");
         assert_eq!(
-            bar.intents.last(),
-            Some(&Intent::Manage(
+            _host.management_targets().last(),
+            Some(&(
                 "alpha".into(),
                 "aaaaaaaaaaaa".into(),
                 SessionManagementCommand::NewPane { tab_id: 42 },
@@ -4080,35 +4299,45 @@ mod tests {
 
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
         assert!(!bar.shortcut_availability(1).new_pane);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "p");
         assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
     }
 
     #[test]
     fn sidebar_new_pane_requires_the_runtime_that_owns_the_tab() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         bar.browser.sessions[0].runtime_id = None;
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
         assert!(!bar.shortcut_availability(1).new_pane);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "p");
         assert!(bar.pending_management.is_empty());
         assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
 
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "c");
         assert!(matches!(
-            bar.intents.last(),
-            Some(Intent::Manage(_, _, SessionManagementCommand::NewTab))
+            _host.management_targets().last(),
+            Some((_, _, SessionManagementCommand::NewTab))
         ));
     }
 
     #[test]
     fn sidebar_shortcuts_respect_modes_and_require_live_identity() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
         let actions = bar.shortcut_availability(1);
         assert_eq!((actions.rename_or_close, actions.new_tab), (true, true));
         bar.clients.get_mut(&1).unwrap().mode.mode = InputMode::Locked;
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "r");
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "c");
         assert!(bar.pending_prompts.is_empty());
         assert!(bar.intents.is_empty());
@@ -4117,9 +4346,10 @@ mod tests {
         bar.clients.get_mut(&1).unwrap().mode.mode = InputMode::Tmux;
         let actions = bar.shortcut_availability(1);
         assert_eq!((actions.rename_or_close, actions.new_tab), (true, true));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "c");
         assert!(
-            matches!(bar.intents.last(),Some(Intent::Manage(_,id,SessionManagementCommand::NewTab)) if id=="aaaaaaaaaaaa")
+            matches!(_host.management_targets().last(),Some((_,id,SessionManagementCommand::NewTab)) if id=="aaaaaaaaaaaa")
         );
         let mut sessions = bar.browser.sessions.clone();
         sessions[0].session_id = None;
@@ -4127,16 +4357,22 @@ mod tests {
         let actions = bar.shortcut_availability(1);
         assert_eq!((actions.rename_or_close, actions.new_tab), (false, false));
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Inbox);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "r");
         assert!(matches!(bar.intents.last(), Some(Intent::Notice(_))));
     }
     #[test]
     fn sidebar_management_hints_distinguish_session_tab_and_pane_targets() {
+        let (_scope, _host) = scripted();
+        _host.clear_commands();
         let mut bar = manageable();
         for (node, new_pane) in [
             (Node::Session("alpha".into()), false),
-            (Node::Tab("alpha".into(), 42), true),
-            (Node::Pane("alpha".into(), 42, PaneId::Terminal(7)), true),
+            (Node::Tab("alpha".into(), TabIdentity::Live(42)), true),
+            (
+                Node::Pane("alpha".into(), TabIdentity::Live(42), PaneId::Terminal(7)),
+                true,
+            ),
         ] {
             bar.clients.get_mut(&1).unwrap().cursor = Some(node);
             let actions = bar.shortcut_availability(1);
@@ -4146,9 +4382,12 @@ mod tests {
     }
     #[test]
     fn sidebar_rename_shortcut_opens_a_targeted_prompt() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.browser.sessions[0].session_id = Some("aaaaaaaaaaaa".into());
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
+        _host.inventory(&bar.browser.sessions);
         bar.update(
             &Event::Key(KeyWithModifier::new(BareKey::Char('r'))),
             EventContext {
@@ -4195,6 +4434,7 @@ mod tests {
     }
     #[test]
     fn global_session_rename_keeps_identity_and_renders_draft() {
+        let (_scope, _host) = scripted();
         let mut bar = example();
         bar.clients.get_mut(&1).unwrap().mode.mode = InputMode::RenameSession;
         for draft in ["", "計画"] {
@@ -4217,6 +4457,7 @@ mod tests {
 
     #[test]
     fn sidebar_keeps_peer_children_when_rename_and_attention_arrive_in_either_order() {
+        let (_scope, _host) = scripted();
         for attention_first in [false, true] {
             let mut bar = ready();
             let local = bar.browser.sessions[0].clone();
@@ -4246,9 +4487,14 @@ mod tests {
                 assert_eq!(names, ["alpha", name]);
                 assert!(rows
                     .iter()
-                    .any(|row| row.node == Some(Node::Tab(name.into(), 42))));
+                    .any(|row| row.node == Some(Node::Tab(name.into(), TabIdentity::Live(42)))));
                 assert!(rows.iter().any(|row| {
-                    row.node == Some(Node::Pane(name.into(), 42, PaneId::Terminal(7)))
+                    row.node
+                        == Some(Node::Pane(
+                            name.into(),
+                            TabIdentity::Live(42),
+                            PaneId::Terminal(7),
+                        ))
                 }));
             };
             bar.update(&attention("dev"), EventContext::default());
@@ -4282,6 +4528,7 @@ mod tests {
 
     #[test]
     fn sidebar_local_rename_keeps_the_tree_when_mode_name_is_ahead_or_behind() {
+        let (_scope, _host) = scripted();
         for mode_first in [false, true] {
             let mut bar = ready();
             bar.browser.sessions[0].session_id = Some("own-session".into());
@@ -4299,7 +4546,12 @@ mod tests {
                 assert_eq!(roots[0].node, Some(Node::Session(name.into())));
                 assert!(roots[0].active);
                 assert!(rows.iter().any(|row| {
-                    row.node == Some(Node::Pane(name.into(), 42, PaneId::Terminal(7)))
+                    row.node
+                        == Some(Node::Pane(
+                            name.into(),
+                            TabIdentity::Live(42),
+                            PaneId::Terminal(7),
+                        ))
                 }));
             };
             if mode_first {
@@ -4322,6 +4574,7 @@ mod tests {
 
     #[test]
     fn sidebar_peer_rename_keeps_preview_children_with_the_original_identity() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let local = bar.browser.sessions[0].clone();
         let mut peer = SessionInfo {
@@ -4372,6 +4625,7 @@ mod tests {
 
     #[test]
     fn global_tab_rename_placeholder_is_client_local_and_not_saved() {
+        let (_scope, _host) = scripted();
         let mut bar = example();
         bar.clients.get_mut(&1).unwrap().mode.mode = InputMode::RenameTab;
         bar.clients.entry(2).or_default().mode.session_name = Some("alpha".into());
@@ -4395,6 +4649,7 @@ mod tests {
     }
     #[test]
     fn animation_advances_visible_markers_without_rebuilding_or_querying() {
+        let (_scope, _host) = scripted();
         let mut bar = working_bar();
         crate::output::take_captured();
         bar.render(24, 22, 1, 1);
@@ -4458,6 +4713,7 @@ mod tests {
     }
     #[test]
     fn animation_replays_idle_sibling_clients_without_formatting() {
+        let (_scope, _host) = scripted();
         let mut bar = working_bar();
         for id in 8..40 {
             bar.browser.sessions[0]
@@ -4473,6 +4729,7 @@ mod tests {
         }
         bar.render(24, 22, 1, 1);
         bar.render(12, 22, 1, 2);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 2, "End");
         bar.render(12, 22, 1, 2);
         assert!(bar.animation_views.contains(&(1, 1)));
@@ -4489,6 +4746,7 @@ mod tests {
     }
     #[test]
     fn visibility_for_other_bar_roles_keeps_sidebar_state_and_cache() {
+        let (_scope, _host) = scripted();
         let mut bar = working_bar();
         bar.render(24, 22, 1, 1);
         let response = bar.update(
@@ -4510,6 +4768,7 @@ mod tests {
     }
     #[test]
     fn animation_stops_while_hidden_and_late_tickets_cannot_restart_removed_views() {
+        let (_scope, _host) = scripted();
         let mut bar = working_bar();
         bar.render(24, 22, 1, 1);
         let first = bar
@@ -4557,6 +4816,7 @@ mod tests {
     }
     #[test]
     fn animation_preserves_full_compact_labels_and_changes_their_style() {
+        let (_scope, _host) = scripted();
         for (name, cols) in [("z", 3), ("z", 4), ("界", 3), ("界", 4)] {
             let mut bar = ready();
             bar.clients.get_mut(&1).unwrap().mode.session_name = None;
@@ -4646,6 +4906,7 @@ mod tests {
     }
     #[test]
     fn animation_is_idle_for_muted_disabled_and_finished_work() {
+        let (_scope, _host) = scripted();
         for status in [
             AttentionStatus::Idle,
             AttentionStatus::Done,
@@ -4705,6 +4966,7 @@ mod tests {
     }
     #[test]
     fn animation_shares_one_timer_across_slots_and_clients_and_survives_role_replacement() {
+        let (_scope, _host) = scripted();
         let mut bar = working_bar();
         bar.slots.insert(2, SlotConfig::new(&BTreeMap::new()));
         bar.client_connected(2);
@@ -4738,7 +5000,7 @@ mod tests {
     }
     #[test]
     fn animation_timer_routing_does_not_poll_inventory_or_rebuild_rows() {
-        let _host = crate::test_host::bind();
+        let (_scope, _host) = scripted();
         let mut state = crate::State::default();
         state.slot_added(Slot {
             id: 1,
@@ -4769,6 +5031,7 @@ mod tests {
     }
     #[test]
     fn missing_live_metadata_requests_a_preview_without_attention_inventory() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.intents.clear();
         bar.update(
@@ -4798,7 +5061,7 @@ mod tests {
     }
     #[test]
     fn frame_timer_does_not_poll_the_session_inventory() {
-        let _host = crate::test_host::bind();
+        let (_scope, _host) = scripted();
         let mut state = crate::State::default();
         state.slot_added(Slot {
             id: 1,
@@ -4828,6 +5091,7 @@ mod tests {
     }
     #[test]
     fn navigation_bursts_request_one_frame_without_dropping_keys() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         for index in 0..12 {
             let response = bar.update(
@@ -4853,7 +5117,7 @@ mod tests {
     }
     #[test]
     fn focus_metadata_updates_shared_suppression_before_render() {
-        let _host = crate::test_host::bind();
+        let (_scope, _host) = scripted();
         let mut state = crate::State::default();
         state.slot_added(Slot {
             id: 1,
@@ -4879,6 +5143,7 @@ mod tests {
     }
     #[test]
     fn host_focus_metadata_requires_no_synchronous_query() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.clients.get_mut(&1).unwrap().tabs = Some(vec![TabInfo {
             active: true,
@@ -4890,6 +5155,7 @@ mod tests {
     }
     #[test]
     fn inactive_tabs_do_not_mark_their_remembered_pane_active() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let mut tab = bar.browser.sessions[0].tabs[0].clone();
         tab.active = false;
@@ -4903,13 +5169,14 @@ mod tests {
         let rows = bar.rows(1, false);
         let row = rows
             .iter()
-            .find(|r| matches!(r.node, Some(Node::Pane(_, 99, _))))
+            .find(|r| matches!(r.node, Some(Node::Pane(_, TabIdentity::Live(99), _))))
             .unwrap();
         assert!(!row.active);
         assert!(!row.text.contains('*'));
     }
     #[test]
     fn disconnected_clients_do_not_issue_focus_queries() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.client_disconnected(1);
         assert_eq!(bar.focused_for_client(1), None);
@@ -4917,7 +5184,7 @@ mod tests {
     }
     #[test]
     fn asynchronous_inventory_updates_do_not_query_focus() {
-        let _host = crate::test_host::bind();
+        let (_scope, _host) = scripted();
         let mut state = crate::State::default();
         state.slot_added(Slot {
             id: 1,
@@ -4940,10 +5207,12 @@ mod tests {
     }
     #[test]
     fn cursor_navigation_reuses_inventory_until_metadata_changes() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.render(24, 22, 1, 1);
         bar.row_builds.set(0);
         for index in 0..20 {
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, if index % 2 == 0 { "Down" } else { "Up" });
             bar.render(24, 22, 1, 1);
         }
@@ -4965,14 +5234,16 @@ mod tests {
     }
     #[test]
     fn performance_navigation_builds_the_tree_once_per_snapshot() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Down");
         bar.render(24, 22, 1, 1);
         assert_eq!(bar.row_builds.get(), 1);
     }
     #[test]
     fn performance_startup_does_not_resize_a_correctly_sized_sidebar() {
-        let _host = crate::test_host::bind();
+        let (_scope, _host) = scripted();
         let mut bar = example();
         bar.slot_added(&Slot {
             id: 1,
@@ -4984,13 +5255,17 @@ mod tests {
     }
     #[test]
     fn focus_queries_are_not_repeated_for_navigation_and_render() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
+        bar.clients.get_mut(&1).unwrap().tabs = Some(bar.browser.sessions[0].tabs.clone());
         for index in 0..20 {
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, if index % 2 == 0 { "Down" } else { "Up" });
             bar.render(12, 22, 1, 1);
         }
         assert_eq!(bar.focus_queries.get(), 1);
         bar.client_connected(2);
+        bar.clients.get_mut(&2).unwrap().tabs = Some(bar.browser.sessions[0].tabs.clone());
         assert_eq!(bar.focused_for_client(2), Some(false));
         assert_eq!(bar.focus_queries.get(), 2);
         bar.invalidate_focus(&Event::PaneUpdate(PaneManifest::default()));
@@ -4999,6 +5274,7 @@ mod tests {
     }
     #[test]
     fn completed_previews_are_not_requested_on_every_attention_update() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.browser.sessions.push(SessionInfo {
             name: "peer".into(),
@@ -5035,6 +5311,7 @@ mod tests {
     }
     #[test]
     fn sidebar_round2_focus_accents_the_boundary() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let mut style = Style::default();
         style.colors.frame_selected.base = PaletteColor::EightBit(2);
@@ -5047,7 +5324,12 @@ mod tests {
         bar.render(12, 22, 1, 1);
         let raw = crate::output::take_captured();
         let inactive = tessera_server::styled_snapshot::plugin_grid(&raw, 12, 22, style, false);
-        bar.test_focused_clients.insert(1);
+        bar.clients.get_mut(&1).unwrap().tabs = Some(vec![TabInfo {
+            active: true,
+            focused_pane: Some(PaneId::Plugin(1)),
+            ..Default::default()
+        }]);
+        bar.invalidate_focus(&Event::Visible(true));
         bar.invalidate_focus(&Event::PaneUpdate(PaneManifest::default()));
         bar.render(12, 22, 1, 1);
         let raw = crate::output::take_captured();
@@ -5059,6 +5341,7 @@ mod tests {
     }
     #[test]
     fn sidebar_round2_small_dimensions_and_explicit_three_column_rail() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let config = [("collapsed_width".into(), "3".into())]
             .into_iter()
@@ -5078,6 +5361,7 @@ mod tests {
     }
     #[test]
     fn sidebar_round2_pinned_action_and_scrolled_hit_mapping() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         for id in 10..35 {
             bar.browser.sessions[0]
@@ -5091,6 +5375,7 @@ mod tests {
                     ..Default::default()
                 });
         }
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "End");
         bar.render(10, 22, 1, 1);
         bar.intents.clear();
@@ -5108,6 +5393,7 @@ mod tests {
                 ..
             })
         ));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "End");
         bar.render(10, 22, 1, 1);
         bar.intents.clear();
@@ -5125,10 +5411,15 @@ mod tests {
     }
     #[test]
     fn sidebar_round2_no_invisible_folding() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Down");
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Left");
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "h");
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Left");
         assert!(bar.rows(1, false).iter().any(|r| r.text.contains("shell")));
         assert!(!bar
@@ -5138,10 +5429,12 @@ mod tests {
     }
     #[test]
     fn sidebar_round2_four_column_default() {
+        let (_scope, _host) = scripted();
         assert_eq!(SlotConfig::new(&BTreeMap::new()).collapsed_width, 4);
     }
     #[test]
     fn sidebar_round2_collapse_click_and_frame_do_not_activate() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.render(12, 22, 1, 1);
         bar.intents.clear();
@@ -5157,6 +5450,7 @@ mod tests {
     }
     #[test]
     fn sidebar_expanded_contains_hierarchy_and_active_markers() {
+        let (_scope, _host) = scripted();
         let bar = example();
         let rows = bar.rows(1, false);
         assert_eq!(rows[0].node, Some(Node::Inbox));
@@ -5166,6 +5460,7 @@ mod tests {
     }
     #[test]
     fn sidebar_compact_hides_panes_and_labels_names() {
+        let (_scope, _host) = scripted();
         let rows = example().rows(1, true);
         assert!(rows.iter().any(|r| r.text == "a1"));
         assert!(rows.iter().any(|r| r.text == "e1"));
@@ -5173,6 +5468,7 @@ mod tests {
     }
     #[test]
     fn sidebar_current_client_overlay_does_not_replace_other_sessions() {
+        let (_scope, _host) = scripted();
         let mut bar = example();
         let mut peer = bar.browser.sessions[0].clone();
         peer.name = "beta".into();
@@ -5196,6 +5492,7 @@ mod tests {
     }
     #[test]
     fn sidebar_attention_and_activity_are_independent() {
+        let (_scope, _host) = scripted();
         let mut bar = example();
         bar.browser.sessions[0].panes.panes.get_mut(&0).unwrap()[0]
             .attention
@@ -5236,19 +5533,26 @@ mod tests {
     }
     #[test]
     fn tab_session_jumps_skip_children_and_wrap_without_activation_or_resize() {
+        let (_scope, _host) = scripted();
         for width in [22, 4] {
             let mut bar = session_jump_bar();
             bar.render_output(24, width, 1, 1);
             bar.intents.clear();
             for expected in ["alpha", "beta", "gamma", "alpha", "beta"] {
+                _host.inventory(&bar.browser.sessions);
                 press(&mut bar, 1, "Tab");
                 assert_eq!(bar.clients[&1].cursor, Some(Node::Session(expected.into())));
                 assert!(bar.intents.is_empty(), "Tab only selects a session");
             }
-            bar.clients.get_mut(&1).unwrap().cursor =
-                Some(Node::Pane("alpha".into(), 42, PaneId::Terminal(7)));
+            bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Pane(
+                "alpha".into(),
+                TabIdentity::Live(42),
+                PaneId::Terminal(7),
+            ));
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "Tab");
             assert_eq!(bar.clients[&1].cursor, Some(Node::Session("beta".into())));
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "Enter");
             assert!(
                 matches!(bar.intents.last(), Some(Intent::Switch { name, .. }) if name == "beta")
@@ -5257,9 +5561,13 @@ mod tests {
     }
     #[test]
     fn tab_session_jumps_reconcile_empty_single_and_changed_lists_per_client() {
+        let (_scope, _host) = scripted();
         let mut bar = session_jump_bar();
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Tab");
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Tab");
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 2, "Tab");
         assert_eq!(bar.clients[&2].cursor, Some(Node::Session("alpha".into())));
         let alpha = bar
@@ -5273,8 +5581,10 @@ mod tests {
             &Event::SessionUpdate(vec![alpha.clone()], vec![]),
             EventContext::default(),
         );
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Tab");
         assert_eq!(bar.clients[&1].cursor, Some(Node::Session("alpha".into())));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Tab");
         assert_eq!(bar.clients[&1].cursor, Some(Node::Session("alpha".into())));
         assert_eq!(bar.clients[&2].cursor, Some(Node::Session("alpha".into())));
@@ -5285,6 +5595,7 @@ mod tests {
             &Event::SessionUpdate(vec![alpha, delta], vec![]),
             EventContext::default(),
         );
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Tab");
         assert_eq!(bar.clients[&1].cursor, Some(Node::Session("delta".into())));
         assert_eq!(bar.clients[&2].cursor, Some(Node::Session("alpha".into())));
@@ -5292,6 +5603,7 @@ mod tests {
             &Event::SessionUpdate(vec![], vec![]),
             EventContext::default(),
         );
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Tab");
         // A temporarily empty snapshot must retain the authoritative current
         // session, as the existing inventory contract requires.
@@ -5303,6 +5615,7 @@ mod tests {
     }
     #[test]
     fn tab_session_jumps_only_in_normal_or_locked_modes() {
+        let (_scope, _host) = scripted();
         for mode in [
             InputMode::Normal,
             InputMode::Locked,
@@ -5316,6 +5629,7 @@ mod tests {
             let mut bar = session_jump_bar();
             bar.clients.get_mut(&1).unwrap().mode.mode = mode;
             bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Inbox);
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "Tab");
             let expected = if matches!(mode, InputMode::Normal | InputMode::Locked) {
                 Node::Session("alpha".into())
@@ -5325,6 +5639,7 @@ mod tests {
             assert_eq!(bar.clients[&1].cursor, Some(expected), "mode={mode:?}");
             assert!(bar.intents.is_empty(), "mode={mode:?}");
             if !matches!(mode, InputMode::Normal | InputMode::Locked) {
+                _host.inventory(&bar.browser.sessions);
                 press(&mut bar, 1, "Shift Tab");
                 assert!(bar.intents.is_empty(), "mode={mode:?}");
             }
@@ -5332,12 +5647,14 @@ mod tests {
     }
     #[test]
     fn tab_session_navigation_reserves_legacy_toggle_tab_and_retains_custom_toggle() {
+        let (_scope, _host) = scripted();
         for configured in [None, Some("Tab"), Some("Ctrl x")] {
             let mut bar = ready();
             let config = configured
                 .map(|k| BTreeMap::from([("toggle_key".into(), k.into())]))
                 .unwrap_or_default();
             bar.slots.insert(1, SlotConfig::new(&config));
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "Tab");
             assert_eq!(bar.clients[&1].cursor, Some(Node::Session("alpha".into())));
             assert!(bar.intents.is_empty());
@@ -5351,11 +5668,13 @@ mod tests {
     }
     #[test]
     fn configured_width_keys_take_precedence_over_management_shortcuts() {
+        let (_scope, _host) = scripted();
         for key in ["n", "p", "d", "Ctrl g"] {
             let mut bar = ready();
             let config = BTreeMap::from([("toggle_key".into(), key.into())]);
             bar.slots.insert(1, SlotConfig::new(&config));
 
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, key);
 
             assert_eq!(bar.intents, vec![Intent::Width(1, 4)], "key={key}");
@@ -5386,6 +5705,7 @@ mod tests {
     }
     #[test]
     fn automatic_opening_uses_full_width_and_is_opt_in() {
+        let (_scope, _host) = scripted();
         for (value, columns, collapse) in [
             (Some("80"), 52, true),
             (Some("80"), 80, false),
@@ -5405,6 +5725,7 @@ mod tests {
     }
     #[test]
     fn automatic_opening_waits_for_usable_tab_metadata() {
+        let (_scope, _host) = scripted();
         let mut bar = automatic_sidebar(Some("80"), 0);
         bar.render(24, 22, 1, 1);
         assert!(!bar.intents.contains(&Intent::Width(1, 4)));
@@ -5422,6 +5743,7 @@ mod tests {
     }
     #[test]
     fn automatic_opening_does_not_repeat_or_reverse_manual_changes() {
+        let (_scope, _host) = scripted();
         let mut bar = automatic_sidebar(Some("80"), 52);
         bar.render(24, 22, 1, 1);
         assert!(bar.intents.contains(&Intent::Width(1, 4)));
@@ -5429,6 +5751,7 @@ mod tests {
         bar.render(24, 22, 1, 1); // The host has not applied the requested width yet.
         assert!(bar.intents.is_empty());
         bar.render(24, 4, 1, 1);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Shift Tab");
         assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 22)));
         bar.render(24, 22, 1, 1);
@@ -5439,11 +5762,13 @@ mod tests {
             bar.intents.is_empty(),
             "later updates must preserve manual expansion"
         );
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Shift Tab");
         assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 4)));
     }
     #[test]
     fn automatic_opening_rechecks_new_clients_but_not_later_resizes() {
+        let (_scope, _host) = scripted();
         let mut bar = automatic_sidebar(Some("80"), 120);
         bar.render(24, 22, 1, 1);
         opening_width(&mut bar, 1, 52);
@@ -5454,6 +5779,7 @@ mod tests {
         bar.render(24, 22, 1, 2);
         assert!(bar.intents.contains(&Intent::Width(1, 4)));
         bar.render(24, 4, 1, 1);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Shift Tab");
         bar.render(24, 22, 1, 1);
         bar.client_disconnected(2);
@@ -5468,6 +5794,7 @@ mod tests {
     }
     #[test]
     fn automatic_opening_respects_manual_controls_before_metadata_arrives() {
+        let (_scope, _host) = scripted();
         for control in 0..3 {
             let mut bar = automatic_sidebar(Some("80"), 0);
             bar.render(24, 4, 1, 1);
@@ -5505,11 +5832,12 @@ mod tests {
     }
     #[test]
     fn automatic_opening_rechecks_replaced_slots() {
-        let _host = crate::test_host::bind();
+        let (_scope, _host) = scripted();
         let mut bar = automatic_sidebar(Some("80"), 52);
         bar.render(24, 22, 1, 1);
         assert!(bar.intents.contains(&Intent::Width(1, 4)));
         bar.render(24, 4, 1, 1);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Shift Tab");
         bar.render(24, 22, 1, 1);
         bar.slot_removed(1);
@@ -5524,6 +5852,7 @@ mod tests {
     }
     #[test]
     fn automatic_opening_preserves_a_collapsed_layout_and_custom_rail_width() {
+        let (_scope, _host) = scripted();
         let mut bar = automatic_sidebar(Some("80"), 52);
         bar.slots.insert(
             1,
@@ -5540,20 +5869,25 @@ mod tests {
     }
     #[test]
     fn sidebar_collapse_requests_all_slots_and_keeps_client_cursors_separate() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.slots.insert(2, SlotConfig::new(&BTreeMap::new()));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Down");
         let cursor = bar.clients[&1].cursor.clone();
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 2, "Shift Tab");
         assert_eq!(bar.clients[&1].cursor, cursor);
         assert_eq!(bar.clients[&2].cursor, Some(Node::Inbox));
         assert!(bar.intents.contains(&Intent::Width(1, 4)));
         assert!(bar.intents.contains(&Intent::Width(2, 4)));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Shift Tab");
         assert!(bar.intents.contains(&Intent::Width(1, 22)));
     }
     #[test]
     fn sidebar_tab_activation_remembers_the_content_pane_before_sidebar_focus() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let mut manifest = bar.browser.sessions[0].panes.clone();
         manifest.panes.get_mut(&0).unwrap()[0].is_focused = false;
@@ -5576,7 +5910,9 @@ mod tests {
             ..Default::default()
         });
         bar.update(&Event::PaneUpdate(manifest), context);
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
@@ -5585,12 +5921,15 @@ mod tests {
     }
     #[test]
     fn sidebar_activation_uses_stable_tab_identity_after_reordering() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let mut peer = bar.browser.sessions[0].clone();
         peer.name = "beta".into();
         peer.tabs[0].position = 3;
         bar.browser.sessions.push(peer);
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("beta".into(), 42));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("beta".into(), TabIdentity::Live(42)));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
@@ -5605,6 +5944,7 @@ mod tests {
     }
     #[test]
     fn sidebar_compact_labels_fit_terminal_cells() {
+        let (_scope, _host) = scripted();
         for name in ["alpha", "界面", "e\u{301}", "", "\u{1b}name"] {
             for index in [1, 9, 10, 99, 100, 1000] {
                 let label = compact_label(name, index);
@@ -5615,16 +5955,20 @@ mod tests {
     }
     #[test]
     fn sidebar_failed_expansion_can_retry_from_the_applied_compact_geometry() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.render(12, 3, 1, 1);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Shift Tab");
         assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 22)));
         bar.render(12, 3, 1, 1);
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Shift Tab");
         assert_eq!(bar.intents.last(), Some(&Intent::Width(1, 22)));
     }
     #[test]
     fn sidebar_persisted_peer_inventory_excludes_internal_plugins_but_keeps_content_plugins() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let mut peer = bar.browser.sessions[0].clone();
         peer.name = "beta".into();
@@ -5686,8 +6030,12 @@ mod tests {
             !rows.iter().any(|row| row.text.contains("(.) -")),
             "persisted peer UI panes must not become selectable sidebar entries"
         );
-        bar.clients.get_mut(&1).unwrap().cursor =
-            Some(Node::Pane("beta".into(), 42, PaneId::Plugin(20)));
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Pane(
+            "beta".into(),
+            TabIdentity::Live(42),
+            PaneId::Plugin(20),
+        ));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
@@ -5702,6 +6050,7 @@ mod tests {
     }
     #[test]
     fn sidebar_application_plugin_ids_are_scoped_to_their_session() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let mut peer = bar.browser.sessions[0].clone();
         peer.name = "beta".into();
@@ -5719,12 +6068,20 @@ mod tests {
     }
     #[test]
     fn sidebar_refresh_removes_a_selected_pane_without_a_stale_activation() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
-        bar.clients.get_mut(&1).unwrap().cursor =
-            Some(Node::Pane("alpha".into(), 42, PaneId::Terminal(7)));
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Pane(
+            "alpha".into(),
+            TabIdentity::Live(42),
+            PaneId::Terminal(7),
+        ));
         bar.browser.sessions[0].panes.panes.clear();
         bar.reconcile(1, false);
-        assert_eq!(bar.clients[&1].cursor, Some(Node::Tab("alpha".into(), 42)));
+        assert_eq!(
+            bar.clients[&1].cursor,
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)))
+        );
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
         assert!(!bar
             .intents
@@ -5745,6 +6102,7 @@ mod tests {
     }
     #[test]
     fn sidebar_each_tab_remembers_its_own_content_destination() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.browser.sessions[0].tabs[0].active = false;
         bar.browser.sessions[0].tabs.push(TabInfo {
@@ -5777,19 +6135,24 @@ mod tests {
             ..Default::default()
         });
         bar.update(&Event::PaneUpdate(panes), context);
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 99));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(99)));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
             Some(&Intent::Focus(PaneId::Terminal(8)))
         );
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
             Some(&Intent::Focus(PaneId::Terminal(8)))
         );
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
@@ -5798,6 +6161,7 @@ mod tests {
     }
     #[test]
     fn inbox_counter_rows_share_one_action_and_keyboard_stop() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         for width in [22, 4, 3] {
             bar.render(16, width, 1, 1);
@@ -5824,18 +6188,22 @@ mod tests {
                 ));
                 assert_eq!(bar.clients[&1].cursor, Some(Node::Inbox));
             }
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "Down");
             assert!(matches!(bar.clients[&1].cursor, Some(Node::Session(..))));
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "Up");
             assert_eq!(bar.clients[&1].cursor, Some(Node::Inbox));
         }
     }
     #[test]
     fn sidebar_inbox_opens_the_full_manager_in_both_widths() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         for width in [22, 3] {
             bar.render(12, width, 1, 1);
             bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Inbox);
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, 1, "Enter");
             assert_eq!(
                 bar.intents.last(),
@@ -5849,6 +6217,7 @@ mod tests {
     }
     #[test]
     fn sidebar_return_destination_belongs_to_the_activating_client() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.clients.insert(
             2,
@@ -5879,7 +6248,9 @@ mod tests {
             },
         );
         for (client, pane) in [(1, 7), (2, 8)] {
-            bar.clients.get_mut(&client).unwrap().cursor = Some(Node::Tab("alpha".into(), 42));
+            bar.clients.get_mut(&client).unwrap().cursor =
+                Some(Node::Tab("alpha".into(), TabIdentity::Live(42)));
+            _host.inventory(&bar.browser.sessions);
             press(&mut bar, client, "Enter");
             assert_eq!(
                 bar.intents.last(),
@@ -5889,6 +6260,7 @@ mod tests {
     }
     #[test]
     fn sidebar_local_overlays_work_when_session_metadata_name_is_disabled() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.clients.get_mut(&1).unwrap().mode.session_name = None;
         let panes = PaneManifest {
@@ -5913,6 +6285,7 @@ mod tests {
     }
     #[test]
     fn sidebar_broadcast_panes_before_client_connection_are_retained() {
+        let (_scope, _host) = scripted();
         let mut bar = Sidebar::default();
         let mut session = example().browser.sessions.remove(0);
         session.panes = PaneManifest::default();
@@ -5926,6 +6299,7 @@ mod tests {
     }
     #[test]
     fn sidebar_initial_broadcast_mode_and_tabs_seed_future_clients() {
+        let (_scope, _host) = scripted();
         let mut bar = Sidebar::default();
         bar.update(
             &Event::ModeUpdate(ModeInfo {
@@ -5959,6 +6333,7 @@ mod tests {
     }
     #[test]
     fn sidebar_name_only_summaries_cannot_add_children_to_a_peer_row() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.browser.sessions.push(SessionInfo {
             name: "beta".into(),
@@ -5996,6 +6371,7 @@ mod tests {
     }
     #[test]
     fn sidebar_unfiltered_inventory_and_live_previews_keep_peers_despite_suggestion_filters() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.browser.sessions.push(SessionInfo {
             name: "beta".into(),
@@ -6039,6 +6415,7 @@ mod tests {
     }
     #[test]
     fn sidebar_disk_snapshot_cannot_drop_the_current_sessions_live_identity_and_history() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.browser.sessions[0]
             .pane_history
@@ -6051,6 +6428,7 @@ mod tests {
             .iter()
             .any(|s| s.name == "alpha" && s.is_current_session));
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("alpha".into()));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
@@ -6059,6 +6437,7 @@ mod tests {
     }
     #[test]
     fn sidebar_peer_session_history_does_not_belong_to_the_local_numeric_client() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let mut peer = bar.browser.sessions[0].clone();
         peer.name = "beta".into();
@@ -6073,6 +6452,7 @@ mod tests {
         });
         bar.browser.sessions.push(peer);
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("beta".into()));
+        _host.inventory(&bar.browser.sessions);
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
@@ -6087,6 +6467,7 @@ mod tests {
     }
     #[test]
     fn sidebar_discards_a_pending_preview_from_the_previous_peer_runtime() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let local = bar.browser.sessions[0].clone();
         let mut peer = SessionInfo {
@@ -6117,6 +6498,7 @@ mod tests {
 
     #[test]
     fn sidebar_drops_cached_and_pending_previews_when_a_peer_endpoint_is_replaced() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         let local = bar.browser.sessions[0].clone();
         let mut peer = SessionInfo {
@@ -6139,7 +6521,8 @@ mod tests {
         assert!(bar.browser.previews.contains_key("peer"));
         bar.preview_requests.clear();
         bar.request_missing_previews();
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("peer".into(), 0));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("peer".into(), TabIdentity::Preview(0)));
 
         peer.endpoint_stamp = Some("new-endpoint".into());
         bar.apply_session_snapshot(vec![local, peer]);
@@ -6153,6 +6536,7 @@ mod tests {
 
     #[test]
     fn sidebar_keeps_preview_selection_when_only_application_titles_change() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.browser.sessions.push(SessionInfo {
             name: "peer".into(),
@@ -6177,7 +6561,7 @@ mod tests {
             &Event::SessionPreview(preview.clone()),
             EventContext::default(),
         );
-        let selection = Node::Pane("peer".into(), 0, PaneId::Terminal(11));
+        let selection = Node::Pane("peer".into(), TabIdentity::Preview(0), PaneId::Terminal(11));
         bar.clients.get_mut(&1).unwrap().cursor = Some(selection.clone());
         preview.tabs[0].name = "second title".into();
         preview.tabs[0].panes[0].title = "second title".into();
@@ -6191,6 +6575,7 @@ mod tests {
 
     #[test]
     fn sidebar_duplicate_named_preview_tabs_reset_cursor_when_pane_identities_reorder() {
+        let (_scope, _host) = scripted();
         let mut bar = ready();
         bar.browser.sessions.push(SessionInfo {
             name: "beta".into(),
@@ -6228,7 +6613,8 @@ mod tests {
             .collect();
         bar.request_missing_previews();
         bar.update(&event(tabs.clone()), EventContext::default());
-        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("beta".into(), 0));
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Tab("beta".into(), TabIdentity::Preview(0)));
         tabs.swap(0, 1);
         bar.preview_requests.clear();
         bar.request_missing_previews();
@@ -6239,9 +6625,11 @@ mod tests {
 
 #[cfg(test)]
 mod worktree_grouping_tests {
+    use super::test_host::scripted;
     use super::*;
     #[test]
     fn tab_session_jumps_follow_displayed_worktree_grouping_in_both_widths() {
+        let (_scope, _host) = scripted();
         for width in [22, 4] {
             let mut sidebar = fixture(true);
             sidebar.slots.insert(1, SlotConfig::new(&BTreeMap::new()));
@@ -6288,6 +6676,7 @@ mod worktree_grouping_tests {
     }
     #[test]
     fn current_worktree_is_grouped_under_renamed_parent_by_immutable_id() {
+        let (_scope, _host) = scripted();
         let rows = fixture(true).build_rows(1, false);
         let parent = rows
             .iter()
@@ -6307,6 +6696,7 @@ mod worktree_grouping_tests {
     }
     #[test]
     fn compact_worktree_keeps_its_session_initial() {
+        let (_scope, _host) = scripted();
         let rows = fixture(true).build_rows(1, true);
         let child = rows
             .iter()
@@ -6316,6 +6706,7 @@ mod worktree_grouping_tests {
     }
     #[test]
     fn worktree_with_unavailable_parent_remains_visible_with_relationship() {
+        let (_scope, _host) = scripted();
         let rows = fixture(false).build_rows(1, false);
         let child = rows
             .iter()
@@ -6329,6 +6720,7 @@ mod worktree_grouping_tests {
     }
     #[test]
     fn suggestion_only_sessions_use_authoritative_registry_names_when_manifest_ids_are_absent() {
+        let (_scope, _host) = scripted();
         let mut sidebar = fixture(true);
         for session in &mut sidebar.browser.sessions {
             session.session_id = None;
@@ -6354,6 +6746,7 @@ mod worktree_grouping_tests {
 
     #[test]
     fn explicit_mismatched_identity_and_reused_unregistered_names_never_adopt_custody() {
+        let (_scope, _host) = scripted();
         for explicit in [true, false] {
             let mut sidebar = fixture(true);
             for session in &mut sidebar.browser.sessions {
@@ -6367,6 +6760,7 @@ mod worktree_grouping_tests {
     }
     #[test]
     fn known_worktree_sidebar_activation_preserves_exact_id_and_focus() {
+        let (_scope, _host) = scripted();
         let mut sidebar = fixture(true);
         for session in &mut sidebar.browser.sessions {
             session.is_current_session = session.name == "renamed-parent";

@@ -12,6 +12,16 @@ fn legacy_internal_session_artifacts_stay_out_of_public_session_lists() {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("session-layout.kdl"), "layout {\n    pane\n}\n").unwrap();
     }
+    // Give every legacy save a row in this socket namespace. Even owned
+    // internal artifacts must stay out of every public list.
+    let index = tessera_utils::session_index::SessionIndex::open_default().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for name in [".zj-panel", ".old-app-thing", "exited"] {
+        index.ensure_row(name, now).unwrap();
+    }
     let by_mtime = tessera_utils::sessions::get_sessions_sorted_by_mtime().unwrap();
     assert!(by_mtime.contains(&background.session_name().to_owned()));
     assert!(

@@ -385,17 +385,22 @@ fn undo_rename_tab() {
     claim_first_terminal_and_wait_for_prompt(&zellij);
 
     zellij.send_stdin(&[keys::TMUX_PREFIX, b',']);
+    zellij.wait_until("tab rename dialog opened", |grid| {
+        grid.contains("Rename tab: Tab #1") && grid.contains("New tab name")
+    });
     zellij.send_stdin(b"aa");
 
-    zellij.wait_until("typed name applied in rename mode", |grid_snapshot| {
-        grid_snapshot.contains("aa") && grid_snapshot.contains("RENAME TAB")
-    });
+    zellij.wait_until(
+        "typed draft appears in the tab rename dialog",
+        |grid_snapshot| grid_snapshot.contains("aa") && grid_snapshot.contains("Rename tab:"),
+    );
 
     zellij.send_stdin(&keys::ESC);
     let grid_snapshot = zellij.wait_until("tab name reverted to default", |grid_snapshot| {
         top_bar_in_normal(grid_snapshot)
             && grid_snapshot.contains("Tab #1")
             && !grid_snapshot.contains("aa")
+            && !grid_snapshot.contains("Rename tab:")
     });
     assert_snapshot!(normalized(&grid_snapshot));
     zellij.quit();

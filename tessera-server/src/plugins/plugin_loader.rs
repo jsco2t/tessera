@@ -56,7 +56,6 @@ pub struct PluginLoader<'a> {
 }
 impl<'a> PluginLoader<'a> {
     pub fn new(
-        _skip_cache: bool,
         loading: LoadingContext,
         senders: ThreadSenders,
         plugin_map: &'a mut PluginMap,
@@ -125,7 +124,6 @@ impl<'a> PluginLoader<'a> {
             plugin_id: l.plugin_id,
             client_id: l.client_id,
             plugin: l.plugin_config.clone(),
-            permissions: Arc::new(Mutex::new(None)),
             senders: self.senders.clone(),
             plugin_own_data_dir: l.plugin_own_data_dir.clone(),
             plugin_own_cache_dir: l.plugin_own_cache_dir.clone(),

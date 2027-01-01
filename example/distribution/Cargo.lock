@@ -182,13 +182,9 @@ dependencies = [
 name = "bars"
 version = "0.1.0"
 dependencies = [
- "lazy_static",
- "rand 0.10.3",
- "serde",
  "serde_json",
  "session-manager",
  "tessera-tile",
- "thiserror 2.0.19",
  "unicode-width 0.2.2",
 ]
 
@@ -224,12 +220,6 @@ name = "bumpalo"
 version = "3.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "79296716171880943b8470b5f8d03aa55eb2e645a4874bdbb28adb49162e012c"
-
-[[package]]
-name = "byteorder"
-version = "1.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14c189c53d098945499cdfa7ecc63567cf3886b3332b312a5b4585d8d3a6a610"
 
 [[package]]
 name = "bytes"
@@ -374,12 +364,6 @@ checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "colorsys"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dfdf9179d546b55ff3f88c9d93ecfaa3e9760163da5a1080af5243230dbbb70"
 
 [[package]]
 name = "concurrent-queue"
@@ -889,12 +873,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "futures-sink"
-version = "0.3.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e575fab7d1e0dcb8d0c7bcf9a63ee213816ab51902e6d244a95819acacf1d4f7"
-
-[[package]]
 name = "futures-task"
 version = "0.3.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -991,12 +969,6 @@ name = "hermit-abi"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc0fef456e4baa96da950455cd02c081ca953b141298e41db3fc7e36b1da849c"
-
-[[package]]
-name = "highway"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9040319a6910b901d5d49cbada4a99db52836a1b63228a05f7e2b7f8feef89b1"
 
 [[package]]
 name = "http"
@@ -1336,7 +1308,6 @@ dependencies = [
  "miette 7.6.0",
  "strip-ansi-escapes",
  "tessera-tile",
- "unicode-width 0.2.2",
 ]
 
 [[package]]
@@ -2368,7 +2339,6 @@ version = "0.2.0"
 dependencies = [
  "fuzzy-matcher",
  "tessera-tile",
- "unicode-width 0.2.2",
 ]
 
 [[package]]
@@ -2528,21 +2498,13 @@ dependencies = [
 name = "tessera"
 version = "0.3.7"
 dependencies = [
- "anyhow",
- "clap",
  "dialoguer",
  "embed-resource",
- "humantime",
- "interprocess",
  "log",
  "miette 7.6.0",
- "names",
- "serde_json",
- "suggest",
  "tessera-client",
  "tessera-server",
  "tessera-utils",
- "thiserror 2.0.19",
 ]
 
 [[package]]
@@ -2575,8 +2537,6 @@ dependencies = [
  "async-trait",
  "bars",
  "base64",
- "byteorder",
- "bytes",
  "chrono",
  "close_fds",
  "configuration",
@@ -2585,7 +2545,6 @@ dependencies = [
  "daemonix",
  "devtools",
  "flate2",
- "highway",
  "interprocess",
  "isahc",
  "kasuari",
@@ -2603,9 +2562,7 @@ dependencies = [
  "plugin-manager",
  "png",
  "prompt",
- "prost",
  "regex",
- "serde",
  "serde_json",
  "session-manager",
  "signal-hook 0.4.4",
@@ -2643,7 +2600,6 @@ dependencies = [
  "clap_complete",
  "clap_mangen",
  "colored",
- "colorsys",
  "crossbeam",
  "crossterm",
  "curl-sys",
@@ -2679,8 +2635,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
- "tokio-stream",
- "tokio-util",
  "unicode-segmentation",
  "unicode-width 0.2.2",
  "url",
@@ -2795,31 +2749,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.96",
-]
-
-[[package]]
-name = "tokio-stream"
-version = "0.1.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32da49809aab5c3bc678af03902d4ccddea2a87d028d86392a4b1560c6906c70"
-dependencies = [
- "futures-core",
- "pin-project-lite",
- "tokio",
-]
-
-[[package]]
-name = "tokio-util"
-version = "0.7.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66a539a9ad6d5d281510d5bd368c973d636c02dbf8a67300bfb6b950696ad7df"
-dependencies = [
- "bytes",
- "futures-core",
- "futures-io",
- "futures-sink",
- "pin-project-lite",
- "tokio",
 ]
 
 [[package]]

@@ -4,11 +4,10 @@ use crate::plugins::{PluginId, PluginInstruction};
 use crate::screen::ScreenInstruction;
 use crate::ClientId;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 use tessera_utils::channels::{Receiver, SenderWithContext};
-use tessera_utils::data::{BareKey, Event, KeyWithModifier, PermissionStatus};
+use tessera_utils::data::{BareKey, Event, KeyWithModifier};
 use tessera_utils::errors::ErrorContext;
 use tessera_utils::input::layout::{
     PluginUserConfiguration, RunPlugin, RunPluginLocation, RunPluginOrAlias,
@@ -61,7 +60,6 @@ fn load(
         Size { cols: 80, rows: 5 },
         None,
         None,
-        false,
         None,
         None,
         None,
@@ -74,28 +72,18 @@ fn key_event() -> Event {
 
 struct ScreenLog {
     receiver: Receiver<(ScreenInstruction, ErrorContext)>,
-    plugin_thread_sender: SenderWithContext<PluginInstruction>,
-    cache_path: PathBuf,
     renders: Renders,
     render_log: Vec<(PluginId, ClientId, String)>,
     collapsed: HashSet<PaneId>,
-    granted: Vec<PluginId>,
 }
 
 impl ScreenLog {
-    fn new(
-        receiver: Receiver<(ScreenInstruction, ErrorContext)>,
-        plugin_thread_sender: SenderWithContext<PluginInstruction>,
-        cache_path: PathBuf,
-    ) -> Self {
+    fn new(receiver: Receiver<(ScreenInstruction, ErrorContext)>) -> Self {
         ScreenLog {
             receiver,
-            plugin_thread_sender,
-            cache_path,
             renders: HashMap::new(),
             render_log: vec![],
             collapsed: HashSet::new(),
-            granted: vec![],
         }
     }
     fn receive_one(&mut self, timeout: Duration) {
@@ -115,18 +103,7 @@ impl ScreenLog {
                         .insert((asset.plugin_id, asset.client_id), rendered);
                 }
             },
-            ScreenInstruction::RequestPluginPermissions(plugin_id, plugin_permission) => {
-                self.granted.push(plugin_id);
-                let _ = self
-                    .plugin_thread_sender
-                    .send(PluginInstruction::PermissionRequestResult(
-                        plugin_id,
-                        None,
-                        plugin_permission.permissions,
-                        PermissionStatus::Granted,
-                        Some(self.cache_path.clone()),
-                    ));
-            },
+
             ScreenInstruction::SetPaneCollapsed(pane_id, true) => {
                 self.collapsed.insert(pane_id);
             },
@@ -184,9 +161,8 @@ fn start() -> (
     tempfile::TempDir,
 ) {
     let temp_folder = tempdir().unwrap();
-    let cache_path = PathBuf::from(temp_folder.path()).join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) = create_plugin_thread(None, None);
-    let screen_log = ScreenLog::new(screen_receiver, plugin_thread_sender.clone(), cache_path);
+    let screen_log = ScreenLog::new(screen_receiver);
     (plugin_thread_sender, screen_log, teardown, temp_folder)
 }
 
@@ -444,7 +420,6 @@ pub fn shared_plugin_slot_commands_are_checked() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         plugin_and_client_id: Some((slot_id, client_id)),
         notification_end: None,
@@ -524,7 +499,6 @@ pub fn shared_plugin_collapses_a_slot_by_id() {
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         plugin_and_client_id: Some((slots[0], client_id)),
         notification_end: None,
@@ -638,7 +612,6 @@ fn pipe_to_slot_with_payload(
         pane_id_to_replace: None,
         pane_title: None,
         cwd: None,
-        skip_cache: false,
         cli_client_id: client_id,
         plugin_and_client_id: Some((slot_id, client_id)),
         notification_end: None,

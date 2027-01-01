@@ -151,8 +151,10 @@ fresh processes. The saved layout and index stay on disk when the layout cannot
 be read, so you can correct it and retry. Start fresh if your old cache belongs
 to upstream Zellij.
 
-Review permission grants in `permissions.kdl` separately. Grant access to a
-component after checking its current identity and the permissions it requests.
+Native components are statically linked application code and run with the
+application's authority. Tessera does not load external executable plugins or
+consult old `permissions.kdl` grants. Rebuild your distribution to add a native
+component; review that component's source before including it.
 
 ### Saved pane names when rolling back Tessera
 
@@ -272,6 +274,18 @@ Builder and conversion names follow Rust conventions.
 spellings. `SessionInfo` implements `Display`, so `.to_string()` continues to work.
 The Rust parser variants `SyncOutput::Dcs` and `SyncOutput::Csi` retain the serialized
 names `DCS` and `CSI` and the same terminal escape sequences.
+
+The unused cached/resumable `Downloader` instance API, its cache-only error
+variants, and the `shared::_hex_to_rgb` and `shared::eightbit_to_rgb` helpers
+have been removed.
+URL layouts still load through `Layout::from_url` and
+`Layout::stringified_from_url`; uncached HTTP text retrieval remains available
+through `Downloader::download_without_cache` and its blocking counterpart.
+
+Native component permission requests still receive a `Granted` event, including
+requests made while loading without an event subscription. The retired
+permission-dialog and suppression hooks on the server's `Pane` trait have been
+removed; ordinary native popup input and focus behavior remain available.
 
 ### Worktree reconnect contract
 

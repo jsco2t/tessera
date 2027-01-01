@@ -59,8 +59,8 @@ use tessera_utils::data::{
     LayoutInfo, LayoutWithError, ListPanesResponse, ListTabsResponse, NestedSessionEndReason,
     NestedSessionKeybinds, NestedSessionKeybindsError, NestedSessionKeybindsResponse,
     NewPanePlacement, PaneContents, PaneInfo, PaneListEntry, PaneManifest, PaneRenderReport,
-    PaneScrollbackResponse, PluginPermission, RegexHighlight, Resize, ResizeStrategy, SessionInfo,
-    Styling, TabInfo, ThemeHue,
+    PaneScrollbackResponse, RegexHighlight, Resize, ResizeStrategy, SessionInfo, Styling, TabInfo,
+    ThemeHue,
 };
 use tessera_utils::errors::prelude::*;
 use tessera_utils::input::actions::Action;
@@ -743,18 +743,16 @@ pub enum ScreenInstruction {
     NewTiledPluginPane(
         RunPluginOrAlias,
         Option<String>,
-        bool,
         Option<PathBuf>,
         ClientId,
         Option<NotificationEnd>,
         Option<usize>, // tab_id
         bool,
     ), // Option<String> is
-    // optional pane title, bool is skip cache, Option<PathBuf> is an optional cwd
+    // optional pane title; Option<PathBuf> is an optional cwd
     NewFloatingPluginPane(
         RunPluginOrAlias,
         Option<String>,
-        bool,
         Option<PathBuf>,
         Option<FloatingPaneCoordinates>,
         ClientId,
@@ -762,20 +760,18 @@ pub enum ScreenInstruction {
         Option<usize>, // tab_id
         bool,
     ), // Option<String> is an
-    // optional pane title, bool
-    // is skip cache, Option<PathBuf> is an optional cwd
+    // optional pane title; Option<PathBuf> is an optional cwd
     NewInPlacePluginPane(
         RunPluginOrAlias,
         Option<String>,
         PaneId,
-        bool,
         bool,
         ClientId,
         Option<NotificationEnd>,
         Option<usize>, // tab_id
         bool,
     ), // Option<String> is an
-    // optional pane title, first bool is skip cache, second bool is close_replaced_pane
+    // optional pane title; the bool is close_replaced_pane
     StartOrReloadPluginPane(RunPluginOrAlias, Option<String>, Option<NotificationEnd>),
     AddPlugin(
         Option<bool>, // should_float
@@ -804,24 +800,22 @@ pub enum ScreenInstruction {
         bool,
         bool,
         Option<PaneId>,
-        bool,
         ClientId,
         Option<NotificationEnd>,
-        Option<usize>, // tab_id
-    ), // bools are: should_float, move_to_focused_tab, should_open_in_place, close_replaced_pane, Option<PaneId> is the pane id to replace, bool following it is skip_cache
+        Option<usize>,
+    ), // bools are: should_float, move_to_focused_tab, should_open_in_place, close_replaced_pane, Option<PaneId> is the pane id to replace
     LaunchPlugin(
         RunPluginOrAlias,
         bool,
         bool,
         bool,
         Option<PaneId>,
-        bool,
         Option<PathBuf>,
         ClientId,
         Option<NotificationEnd>,
         Option<usize>, // tab_id
         bool,
-    ), // bools are: should_float, should_open_in_place, close_replaced_pane, Option<PaneId> is the pane id to replace, Option<PathBuf> is an optional cwd, bool after is skip_cache
+    ), // bools are: should_float, should_open_in_place, close_replaced_pane, Option<PaneId> is the pane id to replace, Option<PathBuf> is an optional cwd
     SuppressPane(PaneId, ClientId),
     UnsuppressPane(PaneId, bool), // bool -> should float if hidden
     UnsuppressOrExpandPane(PaneId, bool), // bool -> should float if hidden
@@ -831,10 +825,6 @@ pub enum ScreenInstruction {
     RenamePane(PaneId, Vec<u8>, Option<NotificationEnd>),
     RenameActivePane(Vec<u8>, ClientId, Option<NotificationEnd>),
     RenameTab(usize, Vec<u8>, Option<NotificationEnd>),
-    RequestPluginPermissions(
-        u32, // u32 - plugin_id
-        PluginPermission,
-    ),
     BreakPane(Option<TerminalAction>, ClientId, Option<NotificationEnd>),
     BreakPaneRight(ClientId, Option<NotificationEnd>),
     BreakPaneLeft(ClientId, Option<NotificationEnd>),
@@ -1527,9 +1517,7 @@ impl From<&ScreenInstruction> for ScreenContext {
             ScreenInstruction::RenamePane(..) => ScreenContext::RenamePane,
             ScreenInstruction::RenameActivePane(..) => ScreenContext::RenameActivePane,
             ScreenInstruction::RenameTab(..) => ScreenContext::RenameTab,
-            ScreenInstruction::RequestPluginPermissions(..) => {
-                ScreenContext::RequestPluginPermissions
-            },
+
             ScreenInstruction::BreakPane(..) => ScreenContext::BreakPane,
             ScreenInstruction::BreakPaneRight(..) => ScreenContext::BreakPaneRight,
             ScreenInstruction::BreakPaneLeft(..) => ScreenContext::BreakPaneLeft,
@@ -13461,7 +13449,6 @@ pub(crate) fn screen_thread_main(
             ScreenInstruction::NewTiledPluginPane(
                 run_plugin,
                 pane_title,
-                skip_cache,
                 cwd,
                 client_id,
                 completion_tx,
@@ -13487,7 +13474,6 @@ pub(crate) fn screen_thread_main(
                         None,
                         client_id,
                         size,
-                        skip_cache,
                         cwd,
                         should_focus_plugin,
                         None,
@@ -13497,7 +13483,6 @@ pub(crate) fn screen_thread_main(
             ScreenInstruction::NewFloatingPluginPane(
                 run_plugin,
                 pane_title,
-                skip_cache,
                 cwd,
                 floating_pane_coordinates,
                 client_id,
@@ -13526,7 +13511,6 @@ pub(crate) fn screen_thread_main(
                                 None,
                                 client_id,
                                 size,
-                                skip_cache,
                                 cwd,
                                 should_focus_plugin,
                                 floating_pane_coordinates,
@@ -13544,7 +13528,6 @@ pub(crate) fn screen_thread_main(
                 run_plugin,
                 pane_title,
                 pane_id_to_replace,
-                skip_cache,
                 close_replaced_pane,
                 client_id,
                 completion_tx,
@@ -13572,7 +13555,6 @@ pub(crate) fn screen_thread_main(
                                 Some(pane_id_to_replace),
                                 client_id,
                                 size,
-                                skip_cache,
                                 None,
                                 should_focus_plugin,
                                 None,
@@ -13798,7 +13780,6 @@ pub(crate) fn screen_thread_main(
                 should_open_in_place,
                 close_replaced_pane,
                 pane_id_to_replace,
-                skip_cache,
                 client_id,
                 mut completion_tx,
                 explicit_tab_id,
@@ -13822,7 +13803,6 @@ pub(crate) fn screen_thread_main(
                                     Some(pane_id_to_replace),
                                     client_id,
                                     size,
-                                    skip_cache,
                                     None,
                                     None,
                                     None,
@@ -13899,7 +13879,6 @@ pub(crate) fn screen_thread_main(
                                         None,
                                         client_id,
                                         size,
-                                        skip_cache,
                                         None,
                                         None,
                                         coordinates,
@@ -13919,7 +13898,6 @@ pub(crate) fn screen_thread_main(
                 should_open_in_place,
                 close_replaced_pane,
                 pane_id_to_replace,
-                skip_cache,
                 cwd,
                 client_id,
                 completion_tx,
@@ -13945,7 +13923,6 @@ pub(crate) fn screen_thread_main(
                                     Some(pane_id_to_replace),
                                     client_id,
                                     size,
-                                    skip_cache,
                                     cwd,
                                     if no_focus { Some(false) } else { None },
                                     None,
@@ -13989,7 +13966,6 @@ pub(crate) fn screen_thread_main(
                                     None,
                                     client_id,
                                     Size::default(),
-                                    skip_cache,
                                     cwd,
                                     if no_focus { Some(false) } else { None },
                                     None,
@@ -14211,26 +14187,7 @@ pub(crate) fn screen_thread_main(
                     screen.clear_pane_group(&client_id);
                 }
             },
-            ScreenInstruction::RequestPluginPermissions(plugin_id, plugin_permission) => {
-                let all_tabs = screen.get_tabs_mut();
-                let found = all_tabs.values_mut().any(|tab| {
-                    if tab.has_plugin(plugin_id) {
-                        tab.request_plugin_permissions(plugin_id, Some(plugin_permission.clone()));
-                        true
-                    } else {
-                        false
-                    }
-                });
 
-                if found {
-                    screen.report_popup_state_for_plugin(plugin_id);
-                } else {
-                    log::error!("PluginId '{}' not found - caching request", plugin_id);
-                    pending_events_waiting_for_client.push(
-                        ScreenInstruction::RequestPluginPermissions(plugin_id, plugin_permission),
-                    );
-                }
-            },
             ScreenInstruction::BreakPane(default_shell, client_id, mut completion_tx) => {
                 let default_layout = screen.default_layout.clone();
                 let result = screen.break_pane(default_shell, default_layout, client_id);
@@ -14422,9 +14379,6 @@ pub(crate) fn screen_thread_main(
                 let all_tabs = screen.get_tabs_mut();
                 for tab in all_tabs.values_mut() {
                     if tab.has_pane_with_pid(&pane_id) {
-                        if tab.is_pane_requesting_permissions(pane_id) {
-                            break;
-                        }
                         should_update_ui = ui_update_needed(
                             tab.write_to_pane_id(&None, bytes, false, pane_id, None, None),
                         );
@@ -14493,9 +14447,6 @@ pub(crate) fn screen_thread_main(
                 let all_tabs = screen.get_tabs_mut();
                 for tab in all_tabs.values_mut() {
                     if tab.has_pane_with_pid(&pane_id) {
-                        if tab.is_pane_requesting_permissions(pane_id) {
-                            break;
-                        }
                         let write_result = tab.write_to_pane_id(
                             &key_with_modifier,
                             bytes,

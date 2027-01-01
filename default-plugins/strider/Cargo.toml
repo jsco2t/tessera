@@ -11,7 +11,6 @@ license.workspace = true
 [dependencies]
 tessera-tile = { path = "../../tessera-tile" }
 fuzzy-matcher = { workspace = true }
-unicode-width = { workspace = true }
 
 [lib]
 path = "src/main.rs"

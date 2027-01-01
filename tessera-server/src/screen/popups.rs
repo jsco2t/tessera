@@ -657,15 +657,6 @@ impl Screen {
         }
         sent
     }
-    pub fn report_popup_state_for_plugin(&self, plugin_id: u32) {
-        if let Some(client_id) = self
-            .tabs
-            .values()
-            .find_map(|tab| tab.popup_client_for_plugin(plugin_id))
-        {
-            self.report_popup_state(client_id);
-        }
-    }
     pub fn open_context_menu_for_pane(&mut self, request: ContextMenuRequest, client_id: ClientId) {
         let tab_count = self.tabs.len();
         let Ok(tab) = self.get_active_tab(client_id) else {
@@ -1395,7 +1386,6 @@ impl Screen {
                 pane_id_to_replace: None,
                 pane_title: None,
                 cwd: None,
-                skip_cache: false,
                 cli_client_id: client_id,
                 plugin_and_client_id: Some((plugin_id, client_id)),
                 notification_end: None,
@@ -1486,7 +1476,6 @@ impl Screen {
             content,
             None,
             None,
-            false,
             Some(true),
             Some(coordinates),
             None,

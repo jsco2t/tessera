@@ -327,42 +327,18 @@ impl TesseraPlugin for State {
             .get("attention_fixture")
             .map(|v| v == "true")
             .unwrap_or(false);
-        let mut permissions = vec![
-            PermissionType::ChangeApplicationState,
-            PermissionType::ReadApplicationState,
-            PermissionType::ReadApplicationState,
-            PermissionType::ChangeApplicationState,
-            PermissionType::OpenFiles,
-            PermissionType::RunCommands,
-            PermissionType::OpenTerminalsOrPlugins,
-            PermissionType::WriteToStdin,
-            PermissionType::WebAccess,
-            PermissionType::ReadCliPipes,
-            PermissionType::MessageAndLaunchOtherPlugins,
-            PermissionType::Reconfigure,
-            PermissionType::WriteToClipboard,
-            PermissionType::RunActionsAsUser,
-            PermissionType::ReadSessionEnvironmentVariables,
-        ];
         let live_view_fixture = configuration
             .get("live_view_fixture")
             .map(|v| v == "true")
             .unwrap_or(false);
-        if attention_fixture || live_view_fixture {
-            permissions.push(PermissionType::ReadPaneContents);
-        }
         let diagnostics_fixture = configuration
             .get("diagnostics_fixture")
             .map(|v| v == "true")
             .unwrap_or(false);
-        if diagnostics_fixture {
-            permissions.push(PermissionType::ReadDiagnostics);
-        }
         let trace_fixture = configuration
             .get("trace_fixture")
             .map(|v| v == "true")
             .unwrap_or(false);
-        request_permission(&permissions);
         let should_subscribe_initial_keybinds = configuration
             .get("subscribe_initial_keybinds")
             .map(|v| v == "true")

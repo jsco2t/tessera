@@ -19386,39 +19386,6 @@ fn a_clipboard_notice_cannot_first_render_after_expiry() {
     assert!(snapshot.contains("underneath"), "{snapshot}");
 }
 
-#[test]
-fn a_held_back_popup_asking_for_permissions_is_shown() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut tab, _plugin_receiver) =
-        create_new_tab_with_plugin_receiver(size, ModeInfo::default());
-    tab.open_popup(
-        client_id,
-        42,
-        crate::tab::PopupGeometry {
-            placement: crate::tab::PopupPlacement::At(Position::new(3, 3)),
-            size: tessera_utils::pane_size::Size { cols: 60, rows: 8 },
-        },
-        crate::tab::PopupBehavior::prompt(),
-        None,
-        String::from("prompt"),
-    )
-    .unwrap();
-    tab.hold_back_popup(42, None);
-    tab.request_plugin_permissions(
-        42,
-        Some(tessera_utils::data::PluginPermission::new(
-            "my-plugin".to_owned(),
-            vec![tessera_utils::data::PermissionType::ReadApplicationState],
-        )),
-    );
-    let snapshot = render_snapshot_for_client(&mut tab, client_id, size);
-    assert!(snapshot.contains("asks permission to"), "{}", snapshot);
-}
-
 fn render_snapshot_for_client(tab: &mut Tab, client_id: ClientId, size: Size) -> String {
     let mut output = Output::default();
     tab.render(&mut output, None).unwrap();
@@ -19487,196 +19454,67 @@ fn a_prompt_popup_opened_above_an_information_popup_leaves_both_visible() {
     assert!(snapshot.contains("INFO-TEXT"), "{}", snapshot);
 }
 
-fn keys_sent_to_plugin(
-    plugin_receiver: &Receiver<(PluginInstruction, ErrorContext)>,
-    plugin_id: u32,
-) -> (
-    Vec<tessera_utils::data::KeyWithModifier>,
-    Vec<tessera_utils::data::PermissionStatus>,
-) {
-    let mut keys = vec![];
-    let mut permission_results = vec![];
-    while let Ok((instruction, _)) = plugin_receiver.try_recv() {
-        match instruction {
-            PluginInstruction::Update(updates) => {
-                for (pid, _, event) in updates {
-                    if let tessera_utils::data::Event::Key(key) = event {
-                        if pid == Some(plugin_id) {
-                            keys.push(key);
-                        }
-                    }
-                }
-            },
-            PluginInstruction::PermissionRequestResult(pid, Some(1), permissions, status, None)
-                if pid == plugin_id
-                    && permissions
-                        == vec![tessera_utils::data::PermissionType::ReadApplicationState] =>
-            {
-                permission_results.push(status);
-            },
-            _ => {},
-        }
+#[test]
+fn a_native_prompt_popup_receives_answer_keys_and_fragmented_pasted_text() {
+    use crate::panes::terminal_pane::{BRACKETED_PASTE_BEGIN, BRACKETED_PASTE_END};
+
+    let size = Size {
+        cols: 121,
+        rows: 20,
+    };
+    let client_id = 1;
+    let (mut tab, plugin_receiver) = create_new_tab_with_plugin_receiver(size, ModeInfo::default());
+    open_test_prompt_popup(&mut tab, client_id, 42, 3);
+    let key =
+        |c: char| tessera_utils::data::KeyWithModifier::new(tessera_utils::data::BareKey::Char(c));
+    for answer in ['y', 'n'] {
+        assert!(tab.send_key_to_popup(client_id, key(answer), vec![answer as u8], false));
     }
-    (keys, permission_results)
-}
-
-#[test]
-fn a_popup_plugin_shows_its_permission_request_and_takes_the_answer() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut tab, plugin_receiver) = create_new_tab_with_plugin_receiver(size, ModeInfo::default());
-    tab.open_popup(
-        client_id,
-        42,
-        crate::tab::PopupGeometry {
-            placement: crate::tab::PopupPlacement::At(Position::new(3, 3)),
-            size: tessera_utils::pane_size::Size { cols: 60, rows: 8 },
-        },
-        crate::tab::PopupBehavior::prompt(),
-        None,
-        String::from("prompt"),
-    )
-    .unwrap();
-    assert!(tab.has_plugin(42));
-    tab.request_plugin_permissions(
-        42,
-        Some(tessera_utils::data::PluginPermission::new(
-            "my-plugin".to_owned(),
-            vec![tessera_utils::data::PermissionType::ReadApplicationState],
-        )),
-    );
-    let snapshot = render_snapshot_for_client(&mut tab, client_id, size);
-    assert!(snapshot.contains("asks permission to"), "{}", snapshot);
-    assert!(snapshot.contains("Allow?"), "{}", snapshot);
-    keys_sent_to_plugin(&plugin_receiver, 42);
-
-    let key =
-        |c: char| tessera_utils::data::KeyWithModifier::new(tessera_utils::data::BareKey::Char(c));
-    assert!(tab.send_key_to_popup(client_id, key('x'), vec![b'x'], false));
-    let (keys, results) = keys_sent_to_plugin(&plugin_receiver, 42);
-    assert!(keys.is_empty());
-    assert!(results.is_empty());
-
-    assert!(tab.send_key_to_popup(client_id, key('y'), vec![b'y'], false));
-    let (keys, results) = keys_sent_to_plugin(&plugin_receiver, 42);
-    assert!(keys.is_empty());
-    assert_eq!(results.len(), 1);
-    assert!(matches!(
-        results[0],
-        tessera_utils::data::PermissionStatus::Granted
-    ));
-    let snapshot = render_snapshot_for_client(&mut tab, client_id, size);
-    assert!(!snapshot.contains("Allow?"), "{}", snapshot);
-
-    assert!(tab.send_key_to_popup(client_id, key('a'), vec![b'a'], false));
-    let (keys, _) = keys_sent_to_plugin(&plugin_receiver, 42);
-    assert_eq!(keys, vec![key('a')]);
-}
-
-fn ask_popup_for_read_permission(tab: &mut Tab, plugin_id: u32) {
-    tab.request_plugin_permissions(
-        plugin_id,
-        Some(tessera_utils::data::PluginPermission::new(
-            "my-plugin".to_owned(),
-            vec![tessera_utils::data::PermissionType::ReadApplicationState],
-        )),
-    );
-}
-
-#[test]
-fn an_unfocused_popup_takes_focus_while_it_asks_for_permissions() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut tab, plugin_receiver) = create_new_tab_with_plugin_receiver(size, ModeInfo::default());
-    open_test_prompt_popup(&mut tab, client_id, 42, 8);
-    open_test_info_popup(
-        &mut tab,
-        client_id,
-        50,
-        tessera_utils::data::PopupCorner::TopRight,
-        4,
+    for fragment in [
+        BRACKETED_PASTE_BEGIN,
+        b"yes ",
+        "\u{754c}".as_bytes(),
+        b"\nno",
+        BRACKETED_PASTE_END,
+    ] {
+        assert!(tab.send_key_to_popup(client_id, None, fragment.to_vec(), false));
+    }
+    let input_events: Vec<_> = plugin_receiver
+        .try_iter()
+        .filter_map(|(instruction, _)| match instruction {
+            PluginInstruction::Update(updates) => Some(updates),
+            _ => None,
+        })
+        .flatten()
+        .filter(|(_, _, event)| {
+            matches!(
+                event,
+                tessera_utils::data::Event::Key(_) | tessera_utils::data::Event::PastedText(_)
+            )
+        })
+        .collect();
+    assert_eq!(
+        input_events,
+        vec![
+            (
+                Some(42),
+                Some(client_id),
+                tessera_utils::data::Event::Key(key('y'))
+            ),
+            (
+                Some(42),
+                Some(client_id),
+                tessera_utils::data::Event::Key(key('n'))
+            ),
+            (
+                Some(42),
+                Some(client_id),
+                tessera_utils::data::Event::PastedText("yes \u{754c}\nno".to_owned())
+            ),
+        ],
     );
     assert_eq!(tab.popup_plugin_id(client_id), Some(42));
-    ask_popup_for_read_permission(&mut tab, 50);
-    assert_eq!(tab.popup_plugin_id(client_id), Some(50));
-    keys_sent_to_plugin(&plugin_receiver, 50);
-    let key =
-        |c: char| tessera_utils::data::KeyWithModifier::new(tessera_utils::data::BareKey::Char(c));
-    assert!(tab.send_key_to_popup(client_id, key('y'), vec![b'y'], false));
-    let (_, results) = keys_sent_to_plugin(&plugin_receiver, 50);
-    assert_eq!(results.len(), 1);
-    assert_eq!(tab.popup_plugin_id(client_id), Some(42));
-    assert_eq!(tab.unfocused_popup_plugin_ids(client_id), vec![50]);
-}
-
-#[test]
-fn dismissing_info_popups_keeps_a_popup_asking_for_permissions() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut tab, plugin_receiver) = create_new_tab_with_plugin_receiver(size, ModeInfo::default());
-    open_test_info_popup(
-        &mut tab,
-        client_id,
-        50,
-        tessera_utils::data::PopupCorner::TopRight,
-        4,
-    );
-    ask_popup_for_read_permission(&mut tab, 50);
-    assert!(tab.close_info_popups(client_id).is_empty());
-    assert_eq!(tab.popup_plugin_id(client_id), Some(50));
-    keys_sent_to_plugin(&plugin_receiver, 50);
-    let key =
-        |c: char| tessera_utils::data::KeyWithModifier::new(tessera_utils::data::BareKey::Char(c));
-    assert!(tab.send_key_to_popup(client_id, key('y'), vec![b'y'], false));
-    assert_eq!(tab.close_info_popups(client_id), vec![50]);
-}
-
-#[test]
-fn a_popup_set_to_close_blocks_outside_clicks_while_it_asks_for_permissions() {
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let client_id = 1;
-    let (mut tab, plugin_receiver) = create_new_tab_with_plugin_receiver(size, ModeInfo::default());
-    tab.open_popup(
-        client_id,
-        42,
-        crate::tab::PopupGeometry {
-            placement: crate::tab::PopupPlacement::At(Position::new(3, 3)),
-            size: tessera_utils::pane_size::Size { cols: 60, rows: 8 },
-        },
-        crate::tab::PopupBehavior::prompt()
-            .on_outside_click(tessera_utils::data::OutsideClick::Close),
-        None,
-        String::from("prompt"),
-    )
-    .unwrap();
-    ask_popup_for_read_permission(&mut tab, 42);
-    let outside = MouseEvent::new_left_press_event(Position::new(15, 100));
-    assert_eq!(
-        tab.handle_popup_mouse_event(&outside, client_id),
-        Some(crate::tab::PopupMouseOutcome::Consumed)
-    );
-    keys_sent_to_plugin(&plugin_receiver, 42);
-    let key =
-        |c: char| tessera_utils::data::KeyWithModifier::new(tessera_utils::data::BareKey::Char(c));
-    assert!(tab.send_key_to_popup(client_id, key('n'), vec![b'n'], false));
-    let (_, results) = keys_sent_to_plugin(&plugin_receiver, 42);
-    assert_eq!(results.len(), 1);
-    assert_eq!(
-        tab.handle_popup_mouse_event(&outside, client_id),
-        Some(crate::tab::PopupMouseOutcome::CloseRequested)
-    );
+    assert_eq!(tab.get_active_pane_id(client_id), Some(PaneId::Terminal(1)));
 }
 
 fn center_of_pane(tab: &Tab, pane_id: PaneId) -> Position {

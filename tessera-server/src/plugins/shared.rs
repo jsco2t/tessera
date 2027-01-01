@@ -2,9 +2,8 @@ use super::PluginId;
 use crate::background_jobs::BackgroundJob;
 use crate::plugins::api_trace::CallKind;
 use crate::plugins::native_bridge::{
-    check_event_permission, handle_plugin_loading_failure, handle_plugin_successful_loading,
-    show_plugin_crash, subscription_event_type, took_reported_panic, LoadingContext,
-    PluginRenderAsset,
+    handle_plugin_loading_failure, handle_plugin_successful_loading, show_plugin_crash,
+    subscription_event_type, took_reported_panic, LoadingContext, PluginRenderAsset,
 };
 use crate::plugins::pipes::{pipes_to_block_or_unblock, PipeStateChange};
 use crate::plugins::plugin_loader::PluginLoader;
@@ -20,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use tessera_utils::components::Callback;
 use tessera_utils::data::KeybindsVec;
 use tessera_utils::data::{
-    Event, EventContext, EventType, PermissionStatus, PipeMessage, PipeSource, RenderResponse, Slot,
+    Event, EventContext, EventType, PipeMessage, PipeSource, RenderResponse, Slot,
 };
 use tessera_utils::errors::prelude::*;
 use tessera_utils::input::command::TerminalAction;
@@ -388,22 +387,6 @@ pub fn apply_events_job(
                     .insert(key, (event.clone(), keybinds.clone()));
             }
         }
-        match check_event_permission(running_plugin.context.env(), &event) {
-            (PermissionStatus::Granted, _) => {},
-            (PermissionStatus::Denied, permission) => {
-                log::error!(
-                    "Shared plugin '{}' permission '{}' is not allowed - Event '{:?}' denied",
-                    instance_id,
-                    permission
-                        .map(|p| p.to_string())
-                        .unwrap_or("UNKNOWN".to_owned()),
-                    event_type
-                );
-                continue;
-            },
-        }
-        let mut event = event.clone();
-        super::native_bridge::redact_event_for_plugin(running_plugin.context.env(), &mut event);
         let traced_update = counter
             .as_ref()
             .map(|counter| counter.start_call(instance_id, CallKind::Update));
@@ -735,7 +718,6 @@ pub fn start_instance_job(
     connected_clients: Arc<Mutex<Vec<ClientId>>>,
 
     loading_context: LoadingContext,
-    skip_cache: bool,
     instance_id: PluginId,
     initial_slots: BTreeMap<PluginId, SharedSlot>,
 ) {
@@ -764,7 +746,6 @@ pub fn start_instance_job(
     let started = {
         let mut plugin_map = plugin_map.lock().unwrap();
         PluginLoader::new(
-            skip_cache,
             loading_context,
             senders.clone(),
             &mut plugin_map,

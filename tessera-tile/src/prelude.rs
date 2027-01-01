@@ -35,4 +35,4 @@ pub use tessera_utils::session_history::SwitchContext;
 pub use tessera_utils::session_history::{SessionArrival, SessionHistoryInfo};
 pub use tessera_utils::ssh_command::{discovered_ssh_command, ssh_command};
 
-pub use tessera_utils::worktrees::WorktreeSession;
+pub use tessera_utils::worktrees::{WorktreeSession, WorktreeState};

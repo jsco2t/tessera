@@ -378,13 +378,11 @@ impl UiSpan {
     }
 }
 
-#[allow(dead_code)] // in the future this will be moved to be its own component
 #[derive(Debug, Default)]
 pub enum SpanStyle {
     #[default]
     None,
     Bold,
-    Foreground(PaletteColor),
     ForegroundBold(PaletteColor),
 }
 
@@ -393,14 +391,6 @@ impl SpanStyle {
         match self {
             SpanStyle::None => to_style.to_owned(),
             SpanStyle::Bold => format!("\u{1b}[1m{}\u{1b}[22m", to_style),
-            SpanStyle::Foreground(color) => match color {
-                PaletteColor::EightBit(byte) => {
-                    format!("\u{1b}[38;5;{byte}m{}\u{1b}[39m", to_style)
-                },
-                PaletteColor::Rgb((r, g, b)) => {
-                    format!("\u{1b}[38;2;{};{};{}m{}\u{1b}[39m", r, g, b, to_style)
-                },
-            },
             SpanStyle::ForegroundBold(color) => match color {
                 PaletteColor::EightBit(byte) => {
                     format!("\u{1b}[38;5;{byte};1m{}\u{1b}[39;22m", to_style)

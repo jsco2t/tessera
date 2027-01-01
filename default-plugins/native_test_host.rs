@@ -11,6 +11,15 @@ impl Host for TestHost {
             commands.lock().unwrap().push(command.clone());
         }
         match command {
+            PluginCommand::GetSessionList => {
+                HostResponse::SessionList(Err("No inventory response was scripted".into()))
+            },
+            PluginCommand::GetFocusedPaneInfo => {
+                HostResponse::FocusedPane(Err("No focus response was scripted".into()))
+            },
+            PluginCommand::CreateWorktreeSessionInBackground { .. } => {
+                HostResponse::WorktreeCreation(Err("No checkout response was scripted".into()))
+            },
             PluginCommand::ListRelatedWorktreeSessions
             | PluginCommand::ListRelatedWorktreeRecords
             | PluginCommand::ListWorktreeSessions => HostResponse::Worktrees(Ok(vec![])),

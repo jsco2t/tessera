@@ -42,8 +42,8 @@ use tessera_utils::{
     data::{
         bar_role_label, ClientInfo, CommandOrPlugin, Event, EventType, FloatingPaneCoordinates,
         InputMode, KeybindPresetInfo, KeybindPresetWithError, LayoutInfo, LayoutWithError,
-        MessageToPlugin, OutsideClick, PermissionStatus, PermissionType, PipeMessage,
-        PipePopupPlacement, PipeSource, PluginKeyRouting, SettingKey,
+        MessageToPlugin, OutsideClick, PermissionStatus, PipeMessage, PipePopupPlacement,
+        PipeSource, PluginKeyRouting, SettingKey,
     },
     errors::{prelude::*, ContextType, PluginContext},
     input::{
@@ -87,7 +87,6 @@ pub enum PluginInstruction {
         Size,
         Option<PathBuf>,  // cwd
         Option<PluginId>, // the focused plugin id if relevant
-        bool,             // skip cache
         Option<bool>,     // should focus plugin
         Option<FloatingPaneCoordinates>,
         Option<NotificationEnd>, // completion signal
@@ -132,7 +131,6 @@ pub enum PluginInstruction {
     ),
     ApplyCachedEvents {
         plugin_ids: Vec<PluginId>,
-        done_receiving_permissions: bool,
     },
     ApplyCachedWorkerMessages(PluginId),
     PostMessagesToPluginWorker(
@@ -151,13 +149,7 @@ pub enum PluginInstruction {
         String, // serialized payload
     ),
     PluginSubscribedToEvents(PluginId, ClientId, HashSet<EventType>),
-    PermissionRequestResult(
-        PluginId,
-        Option<ClientId>,
-        Vec<PermissionType>,
-        PermissionStatus,
-        Option<PathBuf>,
-    ),
+    PermissionRequestResult(PluginId, Option<ClientId>),
     DumpLayout(SessionLayoutMetadata, ClientId, Option<NotificationEnd>),
     ListClientsMetadata(SessionLayoutMetadata, ClientId, Option<NotificationEnd>),
     DumpLayoutToPlugin {
@@ -177,7 +169,6 @@ pub enum PluginInstruction {
         pane_id_to_replace: Option<PaneId>,
         pane_title: Option<String>,
         cwd: Option<PathBuf>,
-        skip_cache: bool,
         cli_client_id: ClientId,
         caller_pane_id: Option<PaneId>,
         popup: Option<PipePopupPlacement>,
@@ -220,13 +211,9 @@ pub enum PluginInstruction {
         pane_id_to_replace: Option<PaneId>,
         pane_title: Option<String>,
         cwd: Option<PathBuf>,
-        skip_cache: bool,
         cli_client_id: ClientId,
         plugin_and_client_id: Option<(u32, ClientId)>,
         notification_end: Option<NotificationEnd>,
-    },
-    CachePluginEvents {
-        plugin_id: PluginId,
     },
     MessageFromPlugin {
         source_plugin_id: u32,
@@ -375,7 +362,6 @@ impl From<&PluginInstruction> for PluginContext {
             PluginInstruction::PromptReplied { .. } => PluginContext::PromptReplied,
             PluginInstruction::PromptPopupFailed { .. } => PluginContext::PromptPopupFailed,
             PluginInstruction::WithdrawPrompt(..) => PluginContext::WithdrawPrompt,
-            PluginInstruction::CachePluginEvents { .. } => PluginContext::CachePluginEvents,
             PluginInstruction::MessageFromPlugin { .. } => PluginContext::MessageFromPlugin,
             PluginInstruction::UnblockCliPipes { .. } => PluginContext::UnblockCliPipes,
             PluginInstruction::WatchFilesystem => PluginContext::WatchFilesystem,
@@ -512,7 +498,6 @@ pub(crate) fn plugin_thread_main(
                 size,
                 cwd,
                 focused_plugin_id,
-                skip_cache,
                 should_focus_plugin,
                 floating_pane_coordinates,
                 mut completion_tx,
@@ -540,7 +525,6 @@ pub(crate) fn plugin_thread_main(
                         tab_index,
                         size,
                         cwd: cwd.clone(),
-                        skip_cache,
                     },
                     Some(client_id),
                 ) {
@@ -597,7 +581,6 @@ pub(crate) fn plugin_thread_main(
                     ))
                     .ok()
                 });
-                let skip_cache = false;
                 let location = run_plugin_or_alias.location_string();
                 let routing = if behavior.capture_all_keys {
                     PluginKeyRouting::CapturingPopup
@@ -610,7 +593,6 @@ pub(crate) fn plugin_thread_main(
                         tab_index: Some(tab_index),
                         size,
                         cwd: None,
-                        skip_cache,
                     },
                     Some(client_id),
                     routing,
@@ -755,7 +737,6 @@ pub(crate) fn plugin_thread_main(
                                     );
                                     // we intentionally do not provide the client_id here because it belongs to
                                     // the cli who spawned the command and is not an existing client_id
-                                    let skip_cache = true; // when reloading we always skip cache
                                     let start_suppressed = false;
                                     match native_bridge.load_plugin(
                                         &Some(run_plugin),
@@ -763,7 +744,6 @@ pub(crate) fn plugin_thread_main(
                                             tab_index: Some(tab_index),
                                             size,
                                             cwd: None,
-                                            skip_cache,
                                         },
                                         None,
                                     ) {
@@ -909,14 +889,12 @@ pub(crate) fn plugin_thread_main(
                         let cwd = run_plugin_or_alias
                             .get_initial_cwd()
                             .or_else(|| cwd.clone());
-                        let skip_cache = false;
                         match native_bridge.load_plugin(
                             &run_plugin,
                             crate::plugins::native_bridge::PluginLoadOptions {
                                 tab_index: Some(tab_id),
                                 size,
                                 cwd,
-                                skip_cache,
                             },
                             Some(client_id),
                         ) {
@@ -1007,7 +985,6 @@ pub(crate) fn plugin_thread_main(
                         if let Some(Run::Plugin(run_plugin_or_alias)) = run_instruction {
                             let run_plugin = run_plugin_or_alias.get_run_plugin();
                             let cwd = run_plugin_or_alias.get_initial_cwd();
-                            let skip_cache = false;
 
                             match native_bridge.load_plugin(
                                 &run_plugin,
@@ -1015,7 +992,6 @@ pub(crate) fn plugin_thread_main(
                                     tab_index: Some(target.tab_id),
                                     size,
                                     cwd,
-                                    skip_cache,
                                 },
                                 Some(client_id),
                             ) {
@@ -1051,15 +1027,8 @@ pub(crate) fn plugin_thread_main(
                     completion_tx,
                 )));
             },
-            PluginInstruction::ApplyCachedEvents {
-                plugin_ids,
-                done_receiving_permissions,
-            } => {
-                native_bridge.apply_cached_events(
-                    plugin_ids,
-                    done_receiving_permissions,
-                    shutdown_send.clone(),
-                )?;
+            PluginInstruction::ApplyCachedEvents { plugin_ids } => {
+                native_bridge.apply_cached_events(plugin_ids, shutdown_send.clone())?;
             },
             PluginInstruction::ApplyCachedWorkerMessages(plugin_id) => {
                 native_bridge.apply_cached_worker_messages(plugin_id)?;
@@ -1126,35 +1095,16 @@ pub(crate) fn plugin_thread_main(
                         .send_to_screen(ScreenInstruction::ClearHintTextCache);
                 }
             },
-            PluginInstruction::PermissionRequestResult(
-                plugin_id,
-                client_id,
-                permissions,
-                status,
-                cache_path,
-            ) => {
-                if let Err(e) = native_bridge.cache_plugin_permissions(
-                    plugin_id,
-                    client_id,
-                    permissions,
-                    status,
-                    cache_path,
-                ) {
-                    log::error!("{}", e);
-                }
-
-                let updates = vec![(
-                    Some(plugin_id),
-                    client_id,
-                    Event::PermissionRequestResult(status),
-                )];
-                native_bridge.update_plugins(updates, shutdown_send.clone())?;
-                let done_receiving_permissions = true;
-                native_bridge.apply_cached_events(
-                    vec![plugin_id],
-                    done_receiving_permissions,
+            PluginInstruction::PermissionRequestResult(plugin_id, client_id) => {
+                native_bridge.update_plugins(
+                    vec![(
+                        Some(plugin_id),
+                        client_id,
+                        Event::PermissionRequestResult(PermissionStatus::Granted),
+                    )],
                     shutdown_send.clone(),
                 )?;
+                native_bridge.apply_cached_events(vec![plugin_id], shutdown_send.clone())?;
             },
             PluginInstruction::DumpLayout(
                 mut session_layout_metadata,
@@ -1330,7 +1280,6 @@ pub(crate) fn plugin_thread_main(
                 pane_id_to_replace,
                 pane_title,
                 cwd,
-                skip_cache,
                 cli_client_id,
                 caller_pane_id,
                 popup,
@@ -1415,7 +1364,6 @@ pub(crate) fn plugin_thread_main(
                                 plugin_url: &plugin_url,
                                 configuration: &configuration,
                                 cwd: &cwd,
-                                skip_cache,
                                 should_float,
                                 pane_id_to_replace: &pane_id_to_replace,
                                 pane_title: &pane_title,
@@ -1539,7 +1487,6 @@ pub(crate) fn plugin_thread_main(
                 pane_id_to_replace,
                 pane_title,
                 cwd,
-                skip_cache,
                 cli_client_id,
                 plugin_and_client_id,
                 notification_end,
@@ -1564,7 +1511,6 @@ pub(crate) fn plugin_thread_main(
                                     plugin_url: &plugin_url,
                                     configuration: &configuration,
                                     cwd: &cwd,
-                                    skip_cache,
                                     should_float,
                                     pane_id_to_replace: &pane_id_to_replace,
                                     pane_title: &pane_title,
@@ -1602,19 +1548,11 @@ pub(crate) fn plugin_thread_main(
                     notification_end,
                 )?;
             },
-            PluginInstruction::CachePluginEvents { plugin_id } => {
-                native_bridge.cache_plugin_events(plugin_id);
-            },
             PluginInstruction::MessageFromPlugin {
                 source_plugin_id,
                 message,
             } => {
                 let mut pipe_messages = vec![];
-                let skip_cache = message
-                    .new_plugin_args
-                    .as_ref()
-                    .map(|n| n.skip_cache)
-                    .unwrap_or(false);
                 let should_float = message
                     .new_plugin_args
                     .as_ref()
@@ -1638,7 +1576,6 @@ pub(crate) fn plugin_thread_main(
                                 plugin_url: &plugin_url,
                                 configuration: &Some(message.plugin_config),
                                 cwd: &None,
-                                skip_cache,
                                 should_float,
                                 pane_id_to_replace: &pane_id_to_replace.map(|p| p.into()),
                                 pane_title: &pane_title,
@@ -2000,7 +1937,6 @@ fn pipe_to_specific_plugins(
         plugin_url,
         configuration,
         cwd,
-        skip_cache,
         should_float,
         pane_id_to_replace,
         pane_title,
@@ -2052,7 +1988,6 @@ fn pipe_to_specific_plugins(
                 run_plugin_or_alias,
                 size,
                 initial_cwd.or_else(|| cwd.clone()),
-                skip_cache,
                 crate::plugins::native_bridge::PluginPanePlacement {
                     should_float,
                     should_be_open_in_place: pane_id_to_replace.is_some(),
@@ -2097,7 +2032,6 @@ fn load_background_plugin(
     let cwd = run_plugin_or_alias.get_initial_cwd();
     let run_plugin = run_plugin_or_alias.get_run_plugin();
     let size = Size::default();
-    let skip_cache = false;
     let is_background = true;
     match native_bridge.load_plugin_with_kind(
         &run_plugin,
@@ -2105,7 +2039,6 @@ fn load_background_plugin(
             tab_index: None,
             size,
             cwd: cwd.clone(),
-            skip_cache,
         },
         Some(client_id),
         is_background,
@@ -2159,7 +2092,6 @@ pub struct PluginPipeTarget<'a> {
     pub plugin_url: &'a str,
     pub configuration: &'a Option<BTreeMap<String, String>>,
     pub cwd: &'a Option<PathBuf>,
-    pub skip_cache: bool,
     pub should_float: bool,
     pub pane_id_to_replace: &'a Option<PaneId>,
     pub pane_title: &'a Option<String>,

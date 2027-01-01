@@ -16810,7 +16810,7 @@ fn switching_tabs_moves_information_popups_along_and_closes_focused_ones() {
 }
 
 #[test]
-fn switching_tabs_moves_a_popup_asking_for_permissions_along_with_its_focus() {
+fn switching_tabs_closes_a_focused_native_popup_and_releases_its_focus() {
     let size = Size {
         cols: 121,
         rows: 20,
@@ -16842,25 +16842,15 @@ fn switching_tabs_moves_a_popup_asking_for_permissions_along_with_its_focus() {
                 ),
                 size: tessera_utils::pane_size::Size { cols: 20, rows: 3 },
             },
-            crate::tab::PopupBehavior::info(),
+            crate::tab::PopupBehavior::prompt(),
         )
         .unwrap();
-    screen
-        .get_active_tab_mut(client_id)
-        .unwrap()
-        .request_plugin_permissions(
-            50,
-            Some(tessera_utils::data::PluginPermission::new(
-                "my-plugin".to_owned(),
-                vec![tessera_utils::data::PermissionType::ReadApplicationState],
-            )),
-        );
     screen.switch_tab_prev(None, true, client_id).unwrap();
     let new_tab = screen.get_active_tab(client_id).unwrap();
     assert_ne!(new_tab.id, first_tab_id);
-    assert_eq!(new_tab.popup_plugin_ids_for_client(client_id), vec![50]);
-    assert!(new_tab.has_focused_popup_for_client(client_id));
-    assert!(!plugin_receiver
+    assert!(new_tab.popup_plugin_ids_for_client(client_id).is_empty());
+    assert!(!new_tab.has_focused_popup_for_client(client_id));
+    assert!(plugin_receiver
         .try_iter()
         .any(|(instruction, _)| matches!(instruction, PluginInstruction::Unload(_))));
 }
@@ -17355,7 +17345,7 @@ fn a_plugin_prompt_honours_an_explicit_pane_and_a_notice_takes_no_anchor() {
 }
 
 #[test]
-fn a_popup_asking_for_permissions_reports_its_focus_to_the_server() {
+fn native_popup_focus_reports_follow_explicit_focus_and_pasted_input() {
     use crate::panes::terminal_pane::{BRACKETED_PASTE_BEGIN, BRACKETED_PASTE_END};
 
     let client_id = 1;
@@ -17395,17 +17385,7 @@ fn a_popup_asking_for_permissions_reports_its_focus_to_the_server() {
             .collect()
     };
     focus_reports();
-    screen
-        .get_active_tab_mut(client_id)
-        .unwrap()
-        .request_plugin_permissions(
-            42,
-            Some(tessera_utils::data::PluginPermission::new(
-                "my-plugin".to_owned(),
-                vec![tessera_utils::data::PermissionType::ReadApplicationState],
-            )),
-        );
-    screen.report_popup_state_for_plugin(42);
+    screen.set_popup_focused(42, true);
     assert_eq!(focus_reports(), vec![true]);
     for fragment in [BRACKETED_PASTE_BEGIN, b"y", BRACKETED_PASTE_END] {
         screen
@@ -17417,10 +17397,9 @@ fn a_popup_asking_for_permissions_reports_its_focus_to_the_server() {
             .get_active_tab(client_id)
             .unwrap()
             .has_focused_popup_for_client(client_id),
-        "pasted text must leave the permission prompt open"
+        "pasted text must preserve the native popup focus"
     );
-    let key = tessera_utils::data::KeyWithModifier::new(tessera_utils::data::BareKey::Char('y'));
-    assert!(screen.send_key_to_popup(client_id, key, vec![b'y'], false));
+    screen.set_popup_focused(42, false);
     assert_eq!(focus_reports(), vec![false]);
 }
 
@@ -18337,7 +18316,6 @@ fn f9_opens_the_session_manager_as_a_floating_pane_at_its_final_size() {
                 _,
                 _,
                 run_plugin_or_alias,
-                _,
                 _,
                 _,
                 _,

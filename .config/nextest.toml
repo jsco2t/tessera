@@ -14,3 +14,8 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = 'binary(sidebar) & test(=sidebar_startup_and_navigation_latency)'
 threads-required = "num-test-threads"
+
+# These wall-clock navigation budgets need the same isolation as startup latency.
+[[profile.default.overrides]]
+filter = 'binary(sidebar_dynamic) & (test(=working_animation_keeps_large_tree_navigation_below_fifty_ms_p95) + test(=background_animation_stays_responsive_after_switch_tabs_and_client_reattachment))'
+threads-required = "num-test-threads"

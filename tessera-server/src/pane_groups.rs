@@ -144,7 +144,6 @@ impl PaneGroups {
             let should_float = Some(true);
             let should_be_opened_in_place = false;
             let pane_title = None;
-            let skip_cache = false;
             let cwd = None;
             let should_focus_plugin = Some(false);
             let width_30_percent = (screen_size.cols as f64 * 0.3) as usize;
@@ -171,7 +170,6 @@ impl PaneGroups {
                 None,
                 *client_id,
                 size,
-                skip_cache,
                 cwd,
                 should_focus_plugin,
                 Some(floating_pane_coordinates),

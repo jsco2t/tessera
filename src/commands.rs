@@ -891,7 +891,8 @@ pub(crate) fn remote_command(command: tessera_utils::cli::RemoteCli) {
         }),
         RemoteCli::Remove { alias } => ssh::remove_remote(&alias).and_then(|removed| {
             if removed {
-                Ok(println!("Removed SSH remote {alias}"))
+                println!("Removed SSH remote {alias}");
+                Ok(())
             } else {
                 Err(ssh::SshError::Invalid(format!(
                     "Unknown SSH remote '{alias}'."

@@ -150,8 +150,7 @@ pub enum PtyInstruction {
         usize,          // tab index
         Option<PaneId>, // pane id to replace if this is to be opened "in-place"
         ClientId,
-        Size,
-        bool,            // skip cache
+        Size,            // pane size
         Option<PathBuf>, // if Some, will not fill cwd but just forward the message
         Option<bool>,    // should focus plugin
         Option<FloatingPaneCoordinates>,
@@ -933,7 +932,6 @@ pub(crate) fn pty_thread_main(
                 pane_id_to_replace,
                 client_id,
                 size,
-                skip_cache,
                 cwd,
                 should_focus_plugin,
                 floating_pane_coordinates,
@@ -954,7 +952,6 @@ pub(crate) fn pty_thread_main(
                         tab_index,
                         client_id,
                         size,
-                        skip_cache,
                         cwd,
                     },
                     completion_tx,
@@ -2302,7 +2299,6 @@ impl Pty {
             tab_index,
             client_id,
             size,
-            skip_cache,
             cwd,
         } = context;
         let get_focused_cwd = || {
@@ -2350,7 +2346,6 @@ impl Pty {
             size,
             cwd,
             focused_plugin_id,
-            skip_cache,
             should_focus_plugin,
             floating_pane_coordinates,
             completion_tx,
@@ -2832,6 +2827,5 @@ pub struct PluginCwdContext {
     pub tab_index: usize,
     pub client_id: ClientId,
     pub size: Size,
-    pub skip_cache: bool,
     pub cwd: Option<PathBuf>,
 }

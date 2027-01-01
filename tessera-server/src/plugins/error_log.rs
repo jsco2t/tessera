@@ -18,7 +18,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tessera_utils::data::{CommandType, PermissionType};
 use tessera_utils::diagnostics::{PluginErrorKind, PluginErrorRecord};
-use tessera_utils::downloader::DownloaderError;
 use tessera_utils::errors::DETAILS_IN_LOG;
 
 use super::{PluginId, PluginInstruction};
@@ -390,23 +389,6 @@ impl std::fmt::Debug for FailureAbout {
 impl LoadFailure for FailureAbout {
     fn redacted_reason(&self) -> String {
         self.reason.to_string()
-    }
-}
-
-/// A failed download, by what went wrong but not where: the URL can hold
-/// credentials.
-impl LoadFailure for DownloaderError {
-    fn redacted_reason(&self) -> String {
-        let reason = match self {
-            DownloaderError::Request(error) => format!("download failed: {:?}", error.kind()),
-            DownloaderError::HttpError(_) => "download failed: HTTP error".to_string(),
-            DownloaderError::Io(error) | DownloaderError::StdIoError(error) => {
-                format!("download failed: {:?}", error.kind())
-            },
-            DownloaderError::NotFoundFileName(_) => "the URL names no file".to_string(),
-            DownloaderError::InvalidUrlBody(_) => "the download couldn't be read".to_string(),
-        };
-        format!("{reason}; {DETAILS_IN_LOG}")
     }
 }
 
@@ -805,16 +787,6 @@ mod tests {
         assert_eq!(
             format!("{unresolved:?}"),
             "Failed to resolve plugin: file:/home/me/secret.component"
-        );
-        let download = DownloaderError::NotFoundFileName("https://me:pw@x.y/".to_string());
-        assert!(!download.redacted_reason().contains("pw"));
-        let refused = DownloaderError::StdIoError(std::io::ErrorKind::ConnectionRefused.into());
-        assert!(
-            refused
-                .redacted_reason()
-                .starts_with("download failed: ConnectionRefused"),
-            "{}",
-            refused.redacted_reason()
         );
     }
 

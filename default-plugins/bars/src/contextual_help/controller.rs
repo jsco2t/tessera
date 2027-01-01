@@ -1988,14 +1988,32 @@ mod tests {
             context(1),
         );
         commands.lock().unwrap().clear();
-        state.sidebar.test_focused_clients.insert(1);
+        state.update(
+            Event::TabUpdate(vec![TabInfo {
+                active: true,
+                focused_pane: Some(PaneId::Plugin(30)),
+                viewport_rows: 23,
+                viewport_columns: 80,
+                ..Default::default()
+            }]),
+            context(1),
+        );
         state.update(mode(InputMode::Pane), context(1));
         assert!(!commands
             .lock()
             .unwrap()
             .iter()
             .any(|e| matches!(e, PluginCommand::OpenPluginPopup { .. })));
-        state.sidebar.test_focused_clients.remove(&1);
+        state.update(
+            Event::TabUpdate(vec![TabInfo {
+                active: true,
+                focused_pane: Some(PaneId::Terminal(7)),
+                viewport_rows: 23,
+                viewport_columns: 80,
+                ..Default::default()
+            }]),
+            context(1),
+        );
         state.update(mode(InputMode::Pane), context(1));
         assert!(commands
             .lock()

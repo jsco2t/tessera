@@ -988,10 +988,6 @@ pub struct Grid {
     scroll_region: (usize, usize),
     active_charset: CharsetIndex,
     preceding_char: Option<TerminalCharacter>,
-    #[allow(dead_code)]
-    terminal_emulator_colors: Rc<RefCell<Palette>>,
-    #[allow(dead_code)]
-    terminal_emulator_color_codes: Rc<RefCell<HashMap<usize, String>>>,
     pub(crate) output_buffer: OutputBuffer,
     title_stack: Vec<Option<String>>,
     character_cell_size: Rc<RefCell<Option<SizeInPixels>>>,
@@ -1362,8 +1358,8 @@ impl Grid {
         protocols: GridProtocols,
     ) -> Self {
         let GridResources {
-            terminal_emulator_colors,
-            terminal_emulator_color_codes,
+            terminal_emulator_colors: _,
+            terminal_emulator_color_codes: _,
             link_handler,
             character_cell_size,
             sixel_image_store,
@@ -1414,8 +1410,6 @@ impl Grid {
             clear_viewport_before_rendering: false,
             active_charset: Default::default(),
             pending_messages_to_pty: vec![],
-            terminal_emulator_colors,
-            terminal_emulator_color_codes,
             output_buffer: Default::default(),
             selection: Default::default(),
             title_stack: vec![],

@@ -12,6 +12,7 @@ use std::{
 
 use crate::{thread_bus::ThreadSenders, ClientId, SharedKeybinds};
 
+use tessera_utils::errors::prelude::*;
 use tessera_utils::{
     data::InputMode,
     data::{Event, EventType, RenderResponse, SlotKind},
@@ -19,7 +20,6 @@ use tessera_utils::{
     input::layout::{PluginUserConfiguration, RunPlugin, RunPluginLocation},
     input::plugins::PluginConfig,
 };
-use tessera_utils::{data::PermissionType, errors::prelude::*};
 use tokio::sync::mpsc::UnboundedSender;
 
 // the idea here is to provide atomicity when adding/removing plugins from the map (eg. when a new
@@ -238,23 +238,7 @@ impl PluginMap {
                 (running_plugin.clone(), subscriptions.clone())
             })
     }
-    pub fn get_running_plugin(
-        &self,
-        plugin_id: PluginId,
-        client_id: Option<ClientId>,
-    ) -> Option<Arc<Mutex<RunningPlugin>>> {
-        match client_id {
-            Some(client_id) => self
-                .plugin_assets
-                .get(&(plugin_id, client_id))
-                .map(|(running_plugin, _, _)| running_plugin.clone()),
-            None => self
-                .plugin_assets
-                .iter()
-                .find(|((p_id, _), _)| *p_id == plugin_id)
-                .map(|(_, (running_plugin, _, _))| running_plugin.clone()),
-        }
-    }
+
     pub fn worker_sender(
         &self,
         plugin_id: PluginId,
@@ -419,7 +403,6 @@ pub struct PluginEnv {
     pub response: std::cell::RefCell<tessera_utils::components::HostResponse>,
     pub plugin_id: PluginId,
     pub plugin: PluginConfig,
-    pub permissions: Arc<Mutex<Option<HashSet<PermissionType>>>>,
     pub senders: ThreadSenders,
     pub client_id: ClientId,
     #[allow(dead_code)]
@@ -476,12 +459,6 @@ pub struct SharedEnv {
 }
 
 impl SharedEnv {
-    pub fn first_pane_slot(&self) -> Option<PluginId> {
-        self.slots
-            .iter()
-            .find(|(_, slot)| slot.kind == SlotKind::Pane)
-            .map(|(id, _)| *id)
-    }
     pub fn pane_slot_ids(&self) -> Vec<PluginId> {
         self.slots
             .iter()
@@ -532,30 +509,11 @@ impl PluginEnv {
         format!("{} (ID {})", self.plugin.path.display(), self.plugin_id)
     }
 
-    pub fn set_permissions(&mut self, permissions: HashSet<PermissionType>) {
-        self.permissions.lock().unwrap().replace(permissions);
-    }
-
     /// This instance as a reader of the API trace: a shared plugin's one
     /// instance reads for every client.
     pub fn trace_reader(&self) -> TraceReader {
         let client_id = self.shared.is_none().then_some(self.client_id);
         (self.plugin_id, client_id)
-    }
-
-    /// Whether the plugin may read diagnostics and the API trace: it was
-    /// granted ReadDiagnostics, or it is built in.
-    pub fn may_read_diagnostics(&self) -> bool {
-        self.plugin.is_builtin()
-            || self
-                .permissions
-                .lock()
-                .map(|permissions| {
-                    permissions.as_ref().is_some_and(|permissions| {
-                        permissions.contains(&PermissionType::ReadDiagnostics)
-                    })
-                })
-                .unwrap_or(false)
     }
 }
 
@@ -773,7 +731,7 @@ mod native_lifetime_tests {
     #[test]
     fn retiring_during_a_host_call_discards_render_and_returns_host() {
         let (to_plugin, receiver) = channels::unbounded();
-        let mut env = crate::plugins::plugin_tests::plugin_env_with_permissions(&[]);
+        let mut env = crate::plugins::plugin_tests::native_plugin_env();
         env.plugin.location =
             RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new("bars"));
         env.senders.to_plugin = Some(SenderWithContext::new(to_plugin));

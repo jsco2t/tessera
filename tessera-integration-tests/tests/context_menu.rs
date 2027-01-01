@@ -184,18 +184,22 @@ fn choosing_rename_pane_renames_the_clicked_pane_and_not_the_focused_one() {
     right_click(&zellij, 10, 12);
     let grid_snapshot = wait_for_pane_menu(&zellij);
     click_menu_item(&zellij, &grid_snapshot, "Rename pane…");
-    zellij.wait_until("rename pane mode entered", |grid_snapshot| {
-        !grid_snapshot.contains(COMMON_MENU_MARKER) && grid_snapshot.contains("RENAME PANE")
+    zellij.wait_until("clicked pane rename dialog opened", |grid_snapshot| {
+        !grid_snapshot.contains(COMMON_MENU_MARKER)
+            && grid_snapshot.contains("Rename pane: Pane #1")
+            && grid_snapshot.contains("New pane name")
     });
+    for _ in "Pane #1".chars() {
+        zellij.send_stdin(b"\x7f");
+    }
     for character in "CLICKED".chars() {
         zellij.send_stdin(&keys::key(character));
     }
     zellij.send_stdin(&keys::ENTER);
 
-    // The tab bar can briefly repeat the rename draft in its global hint.
-    // Verify actual pane titles after their repaint, together with both pane bodies.
+    // Verify actual pane titles after the dialog closes and both pane bodies repaint.
     zellij.wait_until("only the clicked pane title is renamed", |grid_snapshot| {
-        !grid_snapshot.contains("RENAME PANE")
+        !grid_snapshot.contains("Rename pane:")
             && grid_snapshot.contains("LEFT-MARKER")
             && grid_snapshot.contains("RIGHT-MARKER")
             && pane_titles_on_row(grid_snapshot, frame_row)

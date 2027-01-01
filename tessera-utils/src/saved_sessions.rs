@@ -11,10 +11,10 @@ use std::{
 
 use crate::{
     consts::{is_internal_session_name, TESSERA_SESSION_INFO_CACHE_DIR, TESSERA_SOCK_DIR},
+    session_index::storage::{Access, ExistingIndex, RetirementSelector},
     session_index::{default_index_path, SESSION_INDEX_FILE_NAME, SESSION_LAYOUT_FILE_NAME},
     sessions::{session_endpoint_is_stale, validate_session_folder_name},
 };
-use rusqlite::{Connection, OpenFlags};
 
 pub const DEFAULT_SAVED_SESSION_LIMIT: u32 = 50;
 const MAX_SAVED_SESSION_LIMIT: u32 = 250;
@@ -186,22 +186,6 @@ fn is_index_file(name: &str) -> bool {
 
 fn db_error(error: rusqlite::Error) -> io::Error {
     io::Error::other(error)
-}
-
-fn connect_index(path: &Path, flags: OpenFlags) -> io::Result<Connection> {
-    let connection = Connection::open_with_flags(path, flags).map_err(db_error)?;
-    connection.busy_timeout(INDEX_TIMEOUT).map_err(db_error)?;
-    Ok(connection)
-}
-
-fn index_has_ids(connection: &Connection) -> io::Result<bool> {
-    connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'id')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(db_error)
 }
 
 impl SavedSessions {
@@ -888,7 +872,7 @@ impl SavedSessions {
         }
         if let Some(cutoff) = orphan_cutoff {
             let mut file = tempfile::NamedTempFile::new_in(self.staging())?;
-            write!(file, "orphan-before:{cutoff}")?;
+            write!(file, "{}", RetirementSelector::OrphanBefore(cutoff))?;
             file.persist(selector).map_err(|error| error.error)?;
         }
         let destination = self.staging().join(id);
@@ -942,50 +926,21 @@ impl SavedSessions {
         if regular_file(&self.index_path)?.is_none() {
             return Ok(());
         }
-        let connection = connect_index(&self.index_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let has_ids = index_has_ids(&connection)?;
+        let index = ExistingIndex::open(&self.index_path, Access::ReadWrite, INDEX_TIMEOUT)
+            .map_err(db_error)?;
         let selector = self.index_selector(id);
-        let registered = match read_small_file(&selector).as_deref() {
-            Ok("registered") => true,
-            Ok("legacy") => false,
-            Ok(value) => {
-                let cutoff = value
-                    .strip_prefix("orphan-before:")
-                    .and_then(|cutoff| cutoff.parse::<i64>().ok())
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "invalid staged session index selector",
-                        )
-                    })?;
-                let statement = if has_ids {
-                    "DELETE FROM sessions WHERE last_used_at < ?2
-                     AND (id=?1 OR (id IS NULL AND name=?1))"
-                } else {
-                    "DELETE FROM sessions WHERE name=?1 AND last_used_at < ?2"
-                };
-                // A recent registration can share the name of an old legacy
-                // row. Keep the census cutoff even if deletion is retried.
-                connection
-                    .execute(statement, rusqlite::params![id, cutoff])
-                    .map_err(db_error)?;
-                return Ok(());
-            },
+        let predicate = match read_small_file(&selector) {
+            Ok(value) => value
+                .parse::<RetirementSelector>()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let registered: bool = has_ids
-                    && connection
-                        .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
-                            [id],
-                            |row| row.get(0),
-                        )
-                        .map_err(db_error)?;
+                let predicate = index.retirement_selector(id).map_err(db_error)?;
                 // Persist the predicate outside the staged payload. Retrying
                 // after deletion must not fall back to an unrelated legacy row.
                 let mut file = tempfile::NamedTempFile::new_in(self.staging())?;
-                file.write_all(if registered { b"registered" } else { b"legacy" })?;
+                write!(file, "{predicate}")?;
                 file.persist(&selector).map_err(|error| error.error)?;
-                registered
+                predicate
             },
             _ => {
                 return Err(io::Error::new(
@@ -994,13 +949,7 @@ impl SavedSessions {
                 ))
             },
         };
-        let statement = match (registered, has_ids) {
-            (true, true) => "DELETE FROM sessions WHERE id=?1",
-            (true, false) => return Ok(()),
-            (false, true) => "DELETE FROM sessions WHERE name=?1 AND id IS NULL",
-            (false, false) => "DELETE FROM sessions WHERE name=?1",
-        };
-        connection.execute(statement, [id]).map_err(db_error)?;
+        index.retire(id, predicate).map_err(db_error)?;
         Ok(())
     }
 
@@ -1024,21 +973,9 @@ impl SavedSessions {
                 ));
             }
             has_other_namespaces |= namespace != self.namespace();
-            let connection = connect_index(&entry.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let sql = match (index_has_ids(&connection)?, only_id.is_some()) {
-                (true, true) => "SELECT COALESCE(id, name), last_used_at FROM sessions WHERE id=?1 OR (id IS NULL AND name=?1)",
-                (true, false) => "SELECT COALESCE(id, name), last_used_at FROM sessions",
-                (false, true) => "SELECT name, last_used_at FROM sessions WHERE name=?1",
-                (false, false) => "SELECT name, last_used_at FROM sessions",
-            };
-            let mut statement = connection.prepare(sql).map_err(db_error)?;
-            let rows = statement
-                .query_map(rusqlite::params_from_iter(only_id), |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })
+            let index = ExistingIndex::open(&entry.path(), Access::ReadOnly, INDEX_TIMEOUT)
                 .map_err(db_error)?;
-            for row in rows {
-                let (id, last_used) = row.map_err(db_error)?;
+            for (id, last_used) in index.identities(only_id).map_err(db_error)? {
                 let last_used = UNIX_EPOCH
                     .checked_add(Duration::from_secs(last_used.max(0) as u64))
                     .unwrap_or(UNIX_EPOCH);
@@ -1175,24 +1112,14 @@ impl SavedSessions {
         if regular_file(&self.index_path)?.is_none() {
             return Ok(HashSet::new());
         }
-        let connection = connect_index(&self.index_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let sql = if index_has_ids(&connection)? {
-            "SELECT COALESCE(id, name) FROM sessions WHERE last_used_at < ?1"
-        } else {
-            "SELECT name FROM sessions WHERE last_used_at < ?1"
-        };
-        let mut statement = connection.prepare(sql).map_err(db_error)?;
-        let rows = statement
-            .query_map([cutoff], |row| row.get::<_, String>(0))
+        let index = ExistingIndex::open(&self.index_path, Access::ReadOnly, INDEX_TIMEOUT)
             .map_err(db_error)?;
-        let mut ids = HashSet::new();
-        for row in rows {
-            let id = row.map_err(db_error)?;
-            if valid_id(&id) {
-                ids.insert(id);
-            }
-        }
-        Ok(ids)
+        Ok(index
+            .ids_before(cutoff)
+            .map_err(db_error)?
+            .into_iter()
+            .filter(|id| valid_id(id))
+            .collect())
     }
 }
 
@@ -1200,6 +1127,7 @@ impl SavedSessions {
 mod tests {
     use super::*;
     use crate::session_index::SessionIndex;
+    use rusqlite::Connection;
     use std::{
         fs,
         path::Path,
@@ -1215,6 +1143,154 @@ mod tests {
         file.set_modified(UNIX_EPOCH + Duration::from_secs(time))
             .unwrap();
         path
+    }
+
+    #[test]
+    fn retention_index_access_preserves_missing_and_pre_id_databases() {
+        let root = tempfile::tempdir().unwrap();
+        let index_path = root.path().join(SESSION_INDEX_FILE_NAME);
+        let store = SavedSessions::new(
+            root.path().join("session_info"),
+            root.path().join("sockets"),
+            index_path.clone(),
+        );
+        assert!(store.old_index_ids(20).unwrap().is_empty());
+        store.remove_index_id("legacy").unwrap();
+        assert!(!index_path.exists());
+
+        let database = Connection::open(&index_path).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE sessions (name TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);
+                 INSERT INTO sessions VALUES ('legacy', 10);",
+            )
+            .unwrap();
+        let original_schema: String = database
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='sessions'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            store.old_index_ids(20).unwrap(),
+            HashSet::from(["legacy".into()])
+        );
+        assert!(store
+            .legacy_index(Some("legacy"))
+            .unwrap()
+            .owners
+            .contains_key("legacy"));
+        let schema: String = database
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='sessions'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            schema, original_schema,
+            "inspection must not migrate a legacy index"
+        );
+        private_dir(&store.staging()).unwrap();
+        store.remove_index_id("legacy").unwrap();
+        assert_eq!(
+            database
+                .query_row("SELECT count(*) FROM sessions", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            database
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE name='sessions'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            original_schema
+        );
+    }
+
+    #[test]
+    fn retention_index_reopen_keeps_registered_and_original_cutoff_selectors() {
+        let root = tempfile::tempdir().unwrap();
+        let index_path = root.path().join(SESSION_INDEX_FILE_NAME);
+        let store = SavedSessions::new(
+            root.path().join("session_info"),
+            root.path().join("sockets"),
+            index_path.clone(),
+        );
+        private_dir(&store.staging()).unwrap();
+        let database = Connection::open(&index_path).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE sessions (name TEXT PRIMARY KEY, id TEXT, last_used_at INTEGER NOT NULL);
+                 INSERT INTO sessions VALUES ('registered-name', 'exact-id', 1);
+                 INSERT INTO sessions VALUES ('exact-id', NULL, 1);
+                 INSERT INTO sessions VALUES ('orphan', NULL, 1);",
+            )
+            .unwrap();
+        store.remove_index_id("exact-id").unwrap();
+        assert_eq!(
+            fs::read_to_string(store.index_selector("exact-id")).unwrap(),
+            "registered"
+        );
+        fs::write(store.index_selector("orphan"), "orphan-before:10").unwrap();
+        drop(store);
+        // The DELETE landed before retirement finished. A restart must retain
+        // its selector, including when a newer registration arrived after census.
+        database
+            .execute("INSERT INTO sessions VALUES ('fresh', 'orphan', 20)", [])
+            .unwrap();
+        let reopened = SavedSessions::new(
+            root.path().join("session_info"),
+            root.path().join("sockets"),
+            index_path,
+        );
+        reopened.remove_index_id("exact-id").unwrap();
+        reopened.remove_index_id("orphan").unwrap();
+        reopened.remove_index_id("orphan").unwrap();
+        let mut query = database
+            .prepare("SELECT name FROM sessions ORDER BY name")
+            .unwrap();
+        let names: Vec<String> = query
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(names, ["exact-id", "fresh"]);
+        assert_eq!(
+            fs::read_to_string(reopened.index_selector("orphan")).unwrap(),
+            "orphan-before:10"
+        );
+    }
+
+    #[test]
+    fn retention_index_contention_keeps_the_short_access_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let index_path = root.path().join(SESSION_INDEX_FILE_NAME);
+        let database = Connection::open(&index_path).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE sessions (name TEXT, last_used_at INTEGER); BEGIN EXCLUSIVE;",
+            )
+            .unwrap();
+        let store = SavedSessions::new(
+            root.path().join("session_info"),
+            root.path().join("sockets"),
+            index_path,
+        );
+        let started = std::time::Instant::now();
+        let error = store.old_index_ids(20).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "retention must not inherit the ordinary index's two-second budget"
+        );
+        assert!(error.to_string().contains("locked"), "{error}");
+        database.execute_batch("ROLLBACK").unwrap();
+        assert!(store.old_index_ids(20).unwrap().is_empty());
     }
 
     #[test]

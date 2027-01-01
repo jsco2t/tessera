@@ -4276,7 +4276,7 @@ mod terminal_session_manager_tests {
             .map(|(session_id, name)| WorktreeSession {
                 session_id: (*session_id).into(),
                 name: (*name).into(),
-                state: "ready".into(),
+                state: WorktreeState::Ready,
                 ..Default::default()
             })
             .collect()
