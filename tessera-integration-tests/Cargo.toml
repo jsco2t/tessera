@@ -10,8 +10,8 @@ rust-version.workspace = true
 
 [dependencies]
 fixture-plugin-for-tests = { path = "../default-plugins/fixture-plugin-for-tests" }
-tessera-client = { path = "../tessera-client", version = "0.3.6" }
-tessera-server = { path = "../tessera-server", version = "0.3.6" }
+tessera-client = { path = "../tessera-client", version = "0.3.7" }
+tessera-server = { path = "../tessera-server", version = "0.3.7" }
 tessera-utils = { workspace = true }
 anyhow = { workspace = true }
 base64 = { version = "0.22", default-features = false, features = ["std"] }
