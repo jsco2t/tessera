@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "tessera"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "dialoguer",
  "embed-resource",
@@ -2509,7 +2509,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-client"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -2529,7 +2529,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-server"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "about",
  "anyhow",
@@ -2583,14 +2583,14 @@ dependencies = [
 
 [[package]]
 name = "tessera-tile"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "tessera-utils",
 ]
 
 [[package]]
 name = "tessera-utils"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "backtrace",

@@ -289,8 +289,8 @@ removed; ordinary native popup input and focus behavior remain available.
 
 ### Worktree reconnect contract
 
-Tessera 0.2.0, 0.3.0, 0.3.5, 0.3.6, and 0.3.7 use local client/server contract
-version 2.
+Tessera 0.2.0, 0.3.0, 0.3.5, 0.3.6, 0.3.7, and 0.3.8 use local client/server
+contract version 2.
 Managed worktree switches carry an exact immutable session ID, which must
 never degrade to ordinary name-based session creation. Contract1 clients could
 ignore that new intent, so their socket namespace remains separate. Existing

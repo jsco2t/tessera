@@ -10,8 +10,8 @@ rust-version.workspace = true
 
 [dependencies]
 fixture-plugin-for-tests = { path = "../default-plugins/fixture-plugin-for-tests" }
-tessera-client = { path = "../tessera-client", version = "0.3.7" }
-tessera-server = { path = "../tessera-server", version = "0.3.7" }
+tessera-client = { path = "../tessera-client", version = "0.3.8" }
+tessera-server = { path = "../tessera-server", version = "0.3.8" }
 tessera-utils = { workspace = true }
 anyhow = { workspace = true }
 base64 = { version = "0.22", default-features = false, features = ["std"] }
@@ -25,7 +25,7 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 insta = "1.48"
-tessera-tile = { path = "../tessera-tile", version = "0.3.7" }
+tessera-tile = { path = "../tessera-tile", version = "0.3.8" }
 flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
