@@ -3042,6 +3042,10 @@ impl Tab {
         }
         Some(base)
     }
+    pub(crate) fn display_name(&self) -> String {
+        self.single_pane_tab_name()
+            .unwrap_or_else(|| self.name.clone())
+    }
     fn resolve_active_pane_scroll(&self, _client_id: ClientId) -> Option<(usize, usize)> {
         if !self.single_pane_titles() {
             return None;

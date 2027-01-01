@@ -1,7 +1,7 @@
 ---
-source: tessera-server/src/plugins/./unit/plugin_tests.rs
+source: tessera-server/src/plugins/unit/plugin_tests.rs
 expression: "format!(\"{:#?}\", plugin_bytes_event)"
 ---
 Some(
-    "Layout dump success: layout {\n\r    pane size=1 borderless=true {\n\r        plugin location=\"tab-bar\"\n\r    }\n\r    pane\n\r    pane size=1 borderless=true {\n\r        plugin location=\"status-bar\"\n\r    }\n\r}\n\r",
+    "Layout dump success: layout {\n\r    default_tab_template {\n\r        pane split_direction=\"vertical\" {\n\r            pane size=22 borderless=true {\n\r                plugin location=\"sidebar\" {\n\r                    contextual_help true\n\r                }\n\r            }\n\r            children\n\r        }\n\r    }\n\r    tab {\n\r        pane focus=true\n\r    }\n\r}\n\r",
 )

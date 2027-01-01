@@ -1774,7 +1774,7 @@ impl Screen {
             .map(|tab| {
                 let focused_pane = tab.get_active_pane_id_or_first_selectable(pane_client);
                 tessera_utils::data::SessionPreviewTab {
-                    name: tab.name.clone(),
+                    name: tab.display_name(),
                     active: Some(tab.position) == active_tab_index,
                     panes: tab
                         .preview_panes()

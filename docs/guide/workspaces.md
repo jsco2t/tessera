@@ -108,6 +108,28 @@ shows `EXITED`. Run `tessera attach tessera-demo` if that is the saved session
 name. Tessera can wait for **Enter** before it runs a saved command. Check the
 command first.
 
+Tessera keeps 50 stopped sessions per socket namespace by default.
+When that limit is exceeded, background cleanup removes the least recently
+used saved layouts and any saved pane contents. Cleanup runs at server startup,
+on orderly shutdown, and every 15 minutes while a server stays running.
+Attaching to a session or saving it explicitly refreshes its recency.
+
+Set `saved_session_limit` in `config.kdl` to a value from 1 to 250. The most
+recently initialized server sets the limit for all sessions in that namespace.
+A server that starts without this setting resets the limit to 50. The default
+socket configuration has its own namespace. To share a limit when setting
+`TESSERA_SOCKET_DIR`, use the same absolute path for each session. Relative paths
+resolve from the working directory where you launch Tessera. Records from older
+versions that grouped sessions by a relative path stay in their original
+namespace because those records lack the launch directory.
+
+Cleanup protects running sessions and older entries whose socket directory
+Tessera cannot determine. Tessera can reclaim abandoned session metadata and
+index entries once it verifies the session has stopped and has no saved layout.
+The 24-hour threshold uses the retention lease timestamp, or the index's
+last-use timestamp for older sessions without a lease. Cleanup also preserves
+recent index entries.
+
 To stop a running session from another terminal, use `tessera kill-session`
 with its exact name. This ends its programs. To remove a stopped session's
 saved record, use `tessera delete-session tessera-demo`. This example removes

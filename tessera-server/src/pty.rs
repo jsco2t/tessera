@@ -1,8 +1,10 @@
-use crate::background_jobs::write_session_state_to_disk;
-use crate::background_jobs::BackgroundJob;
+use crate::background_jobs::{
+    publish_live_session_metadata, report_session_save_time, BackgroundJob,
+};
 use crate::global_async_runtime::get_tokio_runtime as async_runtime;
 use crate::os_input_output::{env_value, AsyncReader, NullAsyncReader, PaneEnv};
 use crate::route::NotificationEnd;
+use crate::saved_layout::SavedLayoutWriter;
 use crate::session_suggestions::{ContextTrigger, SessionSuggestionsJob};
 use crate::terminal_bytes::TerminalBytes;
 use crate::{
@@ -14,7 +16,7 @@ use crate::{
     ClientId, ServerInstruction,
 };
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -258,7 +260,13 @@ pub(crate) struct Pty {
     session_id: Option<String>,
 }
 
-pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: String) -> Result<()> {
+pub(crate) fn pty_thread_main(
+    mut pty: Pty,
+    layout: Box<Layout>,
+    session_id: String,
+    allow_saved_sessions: bool,
+    saved_layout: Arc<Mutex<SavedLayoutWriter>>,
+) -> Result<()> {
     pty.set_session_id(&session_id);
     loop {
         let (event, mut err_ctx) = pty.bus.recv().expect("failed to receive event on channel");
@@ -850,19 +858,19 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: Str
                 pty.plugin_cwds.insert(plugin_id, cwd);
             },
             PtyInstruction::LogLayoutToHd(mut session_layout_metadata) => {
-                let err_context = || "Failed to dump layout".to_string();
+                if !allow_saved_sessions {
+                    continue;
+                }
                 pty.populate_session_layout_metadata(&mut session_layout_metadata);
                 if session_layout_metadata.is_dirty() {
                     match session_serialization::serialize_session_layout(
                         session_layout_metadata.into(),
                     ) {
                         Ok(kdl_layout_and_pane_contents) => {
-                            pty.bus
-                                .senders
-                                .send_to_background_jobs(BackgroundJob::ReportLayoutInfo(
-                                    kdl_layout_and_pane_contents,
-                                ))
-                                .with_context(err_context)?;
+                            saved_layout
+                                .lock()
+                                .unwrap()
+                                .queue(kdl_layout_and_pane_contents);
                         },
                         Err(e) => {
                             log::error!("Failed to log layout to HD: {}", e);
@@ -876,35 +884,42 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: Str
                 session_name: _,
                 session_info,
                 mut session_layout_metadata,
-                completion_tx: _completion_tx, // Dropped at end to signal completion
+                mut completion_tx, // Dropped at end to signal completion
             } => {
+                if !allow_saved_sessions {
+                    let error =
+                        "This session cannot be saved because its retention lease is unavailable.";
+                    if let Some(completion) = completion_tx.as_mut() {
+                        completion.set_error_message(error.to_owned());
+                    } else {
+                        log::warn!("{error}");
+                    }
+                    continue;
+                }
                 pty.populate_session_layout_metadata(&mut session_layout_metadata);
-                match session_serialization::serialize_session_layout(
-                    session_layout_metadata.into(),
-                ) {
-                    Ok(kdl_and_files) => {
-                        // Cache is keyed by the stable session id, not the name.
-                        write_session_state_to_disk(
-                            session_id.clone(),
-                            session_info,
-                            kdl_and_files.clone(),
-                        );
-
-                        // Update session save time for plugin query
-                        let timestamp_millis = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64;
-                        let _ = pty.bus.senders.send_to_plugin(
-                            PluginInstruction::UpdateSessionSaveTime(timestamp_millis),
-                        );
-
-                        let _ = pty.bus.senders.send_to_background_jobs(
-                            BackgroundJob::ReportLayoutInfo(kdl_and_files),
-                        );
+                let saved =
+                    session_serialization::serialize_session_layout(session_layout_metadata.into())
+                        .map_err(std::io::Error::other)
+                        .and_then(|layout| {
+                            let mut writer = saved_layout.lock().unwrap();
+                            writer.save(&layout)?;
+                            publish_live_session_metadata(&session_id, &session_info);
+                            if !tessera_utils::consts::is_internal_session_name(&session_id) {
+                                tessera_utils::saved_sessions::SavedSessions::default()
+                                    .record_use(&session_id)?;
+                            }
+                            Ok(())
+                        });
+                match saved {
+                    Ok(()) => {
+                        report_session_save_time(&pty.bus.senders);
                     },
-                    Err(e) => {
-                        log::error!("Failed to serialize layout: {}", e);
+                    Err(error) => {
+                        let message = format!("Could not save session: {error}");
+                        log::warn!("{message}");
+                        if let Some(completion) = completion_tx.as_mut() {
+                            completion.set_error_message(message);
+                        }
                     },
                 };
             },

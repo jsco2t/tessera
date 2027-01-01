@@ -1,8 +1,10 @@
 //! Owned Git worktrees associated with immutable Tessera session identities.
 //!
 //! Intent is committed before Git effects. Creation, runtime and removal share a
-//! persistent OS lease; removed records remain as tombstones against stale starts.
-use rusqlite::{params, Connection, OptionalExtension};
+//! persistent OS lease. Managed IDs and legacy lease markers fence stale starts
+//! after completed removal records are compacted.
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -13,6 +15,29 @@ mod git_process;
 use git_process::GitControl;
 
 pub const WORKTREE_STARTUP_READY: &[u8] = b"ready\n";
+const REMOVED_HISTORY_LIMIT: usize = 100;
+const MANAGED_ID_PREFIX: &str = "w-";
+
+fn new_managed_id() -> String {
+    let uuid = uuid::Uuid::new_v4();
+    // The last seven UUID bytes contain only random bits. Unpadded base64
+    // encodes them in ten characters, leaving room for the namespace prefix.
+    format!(
+        "{MANAGED_ID_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(&uuid.as_bytes()[9..])
+    )
+}
+
+pub(crate) fn is_reserved_managed_id(id: &str) -> bool {
+    id.len() == crate::consts::SESSION_ID_LENGTH
+        && id.strip_prefix(MANAGED_ID_PREFIX).is_some_and(|suffix| {
+            // Seven bytes leave only two data bits in the final base64 symbol.
+            matches!(suffix.as_bytes().last(), Some(b'A' | b'Q' | b'g' | b'w'))
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+}
 
 /// Same-host monotonic cutoff passed to an explicitly started worktree server.
 #[derive(Clone, Copy)]
@@ -461,13 +486,19 @@ impl WorktreeStore {
     }
     pub fn runtime_lease_default(id: &str) -> Result<Option<LeasedWorktree>> {
         let root = Self::default_root();
-        Self::runtime_lease_at(&root, &root.join("custody.sqlite"), id)
+        Self::runtime_lease_at_with(&root, &root.join("custody.sqlite"), id, None, true)
     }
 
     pub fn runtime_lease_until(id: &str, deadline: Instant) -> Result<LeasedWorktree> {
         let root = Self::default_root();
-        Self::runtime_lease_at_with(&root, &root.join("custody.sqlite"), id, Some(deadline))?
-            .ok_or_else(|| "Missing worktree custody record".to_owned())
+        Self::runtime_lease_at_with(
+            &root,
+            &root.join("custody.sqlite"),
+            id,
+            Some(deadline),
+            false,
+        )?
+        .ok_or_else(|| "Missing worktree custody record".to_owned())
     }
 
     /// Recognize reserved worktree endpoints without opening or leasing a checkout.
@@ -479,10 +510,22 @@ impl WorktreeStore {
         match fs::symlink_metadata(root.join("leases").join(id)) {
             Ok(_) => Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Self::durable_custody_contains(&root.join("custody.sqlite"), id)
+                Self::missing_lease_is_managed(&root.join("custody.sqlite"), id, true)
             },
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    fn missing_lease_is_managed(index: &Path, id: &str, allow_legacy_layout: bool) -> Result<bool> {
+        if Self::durable_custody_contains(index, id)? {
+            return Ok(true);
+        }
+        // Ordinary pre-ID sessions used their name as the cache key. A
+        // compacted worktree has already released its saved layout and index.
+        Ok(is_reserved_managed_id(id)
+            && !(allow_legacy_layout
+                && fs::symlink_metadata(crate::consts::session_layout_cache_file_name(id))
+                    .is_ok_and(|metadata| metadata.is_file())))
     }
 
     fn durable_custody_contains(index: &Path, id: &str) -> Result<bool> {
@@ -510,8 +553,9 @@ impl WorktreeStore {
             .map_err(error)
     }
 
+    #[cfg(test)]
     fn runtime_lease_at(root: &Path, index: &Path, id: &str) -> Result<Option<LeasedWorktree>> {
-        Self::runtime_lease_at_with(root, index, id, None)
+        Self::runtime_lease_at_with(root, index, id, None, false)
     }
 
     fn runtime_lease_at_with(
@@ -519,6 +563,7 @@ impl WorktreeStore {
         index: &Path,
         id: &str,
         deadline: Option<Instant>,
+        allow_legacy_layout: bool,
     ) -> Result<Option<LeasedWorktree>> {
         if !crate::data::session_management_id_is_valid(id) {
             // Managed IDs are generated safe components; legacy ordinary
@@ -527,7 +572,7 @@ impl WorktreeStore {
         }
         match fs::symlink_metadata(root.join("leases").join(id)) {
             Err(marker_error) if marker_error.kind() == std::io::ErrorKind::NotFound => {
-                if !Self::durable_custody_contains(index, id)? {
+                if !Self::missing_lease_is_managed(index, id, allow_legacy_layout)? {
                     return Ok(None);
                 }
                 return Err("Managed worktree lease marker is missing. Stop the affected session and inspect its durable custody/resources manually; startup and removal remain blocked instead of replacing a possibly live lock.".into());
@@ -563,13 +608,157 @@ impl WorktreeStore {
         let root = fs::canonicalize(root).map_err(error)?;
         let conn = Connection::open(index).map_err(error)?;
         conn.busy_timeout(Duration::from_secs(2)).map_err(error)?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS managed_worktrees (id TEXT PRIMARY KEY, record TEXT NOT NULL);").map_err(error)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS managed_worktrees (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS managed_worktree_removals (
+                 sequence INTEGER PRIMARY KEY,
+                 id TEXT NOT NULL UNIQUE
+             );",
+        )
+        .map_err(error)?;
         Ok(Self { root, conn })
     }
 
     fn save(&self, record: &WorktreeSession) -> Result<()> {
-        self.conn.execute("INSERT INTO managed_worktrees(id, record) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET record=excluded.record", params![record.session_id, serde_json::to_string(record).map_err(error)?]).map_err(error)?;
+        if record.state != "removed" {
+            return Self::save_record(&self.conn, record);
+        }
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(error)?;
+        Self::save_record(&transaction, record)?;
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO managed_worktree_removals(id) VALUES (?1)",
+                [&record.session_id],
+            )
+            .map_err(error)?;
+        transaction.commit().map_err(error)
+    }
+
+    fn save_record(connection: &Connection, record: &WorktreeSession) -> Result<()> {
+        // A concurrent compaction can reconnect this record to its remaining
+        // family while the operation is using an older snapshot of the record.
+        connection
+            .execute(
+                "INSERT INTO managed_worktrees(id, record) VALUES (?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET record = json_set(excluded.record,
+                     '$.parent_id', json_extract(managed_worktrees.record, '$.parent_id'),
+                     '$.parent_name', json_extract(managed_worktrees.record, '$.parent_name'))",
+                params![
+                    record.session_id,
+                    serde_json::to_string(record).map_err(error)?
+                ],
+            )
+            .map_err(error)?;
         Ok(())
+    }
+
+    /// Compact completed removals only. Use a background thread because an
+    /// existing store may have a backlog, and its leases and database are shared.
+    pub fn compact_default_removed_history() -> Result<usize> {
+        let root = Self::default_root();
+        let index = root.join("custody.sqlite");
+        if !index.try_exists().map_err(error)? {
+            return Ok(0);
+        }
+        Self::with_paths(&root, &index)?.compact_removed_history_with_limit(REMOVED_HISTORY_LIMIT)
+    }
+
+    fn compact_removed_history_with_limit(&self, retain: usize) -> Result<usize> {
+        let victims = {
+            // Pre-upgrade rows have no completion order. Keep them behind
+            // tracked completions and use their old insertion order as a tie-breaker.
+            let mut statement = self
+                .conn
+                .prepare(
+                    "SELECT w.id FROM managed_worktrees w
+                     LEFT JOIN managed_worktree_removals r ON w.id = r.id
+                     WHERE json_extract(w.record, '$.state') = 'removed'
+                       AND json_extract(w.record, '$.session_id') = w.id
+                     ORDER BY r.sequence DESC, w.rowid DESC LIMIT -1 OFFSET ?1",
+                )
+                .map_err(error)?;
+            let rows = statement
+                .query_map([retain as i64], |row| row.get::<_, String>(0))
+                .map_err(error)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(error)?
+        };
+        let mut removed = 0;
+        for id in victims.into_iter().rev() {
+            removed += usize::from(self.reap_removed_record(&id, retain)?);
+        }
+        Ok(removed)
+    }
+
+    fn reap_removed_record(&self, id: &str, retain: usize) -> Result<bool> {
+        if !crate::data::session_management_id_is_valid(id) {
+            return Ok(false);
+        }
+        let reserved = is_reserved_managed_id(id);
+        let marker = self.root.join("leases").join(id);
+        let lease = match fs::symlink_metadata(&marker) {
+            Ok(_) => self.lease(id).map(Some),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && reserved => Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => self.new_lease(id).map(Some),
+            Err(err) => Err(error(err)),
+        };
+        let lease = match lease {
+            Ok(lease) => lease,
+            Err(error) => {
+                log::debug!("Worktree history cleanup skipped {id}: {error}");
+                return Ok(false);
+            },
+        };
+
+        // Use the same lease-then-SQL order as creation and removal, and
+        // release the database between victims so other operations can progress.
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let candidate: Option<(String, String)> = transaction
+            .query_row(
+                "SELECT json_extract(record, '$.parent_id'), json_extract(record, '$.parent_name')
+                 FROM managed_worktrees WHERE id = ?1
+                   AND json_extract(record, '$.session_id') = ?1
+                   AND json_extract(record, '$.state') = 'removed'
+                   AND EXISTS(
+                       SELECT 1 FROM managed_worktrees history
+                       WHERE json_extract(history.record, '$.state') = 'removed'
+                         AND json_extract(history.record, '$.session_id') = history.id
+                       LIMIT 1 OFFSET ?2
+                   )",
+                params![id, retain as i64],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(error)?;
+        let Some((parent_id, parent_name)) = candidate.filter(|(parent, _)| parent != id) else {
+            return Ok(false);
+        };
+        // The reserved namespace rejects stale starts without a marker.
+        // Unlink first so a failed unlink leaves this victim eligible for a retry.
+        if reserved && lease.is_some() {
+            if let Err(error) = fs::remove_file(&marker) {
+                log::debug!("Worktree history cleanup could not unlink {id}: {error}");
+                return Ok(false);
+            }
+        }
+
+        transaction
+            .execute(
+                "UPDATE managed_worktrees SET record = json_set(record,
+                     '$.parent_id', ?2, '$.parent_name', ?3)
+                 WHERE id <> ?1 AND json_extract(record, '$.parent_id') = ?1",
+                params![id, parent_id, parent_name],
+            )
+            .map_err(error)?;
+        transaction
+            .execute("DELETE FROM managed_worktrees WHERE id = ?1", [id])
+            .map_err(error)?;
+        transaction
+            .execute("DELETE FROM managed_worktree_removals WHERE id = ?1", [id])
+            .map_err(error)?;
+        transaction.commit().map_err(error)?;
+        Ok(true)
     }
 
     pub fn get(&self, id: &str) -> Result<Option<WorktreeSession>> {
@@ -631,20 +820,44 @@ impl WorktreeStore {
     }
 
     pub fn update_display_names(&self, id: &str, name: &str, parent_name: &str) -> Result<()> {
+        self.update_display_names_with_parent(id, name, parent_name, None)
+    }
+
+    pub fn refresh_display_names(&self, snapshot: &WorktreeSession) -> Result<()> {
+        self.update_display_names_with_parent(
+            &snapshot.session_id,
+            &snapshot.name,
+            &snapshot.parent_name,
+            Some(&snapshot.parent_id),
+        )
+    }
+
+    fn update_display_names_with_parent(
+        &self,
+        id: &str,
+        name: &str,
+        parent_name: &str,
+        parent: Option<&str>,
+    ) -> Result<()> {
         let changed: bool = self
             .conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM managed_worktrees WHERE id=?1
+             AND (?4 IS NULL OR json_extract(record,'$.parent_id') = ?4)
              AND (json_extract(record,'$.name') IS NOT ?2
                   OR json_extract(record,'$.parent_name') IS NOT ?3))",
-                params![id, name, parent_name],
+                params![id, name, parent_name, parent],
                 |row| row.get(0),
             )
             .map_err(error)?;
         if !changed {
             return Ok(());
         }
-        self.conn.execute("UPDATE managed_worktrees SET record=json_set(record,'$.name',?2,'$.parent_name',?3) WHERE id=?1",params![id,name,parent_name]).map_err(error)?;
+        self.conn.execute(
+            "UPDATE managed_worktrees SET record=json_set(record,'$.name',?2,'$.parent_name',?3)
+             WHERE id=?1 AND (?4 IS NULL OR json_extract(record,'$.parent_id') = ?4)",
+            params![id, name, parent_name, parent],
+        ).map_err(error)?;
         Ok(())
     }
     pub fn ready_for_open(&self, id: &str) -> Result<WorktreeSession> {
@@ -767,7 +980,11 @@ impl WorktreeStore {
         deadline: Option<Instant>,
     ) -> Result<Option<LeasedWorktree>> {
         if self.get(id)?.is_none() {
-            return Ok(None);
+            return if is_reserved_managed_id(id) {
+                Err("This managed worktree no longer has a custody record.".into())
+            } else {
+                Ok(None)
+            };
         }
         let lease = self.lease(id)?;
         let record = self.get(id)?.ok_or("Missing worktree custody record")?;
@@ -887,8 +1104,13 @@ impl WorktreeStore {
         let checkout_parent = directory
             .map(|expression| configured_checkout_parent(cwd, &common_dir, expression))
             .transpose()?;
-        let id = crate::sessions::generate_session_id();
+        let id = new_managed_id();
         let _lease = self.new_lease(&id)?;
+        if self.get(&id)?.is_some() {
+            return Err(
+                "The generated worktree identity is still in use. Retry the checkout.".into(),
+            );
+        }
         let slug: String = branch
             .chars()
             .map(|c| {
@@ -2756,6 +2978,158 @@ fi
             vec![child.clone()]
         );
         assert_eq!(store.list_related(&child.session_id).unwrap(), vec![child],);
+    }
+
+    #[test]
+    fn history_compaction_keeps_the_latest_hundred_completions_and_legacy_denials() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        repo(&source);
+        let root = temp.path().join("managed");
+        let store = WorktreeStore::open(&root).unwrap();
+        let last_completed = store
+            .create(&source, "parent123", "project", "last-completed")
+            .unwrap();
+        for index in 0..100 {
+            let id = format!("legacy-{index}");
+            let legacy_row = WorktreeSession {
+                session_id: id.clone(),
+                parent_id: "parent123".into(),
+                state: "removed".into(),
+                ..Default::default()
+            };
+            store
+                .conn
+                .execute(
+                    "INSERT INTO managed_worktrees(id, record) VALUES (?1, ?2)",
+                    params![id, serde_json::to_string(&legacy_row).unwrap()],
+                )
+                .unwrap();
+        }
+        store
+            .save(&WorktreeSession {
+                session_id: "repair".into(),
+                parent_id: "parent123".into(),
+                state: "removed-git".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.remove(&last_completed.session_id).unwrap();
+        drop(store);
+        let store = WorktreeStore::open(&root).unwrap();
+
+        assert_eq!(store.compact_removed_history_with_limit(100).unwrap(), 1);
+        assert!(store.get("legacy-0").unwrap().is_none());
+        assert!(store.get("legacy-1").unwrap().is_some());
+        assert_eq!(
+            store
+                .get(&last_completed.session_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            "removed"
+        );
+        assert_eq!(store.get("repair").unwrap().unwrap().state, "removed-git");
+        assert!(root.join("leases/legacy-0").is_file());
+        assert!(
+            WorktreeStore::runtime_lease_at(&root, &root.join("worktrees.sqlite"), "legacy-0")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn history_compaction_preserves_family_through_a_concurrent_git_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        repo(&source);
+        let root = temp.path().join("managed");
+        let store = WorktreeStore::open(&root).unwrap();
+        let parent = store
+            .create(&source, "parent123", "project", "parent")
+            .unwrap();
+        let child = store
+            .create(&parent.path, &parent.session_id, &parent.name, "child")
+            .unwrap();
+        let grandchild = store
+            .create(&child.path, &child.session_id, &child.name, "grandchild")
+            .unwrap();
+        let sibling = store
+            .create(&source, "parent123", "project", "sibling")
+            .unwrap();
+        store.remove(&parent.session_id).unwrap();
+
+        let child_id = child.session_id.clone();
+        let removal_root = root.clone();
+        let (paused, checkpoint) = std::sync::mpsc::sync_channel(1);
+        let (resume, gate) = std::sync::mpsc::sync_channel(1);
+        let remover = std::thread::spawn(move || {
+            WorktreeStore::open(&removal_root)
+                .unwrap()
+                .remove_with(&child_id, |_| {
+                    paused.send(()).unwrap();
+                    gate.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Ok(())
+                })
+        });
+        checkpoint.recv_timeout(Duration::from_secs(10)).unwrap();
+        let reaped = store.compact_removed_history_with_limit(0);
+        resume.send(()).unwrap();
+        remover.join().unwrap().unwrap();
+
+        assert_eq!(reaped.unwrap(), 1);
+        assert!(store.get(&parent.session_id).unwrap().is_none());
+        assert!(!root.join("leases").join(&parent.session_id).exists());
+        assert!(
+            WorktreeStore::runtime_lease_at(
+                &root,
+                &root.join("worktrees.sqlite"),
+                &parent.session_id
+            )
+            .is_err(),
+            "the old managed ID must not start as an ordinary session"
+        );
+        store.refresh_display_names(&child).unwrap();
+        let child = store.get(&child.session_id).unwrap().unwrap();
+        assert_eq!(child.state, "removed");
+        assert_eq!(child.parent_id, "parent123");
+        assert_eq!(child.parent_name, "project");
+        let family = store.list_related(&grandchild.session_id).unwrap();
+        assert_eq!(family.len(), 2);
+        assert!(family
+            .iter()
+            .any(|record| record.session_id == sibling.session_id));
+        assert!(grandchild.path.exists() && sibling.path.exists());
+    }
+
+    #[test]
+    fn history_compaction_retries_a_busy_or_partially_reaped_victim() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        repo(&source);
+        let root = temp.path().join("managed");
+        let store = WorktreeStore::open(&root).unwrap();
+        let first = store
+            .create(&source, "parent123", "project", "first")
+            .unwrap();
+        let second = store
+            .create(&source, "parent123", "project", "second")
+            .unwrap();
+        store.remove(&first.session_id).unwrap();
+        store.remove(&second.session_id).unwrap();
+
+        let busy = store.lease(&first.session_id).unwrap();
+        assert_eq!(store.compact_removed_history_with_limit(1).unwrap(), 0);
+        assert!(store.get(&second.session_id).unwrap().is_some());
+        drop(busy);
+
+        // A crash after unlinking the retired lease but before committing the
+        // database cleanup leaves the completed row present.
+        std::fs::remove_file(root.join("leases").join(&first.session_id)).unwrap();
+        drop(store);
+        let store = WorktreeStore::open(&root).unwrap();
+        assert_eq!(store.compact_removed_history_with_limit(1).unwrap(), 1);
+        assert!(store.get(&first.session_id).unwrap().is_none());
+        assert!(store.get(&second.session_id).unwrap().is_some());
     }
     #[test]
     fn review_missing_marker_does_not_drop_known_managed_runtime_ownership() {

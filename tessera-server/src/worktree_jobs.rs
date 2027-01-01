@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Once,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -16,6 +16,7 @@ use tessera_utils::{
         WorktreeOperationReply, WorktreeOperationResult, WORKTREE_CHECKOUT_DEADLINE,
         WORKTREE_OPERATION_DEADLINE,
     },
+    saved_sessions::SavedSessions,
     session_index::SessionIndex,
     worktrees::{WorktreeCreation, WorktreeSession, WorktreeStore},
 };
@@ -24,6 +25,33 @@ use crate::{background_jobs::BackgroundJob, session_suggestions::SessionSuggesti
 
 const QUEUE_CAPACITY: usize = 4;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+const HISTORY_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+pub(crate) fn schedule_history_maintenance() {
+    static START: Once = Once::new();
+    static PENDING: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    START.call_once(|| {
+        crate::global_async_runtime::get_tokio_runtime().spawn(async {
+            let mut interval = tokio::time::interval(HISTORY_MAINTENANCE_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    _ = PENDING.notified() => {},
+                    _ = interval.tick() => {},
+                }
+                match tokio::task::spawn_blocking(WorktreeStore::compact_default_removed_history)
+                    .await
+                {
+                    Ok(Ok(_)) => {},
+                    Ok(Err(error)) => log::warn!("Worktree history cleanup failed: {error}"),
+                    Err(error) => log::warn!("Worktree history cleanup thread failed: {error}"),
+                }
+            }
+        });
+    });
+    PENDING.notify_one();
+}
 
 pub(crate) struct CheckoutRequest {
     pub source_id: String,
@@ -161,22 +189,18 @@ pub(crate) fn remove_worktree(
 ) -> Result<(), String> {
     let store = WorktreeStore::open_default()?;
     let release = |record: &WorktreeSession| {
-        // The exclusive lease proves the runtime has drained. Delete by
-        // immutable ID so a rename cannot redirect session cleanup.
-        let cache = tessera_utils::consts::session_info_folder_for_session(&record.session_id);
-        match std::fs::remove_dir_all(&cache) {
-            Ok(()) => {},
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(error) => {
-                return Err(format!(
-                    "Could not remove session cache {}: {error}. Retry cleanup.",
-                    cache.display()
-                ));
-            },
+        // Worktree custody proves the runtime has drained. The saved-session
+        // store coordinates this exact ID with automatic eviction and startup.
+        let removed = SavedSessions::default()
+            .remove_saved(&record.session_id)
+            .map_err(|error| {
+                format!("Could not remove this worktree's saved session: {error}. Retry cleanup.")
+            })?;
+        if !removed {
+            SessionIndex::open_default()
+                .and_then(|index| index.delete_registered_id(&record.session_id))
+                .map_err(|error| error.to_string())?;
         }
-        SessionIndex::open_default()
-            .and_then(|index| index.delete_registered_id(&record.session_id))
-            .map_err(|error| error.to_string())?;
         Ok(())
     };
     match operation {
@@ -251,6 +275,7 @@ impl WorktreeWorker {
         self.submit_job(
             WORKTREE_CHECKOUT_DEADLINE,
             updates,
+            false,
             move |cancelled, deadline| request.run(cancelled, deadline),
         );
     }
@@ -270,6 +295,7 @@ impl WorktreeWorker {
         self.submit_job(
             WORKTREE_OPERATION_DEADLINE,
             updates,
+            matches!(request.operation, WorktreeOperation::Remove(_)),
             move |cancelled, deadline| {
                 let result = request.run((cancelled, deadline))?;
                 if matches!(result, WorktreeOperationResult::Removed(_)) {
@@ -288,6 +314,7 @@ impl WorktreeWorker {
         &self,
         timeout: Duration,
         updates: WorktreeJobReply<T>,
+        maintain_history_on_success: bool,
         run: impl FnOnce(&AtomicBool, Instant) -> Result<T, String> + Send + 'static,
     ) {
         let (admitted, admission) = mpsc::channel();
@@ -299,7 +326,11 @@ impl WorktreeWorker {
                 let result = can_start
                     .map_err(str::to_owned)
                     .and_then(|()| run(cancelled, deadline));
+                let schedule_maintenance = maintain_history_on_success && result.is_ok();
                 worker_updates.finish(result);
+                if schedule_maintenance {
+                    schedule_history_maintenance();
+                }
             }),
         };
         match self.requests.try_send(job) {

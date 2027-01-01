@@ -123,6 +123,25 @@ pub struct Resolved {
     pub config_options: Options,
 }
 
+pub fn resolve_live_attach(
+    id: &str,
+    endpoint_stamp: Option<String>,
+    config_options: Options,
+) -> Result<Resolved, ResolutionFailure> {
+    tessera_utils::sessions::validate_session_folder_name(id)
+        .map_err(|error| ResolutionFailure::to_stderr(error, 1))?;
+    let client = ClientInfo::AttachById {
+        id: id.to_owned(),
+        name: tessera_utils::sessions::display_name_for_session_id(id),
+        options: config_options.clone(),
+        endpoint_stamp,
+    };
+    Ok(Resolved {
+        client,
+        config_options,
+    })
+}
+
 fn create_new_client() -> Result<ClientInfo, ResolutionFailure> {
     match generate_unique_session_name() {
         Some(name) => Ok(ClientInfo::New(name, None, None, None)),

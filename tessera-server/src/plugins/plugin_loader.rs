@@ -112,15 +112,13 @@ impl<'a> PluginLoader<'a> {
         lifetime: super::ComponentLifetime,
     ) -> Result<PluginEnv> {
         let l = &self.loading;
-        for dir in [
-            &l.plugin_own_data_dir,
+        let storage_lease = super::cache_retention::lease_paths(
+            &tessera_utils::consts::TESSERA_CACHE_DIR,
             &l.plugin_own_cache_dir,
-            &*tessera_utils::consts::TESSERA_TMP_DIR,
-        ] {
-            std::fs::create_dir_all(dir).with_context(|| {
-                format!("failed to create component directory {}", dir.display())
-            })?;
-        }
+            &l.plugin_own_data_dir,
+        )
+        .context("failed to acquire native component storage")?;
+        std::fs::create_dir_all(&*tessera_utils::consts::TESSERA_TMP_DIR)?;
         Ok(PluginEnv {
             lifetime,
             response: Default::default(),
@@ -131,6 +129,7 @@ impl<'a> PluginLoader<'a> {
             senders: self.senders.clone(),
             plugin_own_data_dir: l.plugin_own_data_dir.clone(),
             plugin_own_cache_dir: l.plugin_own_cache_dir.clone(),
+            _storage_lease: Some(storage_lease),
             path_to_default_shell: l.path_to_default_shell.clone(),
             default_shell: l.default_shell.clone(),
             layout_dir: l.layout_dir.clone(),

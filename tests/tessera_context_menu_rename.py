@@ -85,21 +85,30 @@ def rename_prompt(client, kind, old_name):
         if (frame[1].startswith(f"│ New {kind} name [ ")
                 and "<Enter> - accept, <Esc> - cancel" in frame[3]
                 and frame[4].startswith("╰─") and "╯" in frame[4]):
-            return frame
+            bottom_right = (column + frame[4].index("╯") + 1, index + len(frame))
+            return frame, bottom_right
     return None
 
 
 def wait_for_rename_prompt(client, kind, old_name, draft):
+    corner = (WIDTH, HEIGHT)
+
     def matching_prompt():
-        frame = rename_prompt(client, kind, old_name)
-        return frame and f"[ {draft} " in frame[1]
+        found = rename_prompt(client, kind, old_name)
+        if found:
+            frame, bottom_right = found
+            return f"[ {draft} " in frame[1] and bottom_right == corner
 
     try:
-        wait_for(f"framed rename {kind} prompt with prefilled input and controls",
+        wait_for(f"framed rename {kind} prompt in the bottom-right corner {corner}",
                  matching_prompt, timeout=5)
     except AssertionError as error:
+        found = rename_prompt(client, kind, old_name)
+        bottom_right = found[1] if found else None
         frame = "\n".join(row.rstrip() for row in screen_text(client) if row.strip())
-        raise AssertionError(f"{error}\nObserved terminal frame:\n{frame}") from error
+        raise AssertionError(
+            f"{error}\nObserved prompt bottom-right: {bottom_right}\nObserved terminal frame:\n{frame}"
+        ) from error
 
 
 def wait_for_rename_dismissed(client, kind, old_name):
@@ -175,12 +184,14 @@ default_shell "/bin/sh"
         children
     }}'''
     if sidebar:
-        template = '''default_tab_template {
-        pane split_direction="vertical" {
-            pane size=22 borderless=true { plugin location="sidebar"; }
+        template = f'''default_tab_template {{
+        pane split_direction="vertical" {{
+            pane size=22 borderless=true {{
+                plugin location="sidebar" {{ {help_setting} }}
+            }}
             children
-        }
-    }'''
+        }}
+    }}'''
     layout.write_text("layout {\n" + template + '''
     tab name="active-tab" focus=true {
         pane split_direction="vertical" {
@@ -428,7 +439,9 @@ def main():
                   for kind in ("tab", "pane") for sidebar in (False, True)})
     cases["remapped-tab"] = ("tab", False, False, "remapped")
     cases["remapped-pane-sidebar"] = ("pane", False, True, "remapped")
-    cases["help-tab"] = ("tab", False, False, "help")
+    cases.update({f"help-{kind}{'-sidebar' if sidebar else ''}":
+                  (kind, False, sidebar, "help")
+                  for kind in ("tab", "pane") for sidebar in (False, True)})
     cases["double-click-tab"] = ("tab", False, False, "double-click")
     cases["paste-tab-from-prefix"] = ("tab", False, False, "paste-from-prefix")
     cases["paste-pane-from-prefix"] = ("pane", False, False, "paste-from-prefix")

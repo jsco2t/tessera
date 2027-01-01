@@ -284,7 +284,7 @@ impl SessionTree {
             .tabs
             .iter()
             .map(|tab| TreeTab {
-                name: tab.name.clone(),
+                name: tab.display_name().to_owned(),
                 active: tab.active,
                 panes: session
                     .panes

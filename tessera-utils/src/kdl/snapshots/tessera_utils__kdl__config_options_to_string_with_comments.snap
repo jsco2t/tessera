@@ -183,6 +183,10 @@ auto_layout false
 //   - false
 // 
 session_serialization true
+
+// Maximum stopped sessions retained for restoration (1-250).
+// (Requires restart)
+// saved_session_limit 50
  
 // Whether pane viewports are serialized along with the session, default is false
 // Options:

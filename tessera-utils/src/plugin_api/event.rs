@@ -2135,6 +2135,7 @@ impl TryFrom<ProtobufSessionManifest> for SessionInfo {
             pane_history,
             creation_time: Duration::from_secs(protobuf_session_manifest.creation_time),
             attention_muted: protobuf_session_manifest.attention_muted,
+            endpoint_stamp: None,
         })
     }
 }
@@ -2686,6 +2687,7 @@ impl TryFrom<ProtobufTabInfo> for TabInfo {
                 .transpose()?,
             position: protobuf_tab_info.position as usize,
             name: protobuf_tab_info.name,
+            display_name: None,
             active: protobuf_tab_info.active,
             panes_to_hide: protobuf_tab_info.panes_to_hide as usize,
             is_fullscreen_active: protobuf_tab_info.is_fullscreen_active,
@@ -3328,6 +3330,7 @@ fn serialize_tab_update_event_with_non_default_values() {
             focused_pane: None,
             position: 0,
             name: "First tab".to_owned(),
+            display_name: None,
             active: true,
             panes_to_hide: 2,
             is_fullscreen_active: true,
@@ -3352,6 +3355,7 @@ fn serialize_tab_update_event_with_non_default_values() {
             focused_pane: None,
             position: 1,
             name: "Secondtab".to_owned(),
+            display_name: None,
             active: false,
             panes_to_hide: 5,
             is_fullscreen_active: false,
@@ -3680,6 +3684,7 @@ fn serialize_session_update_event_with_non_default_values() {
             focused_pane: None,
             position: 0,
             name: "First tab".to_owned(),
+            display_name: None,
             active: true,
             panes_to_hide: 2,
             is_fullscreen_active: true,
@@ -3704,6 +3709,7 @@ fn serialize_session_update_event_with_non_default_values() {
             focused_pane: None,
             position: 1,
             name: "Secondtab".to_owned(),
+            display_name: None,
             active: false,
             panes_to_hide: 5,
             is_fullscreen_active: false,
@@ -3847,6 +3853,7 @@ fn serialize_session_update_event_with_non_default_values() {
         pane_history: Default::default(),
         creation_time: Duration::from_secs(100),
         attention_muted: Default::default(),
+        endpoint_stamp: None,
     };
     let session_info_2 = SessionInfo {
         name: "session 2".to_owned(),
@@ -3882,6 +3889,7 @@ fn serialize_session_update_event_with_non_default_values() {
         pane_history: Default::default(),
         creation_time: Duration::from_secs(200),
         attention_muted: Default::default(),
+        endpoint_stamp: None,
     };
     let session_infos = vec![session_info_1, session_info_2];
     let resurrectable_sessions = vec![];

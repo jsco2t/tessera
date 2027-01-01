@@ -310,7 +310,7 @@ impl TabUiInfo {
             })
             .unwrap_or_default();
         TabUiInfo {
-            name: tab_info.name.clone(),
+            name: tab_info.display_name().to_owned(),
             panes,
             position: tab_info.position,
         }

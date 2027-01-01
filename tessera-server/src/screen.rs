@@ -854,7 +854,12 @@ pub enum ScreenInstruction {
         Option<NotificationEnd>, // completion signal
     ),
     SerializeLayoutForResurrection,
-    RenameSession(String, ClientId, Option<NotificationEnd>), // String -> new name
+    RenameSession {
+        name: String,
+        client_id: ClientId,
+        is_cli_client: bool,
+        completion_tx: Option<NotificationEnd>,
+    },
     UpdateSessionNameDraft(Vec<u8>, ClientId, Option<NotificationEnd>),
     UndoRenameSession(ClientId, Option<NotificationEnd>),
     ListClientsMetadata(Option<PathBuf>, ClientId, Option<NotificationEnd>), // Option<PathBuf> - default shell
@@ -1534,7 +1539,7 @@ impl From<&ScreenInstruction> for ScreenContext {
             ScreenInstruction::SerializeLayoutForResurrection => {
                 ScreenContext::SerializeLayoutForResurrection
             },
-            ScreenInstruction::RenameSession(..) => ScreenContext::RenameSession,
+            ScreenInstruction::RenameSession { .. } => ScreenContext::RenameSession,
             ScreenInstruction::UpdateSessionNameDraft(..) => ScreenContext::UpdateSessionNameDraft,
             ScreenInstruction::UndoRenameSession(..) => ScreenContext::UndoRenameSession,
             ScreenInstruction::ListClientsMetadata(..) => ScreenContext::ListClientsMetadata,
@@ -6752,10 +6757,14 @@ impl Screen {
             let tab_display_area = tab.get_display_area();
             let selectable_tiled_panes_count = tab.get_selectable_tiled_panes_count();
             let selectable_floating_panes_count = tab.get_selectable_floating_panes_count();
+            let label = tab
+                .single_pane_tab_name()
+                .filter(|label| label != &tab.name);
             let tab_info_for_screen = TabInfo {
                 focused_pane: None,
                 position: tab.position,
                 name: tab.name.clone(),
+                display_name: label,
                 active: self.active_tab_ids.values().any(|i| i == &tab.id),
                 panes_to_hide: tab.panes_to_hide_count(),
                 is_fullscreen_active: tab.is_fullscreen_active(),
@@ -6807,9 +6816,8 @@ impl Screen {
                         None
                     },
                     position: tab.position,
-                    name: tab
-                        .single_pane_tab_name()
-                        .unwrap_or_else(|| tab.name.clone()),
+                    name: tab.display_name(),
+                    display_name: None,
                     active: *active_tab_index == tab.id,
                     panes_to_hide: tab.panes_to_hide_count(),
                     is_fullscreen_active: tab.is_fullscreen_active(),
@@ -7116,6 +7124,7 @@ impl Screen {
                 .collect(),
             creation_time,
             attention_muted: self.attention.session_is_muted(),
+            endpoint_stamp: None,
         };
         self.bus
             .senders
@@ -7668,6 +7677,26 @@ impl Screen {
         Ok(())
     }
 
+    fn rename_session_for_client(
+        &mut self,
+        name: String,
+        client_id: ClientId,
+        is_cli_client: bool,
+        mut completion: Option<NotificationEnd>,
+    ) -> Result<()> {
+        if let Err(error) = self.rename_session(name)? {
+            log::error!("{}", error);
+            if is_cli_client {
+                if let Some(completion) = &mut completion {
+                    completion.set_error_message(error);
+                }
+            } else {
+                self.show_session_rename_error(client_id, error);
+            }
+        }
+        Ok(())
+    }
+
     pub fn rename_session(&mut self, name: String) -> Result<std::result::Result<(), String>> {
         if let Err(error_text) = tessera_utils::sessions::validate_session_name(&name) {
             return Ok(Err(error_text));
@@ -7690,6 +7719,11 @@ impl Screen {
                 "A resurrectable session by this name exists, cannot use this name.".to_owned(),
             ));
         }
+        if let Err(error) = tessera_utils::sessions::try_rename_session(&self.session_id, &name) {
+            return Ok(Err(format!(
+                "Could not record the new session name: {error}"
+            )));
+        }
         let err_context = || "Failed to rename session".to_string();
         let old_session_name = self.session_name.clone();
 
@@ -7707,8 +7741,6 @@ impl Screen {
             self.refresh_displayed_session_name(client_id)
                 .with_context(err_context)?;
         }
-
-        tessera_utils::sessions::rename_session(&self.session_id, &name);
 
         self.peer_sessions_cache.remove(&old_session_name);
         self.log_and_report_session_state()
@@ -9904,6 +9936,7 @@ impl Screen {
                 focused_pane: None,
                 position: tab.position,
                 name: tab.name.clone(),
+                display_name: None,
                 active: self.active_tab_ids.values().any(|i| i == &tab.id),
                 panes_to_hide: tab.panes_to_hide_count(),
                 is_fullscreen_active: tab.is_fullscreen_active(),
@@ -14306,6 +14339,7 @@ pub(crate) fn screen_thread_main(
                         .collect(),
                     creation_time,
                     attention_muted: screen.attention.session_is_muted(),
+                    endpoint_stamp: None,
                 };
 
                 let session_layout_metadata = if screen.session_serialization {
@@ -14326,19 +14360,12 @@ pub(crate) fn screen_thread_main(
                     })
                     .with_context(err_context)?;
             },
-            ScreenInstruction::RenameSession(name, client_id, _completion_tx) => {
-                if let Err(error_text) = screen.rename_session(name)? {
-                    log::error!("{}", error_text);
-                    if let Some(os_input) = &mut screen.bus.os_input {
-                        let _ = os_input.send_to_client(
-                            client_id,
-                            ServerToClientMsg::LogError {
-                                lines: vec![error_text],
-                            },
-                        );
-                    }
-                }
-            },
+            ScreenInstruction::RenameSession {
+                name,
+                client_id,
+                is_cli_client,
+                completion_tx,
+            } => screen.rename_session_for_client(name, client_id, is_cli_client, completion_tx)?,
             ScreenInstruction::UpdateSessionNameDraft(input, client_id, _completion_tx) => {
                 screen.update_session_name_draft(input, client_id)?;
                 screen.render(None)?;

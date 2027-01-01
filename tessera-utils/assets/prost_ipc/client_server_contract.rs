@@ -1445,6 +1445,10 @@ pub struct CliAssets {
     pub initial_panes: ::prost::alloc::vec::Vec<CommandOrPlugin>,
     #[prost(message, optional, tag = "14")]
     pub switch_context: ::core::option::Option<SwitchContext>,
+    #[prost(bool, optional, tag = "15")]
+    pub restore_saved_session: ::core::option::Option<bool>,
+    #[prost(bool, tag = "16")]
+    pub supports_exact_session_switch: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct LayoutInfo {
@@ -1508,6 +1512,10 @@ pub struct ConnectToSession {
     pub switch_context: ::core::option::Option<SwitchContext>,
     #[prost(string, optional, tag = "9")]
     pub managed_worktree_id: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "10")]
+    pub session_id: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "11")]
+    pub endpoint_stamp: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SwitchSessionAction {
@@ -2149,6 +2157,8 @@ pub struct Options {
     pub worktree_dir: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(string, optional, tag = "94")]
     pub default_pane_name: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(uint32, optional, tag = "95")]
+    pub saved_session_limit: ::core::option::Option<u32>,
 }
 /// Pane-targeting action messages
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

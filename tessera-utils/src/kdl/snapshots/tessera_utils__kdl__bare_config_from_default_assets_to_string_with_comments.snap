@@ -218,6 +218,10 @@ load_plugins {
 //   - false
 // 
 // session_serialization false
+
+// Maximum stopped sessions retained for restoration (1-250).
+// (Requires restart)
+// saved_session_limit 50
  
 // Whether pane viewports are serialized along with the session, default is false
 // Options:

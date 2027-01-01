@@ -1331,6 +1331,19 @@ fn navigator_creates_groups_stops_and_explicitly_removes_owned_worktree_resource
     parent.wait_until("second removal confirmation", |g| {
         g.contains("Removes checkout, branch and session data.")
     });
+    let mut completed_history = Vec::new();
+    for index in 0..100 {
+        let removed = store
+            .create(
+                &source,
+                "history-parent",
+                "history",
+                &format!("done-{index}"),
+            )
+            .unwrap();
+        store.remove(&removed.session_id).unwrap();
+        completed_history.push(removed.session_id);
+    }
     parent.send_stdin(b"y");
     parent.wait_until("cleanup finished", |g| g.contains("no worktree"));
     assert!(!record.path.exists());
@@ -1346,6 +1359,19 @@ fn navigator_creates_groups_stops_and_explicitly_removes_owned_worktree_resource
     assert_eq!(git(&source, &["symbolic-ref", "HEAD"]), source_branch);
     assert!(!source_pty.is_exited(), "parent session must remain alive");
     assert!(store.runtime_lease(&record.session_id).is_err());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while store.get(&completed_history[0]).unwrap().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a real worktree removal should queue cleanup of oldest completed history"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(store.get(&completed_history[1]).unwrap().is_some());
+    assert_eq!(
+        store.get(&record.session_id).unwrap().unwrap().state,
+        "removed"
+    );
     parent.send_stdin(&keys::ESC);
     parent.send_stdin(&keys::ESC);
     parent.quit();

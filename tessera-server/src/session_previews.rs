@@ -1,13 +1,15 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tessera_utils::consts::{session_layout_cache_file_name, TESSERA_SOCK_DIR};
+use tessera_utils::consts::TESSERA_SOCK_DIR;
 use tessera_utils::data::{SavedPanePreview, SavedSessionPreview, SavedTabPreview, SessionPreview};
 use tessera_utils::input::layout::{FloatingPaneLayout, Layout, Run, TiledPaneLayout};
 use tessera_utils::ipc::{
     ClientToServerMsg, IpcReceiverWithContext, IpcSenderWithContext, ServerToClientMsg,
 };
 use tessera_utils::session_index::layout_cwd;
-use tessera_utils::sessions::{validate_session_folder_name, validate_session_name};
+use tessera_utils::sessions::{
+    session_endpoint_stamp, validate_session_folder_name, validate_session_name,
+};
 
 pub const REMOTE_PREVIEW_TIMEOUT: Duration = Duration::from_millis(1000);
 pub const LOCAL_PREVIEW_ANSWER_TIMEOUT: Duration = Duration::from_millis(800);
@@ -32,25 +34,58 @@ fn checked_session_id(session_name: &str) -> Result<String, String> {
 
 pub fn running_session_preview(
     session_name: &str,
+    session_id: Option<String>,
+    expected_endpoint_stamp: Option<&str>,
     tab_index: Option<usize>,
     pane_id: Option<(u32, bool)>,
     anchor: Option<tessera_utils::data::PreviewAnchor>,
 ) -> SessionPreview {
-    let session_id = match checked_session_id(session_name) {
+    let requested_id = match session_id {
+        Some(id) => validate_session_folder_name(&id).map(|()| id),
+        None => checked_session_id(session_name),
+    };
+    let session_id = match requested_id {
         Ok(session_id) => session_id,
         Err(e) => return preview_error(session_name, tab_index, e),
     };
     let socket_path = TESSERA_SOCK_DIR.join(session_id);
+    running_session_preview_at(
+        &socket_path,
+        session_name,
+        expected_endpoint_stamp,
+        tab_index,
+        pane_id,
+        anchor,
+    )
+}
+
+fn running_session_preview_at(
+    socket_path: &Path,
+    session_name: &str,
+    expected_endpoint_stamp: Option<&str>,
+    tab_index: Option<usize>,
+    pane_id: Option<(u32, bool)>,
+    anchor: Option<tessera_utils::data::PreviewAnchor>,
+) -> SessionPreview {
     #[cfg(windows)]
-    let (stream, reply_stream) = match tessera_utils::pipe_pairs::connect_pair(&socket_path) {
+    let (stream, reply_stream) = match tessera_utils::pipe_pairs::connect_pair(socket_path) {
         Ok(pipes) => pipes,
         Err(e) => return preview_error(session_name, tab_index, e.to_string()),
     };
     #[cfg(not(windows))]
-    let stream = match tessera_utils::consts::ipc_connect(&socket_path) {
+    let stream = match tessera_utils::consts::ipc_connect(socket_path) {
         Ok(stream) => stream,
         Err(e) => return preview_error(session_name, tab_index, e.to_string()),
     };
+    if expected_endpoint_stamp
+        .is_some_and(|stamp| session_endpoint_stamp(socket_path).as_deref() != Some(stamp))
+    {
+        return preview_error(
+            session_name,
+            tab_index,
+            "The selected session endpoint has changed".to_owned(),
+        );
+    }
     let mut sender = IpcSenderWithContext::<ClientToServerMsg>::new(stream);
     if let Err(e) = sender.send_client_msg(ClientToServerMsg::RequestSessionPreview {
         tab_index: tab_index.map(|t| t as u32),
@@ -253,7 +288,15 @@ pub fn saved_session_preview(session_name: &str) -> SavedSessionPreview {
             }
         },
     };
-    let layout_path = session_layout_cache_file_name(&session_id);
+    let Some(layout_path) =
+        tessera_utils::saved_sessions::SavedSessions::default().discover_layout(&session_id)
+    else {
+        return SavedSessionPreview {
+            session_name: session_name.to_owned(),
+            error: Some("The saved session layout is unavailable".into()),
+            ..Default::default()
+        };
+    };
     match std::fs::read_to_string(&layout_path) {
         Ok(raw_layout) => {
             saved_session_preview_from_layout(session_name, &raw_layout, Some(layout_path))
@@ -340,7 +383,7 @@ layout {
     #[test]
     fn running_previews_refuse_names_that_leave_the_socket_folder() {
         for name in ["/tmp/tessera-preview-test", "../x", "a/b"] {
-            let preview = running_session_preview(name, None, None, None);
+            let preview = running_session_preview(name, None, None, None, None, None);
             assert!(
                 preview
                     .error
@@ -356,7 +399,56 @@ layout {
 
     #[test]
     fn a_missing_session_reports_an_error() {
-        let preview = running_session_preview("no-such-session-for-preview-test", None, None, None);
+        let preview = running_session_preview(
+            "no-such-session-for-preview-test",
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
         assert!(preview.error.is_some());
+    }
+
+    #[test]
+    fn an_explicit_preview_id_must_be_a_socket_filename() {
+        let preview =
+            running_session_preview("dev", Some("../outside".into()), None, None, None, None);
+        assert_eq!(preview.session_name, "dev");
+        assert!(preview
+            .error
+            .unwrap()
+            .contains("Invalid session name or id"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exact_preview_does_not_query_a_replacement_peer() {
+        use interprocess::local_socket::prelude::*;
+        use interprocess::local_socket::ListenerNonblockingMode;
+
+        let sockets = tempfile::tempdir().unwrap();
+        let path = sockets.path().join("peer");
+        let _original = tessera_utils::consts::ipc_bind(&path).unwrap();
+        let stamp = session_endpoint_stamp(&path).unwrap();
+        std::fs::rename(&path, sockets.path().join("original")).unwrap();
+        let replacement = tessera_utils::consts::ipc_bind(&path).unwrap();
+        replacement
+            .set_nonblocking(ListenerNonblockingMode::Both)
+            .unwrap();
+
+        let preview = running_session_preview_at(&path, "peer", Some(&stamp), None, None, None);
+        assert_eq!(preview.session_name, "peer");
+        assert_eq!(
+            preview.error.as_deref(),
+            Some("The selected session endpoint has changed"),
+        );
+        match replacement.accept() {
+            Ok(stream) => {
+                let mut receiver = IpcReceiverWithContext::<ClientToServerMsg>::new(stream);
+                assert!(receiver.try_recv_client_msg().is_err());
+            },
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock),
+        }
     }
 }

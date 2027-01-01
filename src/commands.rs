@@ -1,5 +1,5 @@
 use dialoguer::Confirm;
-use std::{path::PathBuf, process, time::Duration};
+use std::{path::PathBuf, process};
 
 use tessera_client::session_resolution::{self, AttachTarget, Resolved};
 use tessera_client::{
@@ -9,8 +9,9 @@ use tessera_client::{
 
 use tessera_utils::sessions::{
     assert_dead_session, assert_session, assert_session_ne, delete_session as delete_session_impl,
-    generate_unique_session_name, get_active_session, get_resurrectable_sessions, get_sessions,
-    kill_session as kill_session_impl, this_panes_session, ActiveSession, PaneSession,
+    delete_session_if_present, generate_unique_session_name, get_active_session, get_sessions,
+    kill_session as kill_session_impl, saved_sessions_for_deletion, this_panes_session,
+    ActiveSession, PaneSession,
 };
 
 use miette::{Report, Result};
@@ -61,33 +62,7 @@ pub(crate) fn kill_all_sessions(yes: bool) {
 }
 
 pub(crate) fn delete_all_sessions(yes: bool, force: bool) {
-    use std::collections::BTreeMap;
-    use tessera_server::background_jobs::scan_session_list_default_dirs;
-
-    let active_sessions: Vec<String> = get_sessions()
-        .unwrap_or_default()
-        .iter()
-        .map(|s| s.0.clone())
-        .collect();
-    let (_live_sessions, resurrectable_map) =
-        scan_session_list_default_dirs("", &[], &BTreeMap::new());
-    let mut resurrectable_sessions: Vec<(String, Duration)> =
-        resurrectable_map.into_iter().collect();
-    if force {
-        for entry in get_resurrectable_sessions() {
-            if !resurrectable_sessions.iter().any(|(n, _)| *n == entry.0) {
-                resurrectable_sessions.push(entry);
-            }
-        }
-    }
-    let dead_sessions: Vec<_> = if force {
-        resurrectable_sessions
-    } else {
-        resurrectable_sessions
-            .into_iter()
-            .filter(|(name, _)| !active_sessions.contains(name))
-            .collect()
-    };
+    let sessions = saved_sessions_for_deletion(force);
     if !yes {
         println!("WARNING: this action will delete all resurrectable sessions.");
         if !Confirm::new()
@@ -99,8 +74,8 @@ pub(crate) fn delete_all_sessions(yes: bool, force: bool) {
             process::exit(1);
         }
     }
-    for session in &dead_sessions {
-        delete_session_impl(&session.0, force);
+    for session in &sessions {
+        delete_session_if_present(session, force);
     }
     process::exit(0);
 }
@@ -539,11 +514,11 @@ fn run_client(opts: CliArgs, mut ssh_attach: Option<(String, Option<PaneId>)>) {
                 config_without_layout = reloaded_config;
                 config_options_without_layout = reloaded_options;
             }
-            if reconnect_to_session.name.is_some() {
+            if reconnect_to_session.name.is_some() || reconnect_to_session.session_id.is_some() {
                 opts.command = Some(Command::Sessions(Sessions::Attach {
                     args: AttachArgs {
                         session_name: reconnect_to_session.name.clone(),
-                        create: true,
+                        create: reconnect_to_session.session_id.is_none(),
                         ..AttachArgs::default()
                     },
                     create_background: false,
@@ -609,17 +584,28 @@ fn run_client(opts: CliArgs, mut ssh_attach: Option<(String, Option<PaneId>)>) {
         {
             should_create_detached = create_background;
 
+            let live_target = reconnect_to_session.as_ref().and_then(|target| {
+                target
+                    .session_id
+                    .as_deref()
+                    .map(|id| (id, target.endpoint_stamp.clone()))
+            });
+            let resolution = if let Some((id, endpoint_stamp)) = live_target {
+                session_resolution::resolve_live_attach(id, endpoint_stamp, config_options)
+            } else {
+                session_resolution::resolve_attach(
+                    AttachTarget {
+                        create: args.create || should_create_detached,
+                        ..AttachTarget::from(&args)
+                    },
+                    config_options,
+                    new_session_cwd.clone(),
+                )
+            };
             let Resolved {
                 mut client,
                 config_options,
-            } = match session_resolution::resolve_attach(
-                AttachTarget {
-                    create: args.create || should_create_detached,
-                    ..AttachTarget::from(&args)
-                },
-                config_options,
-                new_session_cwd.clone(),
-            ) {
+            } = match resolution {
                 Ok(resolved) => resolved,
                 Err(failure) => {
                     if opts.ssh_client {

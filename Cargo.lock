@@ -2909,6 +2909,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "shellexpand",
+ "socket2 0.5.7",
  "strip-ansi-escapes",
  "strum",
  "strum_macros",

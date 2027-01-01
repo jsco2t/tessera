@@ -425,6 +425,7 @@ pub struct PluginEnv {
     #[allow(dead_code)]
     pub plugin_own_data_dir: PathBuf,
     pub plugin_own_cache_dir: PathBuf,
+    pub(super) _storage_lease: Option<super::cache_retention::StorageLease>,
     pub path_to_default_shell: PathBuf,
     pub default_shell: Option<TerminalAction>,
     pub layout_dir: Option<PathBuf>,

@@ -178,6 +178,9 @@ jobs:
       - name: Run whole-app integration tests
         run: cargo xtask integration-test
 
+      - name: Run terminal and retention smoke tests
+        run: make test-smoke
+
   format:
     name: Check Formatting
     runs-on: ubuntu-latest

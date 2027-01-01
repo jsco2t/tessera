@@ -14,8 +14,16 @@ pub struct PromptCaller {
 pub const SERVER_NOTICE_CALLER_ID: PluginId = u32::MAX;
 pub const CLOSE_DIALOGUE_CALLER_ID: PluginId = u32::MAX - 1;
 const RENAME_DIALOGUE_CALLER_ID: PluginId = u32::MAX - 3;
+const EXACT_SESSION_SWITCH_ERROR_REQUEST_ID: u64 = 2;
 
 impl PromptCaller {
+    pub fn exact_switch_error(client_id: ClientId) -> Self {
+        PromptCaller {
+            plugin_id: SERVER_NOTICE_CALLER_ID,
+            client_id,
+            request_id: EXACT_SESSION_SWITCH_ERROR_REQUEST_ID,
+        }
+    }
     pub fn close_dialogue(client_id: ClientId, request_id: u64) -> Self {
         PromptCaller {
             plugin_id: CLOSE_DIALOGUE_CALLER_ID,
@@ -79,7 +87,12 @@ pub struct PromptRequests {
 }
 
 impl PromptRequests {
-    pub fn start(&mut self, caller: PromptCaller, message: PipeMessage, is_notice: bool) {
+    pub fn start(&mut self, caller: PromptCaller, message: PipeMessage, is_notice: bool) -> bool {
+        if caller == PromptCaller::exact_switch_error(caller.client_id)
+            && self.pending.contains_key(&caller)
+        {
+            return false;
+        }
         self.pending.insert(
             caller,
             PendingPrompt {
@@ -87,6 +100,7 @@ impl PromptRequests {
                 is_notice,
             },
         );
+        true
     }
     pub fn attach(
         &mut self,
@@ -278,6 +292,22 @@ mod tests {
         assert_eq!(asker.result_event(answer).1, Some(1));
         assert!(requests.is_waiting_for(&same_plugin_other_user));
         assert!(requests.reply(10, 7, PromptResult::Cancelled).is_empty());
+    }
+
+    #[test]
+    fn a_repeated_exact_switch_error_keeps_the_open_prompt_tracked() {
+        let mut requests = PromptRequests::default();
+        let notice = PromptCaller::exact_switch_error(1);
+        opened(&mut requests, notice, 10);
+
+        assert!(!requests.start(notice, message(notice), false));
+
+        let answer = PromptResult::Cancelled;
+        assert_eq!(
+            requests.reply(10, notice.request_id, answer.clone()),
+            vec![PromptAction::Deliver(notice, answer)]
+        );
+        assert!(!requests.is_waiting_for(&notice));
     }
 
     #[test]

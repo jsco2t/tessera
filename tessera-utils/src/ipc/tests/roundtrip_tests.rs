@@ -476,6 +476,8 @@ fn test_client_messages() {
                 .collect(),
             initial_panes: None,
             switch_context: None,
+            restore_saved_session: Some(true),
+            supports_exact_session_switch: true,
         },
     });
     test_client_roundtrip!(ClientToServerMsg::FirstClientConnected {
@@ -508,6 +510,8 @@ fn test_client_messages() {
                 startup_card: Some(crate::input::attention::StartupCard::Never),
                 disconnect_others: false,
             }),
+            restore_saved_session: None,
+            supports_exact_session_switch: false,
         },
     });
     test_client_roundtrip!(ClientToServerMsg::FirstClientConnected {
@@ -551,6 +555,7 @@ fn test_client_messages() {
                 attach_to_session: Some(true),
                 auto_layout: Some(true),
                 session_serialization: Some(true),
+                saved_session_limit: Some(175),
                 serialize_pane_viewport: Some(true),
                 scrollback_lines_to_serialize: Some(10000),
                 styled_underlines: Some(true),
@@ -615,6 +620,8 @@ fn test_client_messages() {
                 CommandOrPlugin::Plugin(RunPluginOrAlias::RunPlugin(RunPlugin::default())),
             ]),
             switch_context: None,
+            restore_saved_session: Some(false),
+            supports_exact_session_switch: true,
         },
     });
     test_client_roundtrip!(ClientToServerMsg::FirstClientConnected {
@@ -4396,6 +4403,8 @@ fn test_server_messages() {
             cwd: Some(PathBuf::from("/path/to/cwd")),
             switch_context: None,
             managed_worktree_id: None,
+            session_id: None,
+            endpoint_stamp: None,
         }
     });
     test_server_roundtrip!(ServerToClientMsg::SwitchSession {
@@ -4414,6 +4423,8 @@ fn test_server_messages() {
             cwd: Some(PathBuf::from("/path/to/cwd")),
             switch_context: None,
             managed_worktree_id: None,
+            session_id: None,
+            endpoint_stamp: None,
         }
     });
     test_server_roundtrip!(ServerToClientMsg::SwitchSession {
@@ -4425,6 +4436,8 @@ fn test_server_messages() {
             cwd: Some(PathBuf::from("/path/to/cwd")),
             switch_context: None,
             managed_worktree_id: None,
+            session_id: None,
+            endpoint_stamp: None,
         }
     });
     test_server_roundtrip!(ServerToClientMsg::SwitchSession {
@@ -4438,6 +4451,8 @@ fn test_server_messages() {
             cwd: Some(PathBuf::from("/path/to/cwd")),
             switch_context: None,
             managed_worktree_id: None,
+            session_id: None,
+            endpoint_stamp: None,
         }
     });
     test_server_roundtrip!(ServerToClientMsg::PaneRenderUpdate {
@@ -4887,6 +4902,25 @@ fn window_title_hostname_survives_options_protobuf_transport() {
             .unwrap();
         assert_eq!(restored.window_title_hostname, value);
     }
+}
+
+#[test]
+fn live_session_switch_preserves_the_exact_socket_id() {
+    use crate::client_server_contract::client_server_contract::ConnectToSession as Wire;
+    use prost::Message;
+    let fixture = b"\x52\x07peer-id\x5a\x05stamp";
+    let native = ConnectToSession::try_from(Wire::decode(fixture.as_slice()).unwrap()).unwrap();
+    assert_eq!(native.session_id.as_deref(), Some("peer-id"));
+    assert_eq!(native.endpoint_stamp.as_deref(), Some("stamp"));
+    assert_eq!(Wire::from(native).encode_to_vec(), fixture);
+    test_server_roundtrip!(ServerToClientMsg::SwitchSession {
+        connect_to_session: ConnectToSession {
+            name: Some("peer-id".into()),
+            session_id: Some("peer-id".into()),
+            endpoint_stamp: Some("stamp".into()),
+            ..Default::default()
+        }
+    });
 }
 
 #[test]

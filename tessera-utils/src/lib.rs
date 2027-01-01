@@ -43,6 +43,7 @@ pub mod pipe_access;
 #[cfg(windows)]
 pub mod pipe_pairs;
 pub mod remote_mirror;
+pub mod saved_sessions;
 pub mod session_index;
 pub mod session_link;
 pub mod sessions;

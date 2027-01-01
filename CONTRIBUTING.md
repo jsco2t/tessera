@@ -68,8 +68,9 @@ by default. `test-integration-debug` uses the ordinary debug profile.
 `test-e2e` builds the platform-specific test binary and runs the **five active root
 SSH cases**. Start the disposable Docker or Podman SSH container as described
 [below](#running-the-end-to-end-tests) first. Its bind mount must expose the selected
-Cargo target directory at `/usr/src/tessera`. This target does not run the separately
-ignored legacy server plugin tests. `test-smoke` uses Unix PTYs, `test-packaging`
+Cargo target directory at `/usr/src/tessera`. Native plugin API tests run with
+`test-unit`. On Linux, `test-smoke` uses Python 3, PTYs,
+and disposable storage to check session behavior and retention. `test-packaging`
 needs Python 3.11+ and Debian's `dpkg-deb`, and `test-fish` needs Python 3 and Fish.
 These three targets build the current debug binaries before checking them.
 
@@ -184,7 +185,12 @@ log::info!("my variable is: {:?}", my_variable);
 Logs rotate at 16 MiB per file, controlled by `LOG_MAX_BYTES` in
 [tessera-utils/src/logging.rs](tessera-utils/src/logging.rs).
 
-When running Tessera with the `--debug` flag, Tessera will dump a copy of all bytes received over the pty for each pane in: `/$temp_dir/tessera-<UID>/tessera-log/tessera-<pane_id>.log`. These might be useful when troubleshooting terminal issues.
+With `--debug`, Tessera queues terminal bytes for best-effort logging. On Unix,
+the trace path is `$temp_dir/tessera-<UID>/tessera-log/tessera-<pane_id>.log`.
+On Windows, it is `$temp_dir/tessera/tessera-log/tessera-<pane_id>.log`.
+Sessions with the same pane ID write to the same trace in this directory. Tessera
+keeps traces for up to 16 pane IDs and caps each current and `.log.old` file at
+4 MiB. Under load, the trace can have gaps.
 
 ## Toolchain Versions and MSRV
 

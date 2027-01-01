@@ -60,8 +60,11 @@ test-integration-debug: _require-nextest ## Run integration tests without optimi
 test-e2e: build-e2e ## Run the five active root SSH cases; requires the disposable SSH container
 	$(CARGO) test $(CARGO_FLAGS) -p tessera --lib --no-default-features $(ARGS) tests::e2e::cases:: -- --ignored --nocapture --test-threads=1 $(TEST_ARGS)
 
-test-smoke: build ## Run the real PTY launch, pane, detach/reattach and isolation smoke test
+test-smoke: build ## Run the real PTY launch, detach/reattach, isolation and retention checks
 	$(PYTHON) tests/tessera_smoke.py "$(TESSERA_BIN)"
+	$(PYTHON) tests/tessera_saved_session_retention.py "$(TESSERA_BIN)"
+	$(PYTHON) tests/tessera_debug_retention.py "$(TESSERA_BIN)"
+	$(PYTHON) tests/tessera_plugin_cache_retention.py "$(TESSERA_BIN)"
 
 test-packaging: build ## Check installer inputs and verify a Debian package round trip (Linux)
 	$(PYTHON) tests/tessera_packaging.py "$(TESSERA_BIN)"

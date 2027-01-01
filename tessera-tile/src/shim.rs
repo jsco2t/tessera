@@ -778,6 +778,15 @@ pub fn get_session_preview(name: &str, tab_index: Option<usize>, pane_id: Option
     });
 }
 
+/// Request a peer preview for an exact local socket identity.
+pub fn get_session_preview_by_id(name: &str, session_id: &str, endpoint_stamp: Option<String>) {
+    run_plugin_command(PluginCommand::GetSessionPreviewById {
+        name: name.to_owned(),
+        session_id: session_id.to_owned(),
+        endpoint_stamp,
+    });
+}
+
 pub fn get_session_preview_with_history(
     name: &str,
     tab_index: Option<usize>,

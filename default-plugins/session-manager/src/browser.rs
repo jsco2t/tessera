@@ -57,45 +57,17 @@ impl BrowserModel {
         current: Option<&str>,
         tabs: Option<&[TabInfo]>,
         panes: Option<&PaneManifest>,
-        inventory: Option<&GlobalAttention>,
+        include_suggestion_only_sessions: bool,
     ) -> Vec<SessionInfo> {
         let mut sessions = self.sessions.clone();
-        let inventory = inventory.filter(|g| !g.sessions.is_empty());
-        if let Some(global) = inventory {
-            sessions.retain(|s| {
-                s.is_current_session
-                    || global
-                        .sessions
-                        .iter()
-                        .any(|entry| entry.host.is_none() && entry.name == s.name)
-            });
-            for entry in global.sessions.iter().filter(|s| s.host.is_none()) {
-                if !sessions.iter().any(|s| s.name == entry.name) {
-                    sessions.push(SessionInfo {
-                        name: entry.name.clone(),
-                        is_current_session: entry.is_current,
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-        for summary in self.suggestions.iter().filter(|s| {
-            s.is_running
-                && inventory
-                    .map(|g| {
-                        g.sessions
-                            .iter()
-                            .any(|entry| entry.host.is_none() && entry.name == s.name)
-                    })
-                    .unwrap_or(true)
-        }) {
+        for summary in self.suggestions.iter().filter(|s| s.is_running) {
             if let Some(session) = sessions.iter_mut().find(|s| s.name == summary.name) {
                 if session.tabs.is_empty() {
                     let data = summary_session(summary);
                     session.tabs = data.tabs;
                     session.panes = data.panes;
                 }
-            } else {
+            } else if include_suggestion_only_sessions {
                 sessions.push(summary_session(summary));
             }
         }
@@ -117,11 +89,6 @@ impl BrowserModel {
             }
         }
         {
-            let current = current.or_else(|| {
-                inventory
-                    .map(|g| g.current_session.as_str())
-                    .filter(|n| !n.is_empty())
-            });
             if let Some(name) = current {
                 if !sessions.iter().any(|s| s.name == name) {
                     sessions.push(SessionInfo {
@@ -153,7 +120,7 @@ impl BrowserModel {
 pub fn same_preview_structure(left: &[SessionPreviewTab], right: &[SessionPreviewTab]) -> bool {
     left.len() == right.len()
         && left.iter().zip(right).all(|(a, b)| {
-            a.name == b.name
+            (!a.panes.is_empty() || a.name == b.name)
                 && a.panes
                     .iter()
                     .map(|p| (p.id, p.is_plugin))
@@ -301,7 +268,7 @@ mod tests {
             .into_iter()
             .collect(),
         };
-        let sessions = model.sessions_for(Some("work"), Some(&tabs), Some(&panes), None);
+        let sessions = model.sessions_for(Some("work"), Some(&tabs), Some(&panes), true);
         let work = sessions.iter().find(|s| s.name == "work").unwrap();
         assert_eq!(
             resolve_activation(work, Some(42), None, |_| true),
@@ -372,10 +339,15 @@ mod reconciliation_tests {
                 ..Default::default()
             },
         ]);
-        let inventory = GlobalAttention::build("here", vec![("here".into(), Default::default())]);
+        model.replace_sessions(vec![]);
+        model.set_suggestions(vec![SessionSuggestion {
+            name: "gone".into(),
+            is_running: true,
+            ..Default::default()
+        }]);
         assert_eq!(
             model
-                .sessions_for(Some("here"), None, None, Some(&inventory))
+                .sessions_for(Some("here"), None, None, false)
                 .iter()
                 .map(|s| s.name.as_str())
                 .collect::<Vec<_>>(),

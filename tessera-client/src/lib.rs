@@ -513,6 +513,12 @@ fn managed_worktree_connection_with_deadline(
 #[derive(Debug, Clone)]
 pub enum ClientInfo {
     Attach(String, Options),
+    AttachById {
+        id: String,
+        name: String,
+        options: Options,
+        endpoint_stamp: Option<String>,
+    },
     New(
         String,
         Option<LayoutInfo>,
@@ -526,7 +532,7 @@ pub enum ClientInfo {
 impl ClientInfo {
     pub fn get_session_name(&self) -> &str {
         match self {
-            Self::Attach(ref name, _) => name,
+            Self::Attach(name, _) | Self::AttachById { name, .. } => name,
             Self::New(ref name, _layout_info, _layout_cwd, _initial_panes) => name,
             Self::Resurrect(ref name, _, _, _) => name,
             Self::Watch(ref name, _) => name,
@@ -582,6 +588,30 @@ pub fn restore_terminal_after_ssh_loss(terminal: &dyn ClientOsApi) {
     let _ = output.flush();
 }
 
+fn requires_running_server(cli_args: &CliArgs, attach_session_id: Option<&str>) -> bool {
+    attach_session_id.is_some()
+        || cli_args.managed_worktree_id.is_some()
+        || cli_args.ssh_session_id.is_some()
+}
+
+fn connect_to_session_endpoint(
+    os_input: &dyn ClientOsApi,
+    path: &Path,
+    expected_stamp: Option<&str>,
+) -> io::Result<()> {
+    os_input.connect_to_running_server(path)?;
+    // Check after connecting and before sending focus or attaching the client.
+    if expected_stamp.is_some_and(|expected| {
+        tessera_utils::sessions::session_endpoint_stamp(path).as_deref() != Some(expected)
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "the selected session endpoint has changed",
+        ));
+    }
+    Ok(())
+}
+
 pub struct Handshake {
     pub message: ClientToServerMsg,
     pub starts_server: bool,
@@ -626,7 +656,7 @@ pub fn first_message(
     // startup files while attaching, including during automatic recovery.
     let config_file_path = match info {
         ClientInfo::New(..) | ClientInfo::Resurrect(..) => Config::config_file_path(cli_args),
-        ClientInfo::Attach(..) | ClientInfo::Watch(..) => None,
+        ClientInfo::Attach(..) | ClientInfo::AttachById { .. } | ClientInfo::Watch(..) => None,
     };
     let assets = |configuration_options: &Options,
                   layout: Option<LayoutInfo>,
@@ -648,11 +678,21 @@ pub fn first_message(
             host_terminal_env: host_terminal_env.clone(),
             initial_panes,
             switch_context: switch_context.clone(),
+            restore_saved_session: match info {
+                ClientInfo::Resurrect(..) => Some(true),
+                ClientInfo::New(..) => Some(false),
+                _ => None,
+            },
+            supports_exact_session_switch: true,
         }
     };
 
     match info {
-        ClientInfo::Attach(_name, attach_options) => Handshake {
+        ClientInfo::Attach(_, attach_options)
+        | ClientInfo::AttachById {
+            options: attach_options,
+            ..
+        } => Handshake {
             message: ClientToServerMsg::AttachClient {
                 cli_assets: assets(attach_options, None, false, None, None),
                 tab_position_to_focus,
@@ -873,6 +913,12 @@ fn start_client_once(
     info!("Starting Tessera client!");
 
     let own_session_name = info.get_session_name().to_owned();
+    let (attach_session_id, expected_endpoint_stamp) = match &info {
+        ClientInfo::AttachById {
+            id, endpoint_stamp, ..
+        } => (Some(id.clone()), endpoint_stamp.clone()),
+        _ => (None, None),
+    };
     if let Some(message) = sock_dir_ipc_pipe_length_error(&TESSERA_SOCK_DIR) {
         eprintln!("{}", message);
         std::process::exit(1);
@@ -981,6 +1027,15 @@ fn start_client_once(
             exit_after_worktree_handoff_error(&*os_input, &config_options, error);
         }
         path
+    } else if let Some(id) = attach_session_id.as_deref() {
+        if let Err(error) = tessera_utils::sessions::validate_session_folder_name(id) {
+            exit_after_startup_error(Some(terminal_teardown), error);
+        }
+        let path = tessera_utils::consts::session_id_socket_path(id);
+        if let Some(error) = ipc_pipe_length_error(&path) {
+            exit_after_startup_error(Some(terminal_teardown), error);
+        }
+        path
     } else if starts_server {
         create_ipc_pipe(&own_session_name, Some(terminal_teardown))
     } else {
@@ -1067,8 +1122,8 @@ fn start_client_once(
         os_input.connect_to_running_server(&ipc_pipe)
     } else if starts_managed_server {
         os_input.connect_to_managed_server(&ipc_pipe)
-    } else if cli_args.managed_worktree_id.is_some() || cli_args.ssh_session_id.is_some() {
-        os_input.connect_to_running_server(&ipc_pipe)
+    } else if requires_running_server(&cli_args, attach_session_id.as_deref()) {
+        connect_to_session_endpoint(&*os_input, &ipc_pipe, expected_endpoint_stamp.as_deref())
     } else {
         os_input.connect_to_server(&ipc_pipe)
     };
@@ -1711,6 +1766,8 @@ pub fn start_server_detached(
                 host_terminal_env: host_terminal_env(),
                 initial_panes: None,
                 switch_context: None,
+                restore_saved_session: Some(true),
+                supports_exact_session_switch: true,
             };
 
             let ipc_pipe = if let Some(id) = cli_args.ssh_session_id.as_deref() {
@@ -1768,6 +1825,8 @@ pub fn start_server_detached(
                 host_terminal_env: host_terminal_env(),
                 initial_panes,
                 switch_context: None,
+                restore_saved_session: Some(false),
+                supports_exact_session_switch: true,
             };
 
             let ipc_pipe = if let Some(id) = cli_args.ssh_session_id.as_deref() {

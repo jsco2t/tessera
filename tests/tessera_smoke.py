@@ -82,6 +82,19 @@ def wait_for(description, check, timeout=20):
     raise AssertionError("Timed out waiting for " + description)
 
 
+def wait_for_server_shutdown(root):
+    # The server removes its socket before its last retention pass. Keep the
+    # disposable files available until that detached process has exited.
+    prefix = str(root) + os.sep
+
+    def stopped():
+        commands = subprocess.check_output(["ps", "-A", "-ww", "-o", "command="], text=True)
+        return not any(line.partition(" --server ")[2].startswith(prefix)
+                       for line in commands.splitlines())
+
+    wait_for("disposable Tessera servers to finish shutdown", stopped)
+
+
 def check_terminal_only_launch(binary, env, cwd):
     env = {**env, "DISPLAY": ":54321"}
     env.pop("SSH_CONNECTION", None)
@@ -289,6 +302,7 @@ plugins {
             cli("kill-session", session, check=False)
             for client in clients:
                 client.close()
+            wait_for_server_shutdown(root)
 
 
 if __name__ == "__main__":

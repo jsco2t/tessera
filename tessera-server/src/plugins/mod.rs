@@ -1,4 +1,5 @@
 mod api_trace;
+mod cache_retention;
 mod error_log;
 mod native_bridge;
 pub(crate) use native_bridge::NativeBridgeSettings;
@@ -453,6 +454,7 @@ pub(crate) fn plugin_thread_main(
         background_plugins,
     } = startup;
     info!("Native component coordinator starts");
+    cache_retention::schedule();
     let plugin_dir = data_dir.join("plugins/");
     let plugin_global_data_dir = plugin_dir.join("data");
     layout.populate_plugin_aliases_in_layout(&plugin_aliases);
@@ -1487,7 +1489,9 @@ pub(crate) fn plugin_thread_main(
                 } else {
                     tessera_utils::prompt::PROMPT_PLUGIN_URL
                 };
-                native_bridge.start_prompt_popup(caller, pipe_message, request.is_notice());
+                if !native_bridge.start_prompt_popup(caller, pipe_message, request.is_notice()) {
+                    continue;
+                }
                 match RunPluginOrAlias::from_url(plugin_url, &None, Some(&plugin_aliases), None) {
                     Ok(run_plugin_or_alias) => {
                         drop(

@@ -879,6 +879,8 @@ impl From<crate::input::cli_assets::CliAssets>
                 .map(|panes| panes.into_iter().map(|p| p.into()).collect())
                 .unwrap_or_default(),
             switch_context: cli_assets.switch_context.map(|c| c.into()),
+            restore_saved_session: cli_assets.restore_saved_session,
+            supports_exact_session_switch: cli_assets.supports_exact_session_switch,
         }
     }
 }
@@ -924,6 +926,8 @@ impl TryFrom<crate::client_server_contract::client_server_contract::CliAssets>
                 .switch_context
                 .map(|c| c.try_into())
                 .transpose()?,
+            restore_saved_session: cli_assets.restore_saved_session,
+            supports_exact_session_switch: cli_assets.supports_exact_session_switch,
         })
     }
 }
@@ -984,6 +988,7 @@ impl From<crate::input::options::Options>
             attach_to_session: options.attach_to_session,
             auto_layout: options.auto_layout,
             session_serialization: options.session_serialization,
+            saved_session_limit: options.saved_session_limit,
             serialize_pane_viewport: options.serialize_pane_viewport,
             scrollback_lines_to_serialize: options.scrollback_lines_to_serialize.map(|s| s as u32),
             styled_underlines: options.styled_underlines,
@@ -1071,6 +1076,13 @@ impl TryFrom<crate::client_server_contract::client_server_contract::Options>
             OnForceClose as ProtoOnForceClose,
         };
 
+        if options
+            .saved_session_limit
+            .is_some_and(|limit| !crate::saved_sessions::is_valid_limit(limit))
+        {
+            return Err(anyhow!("saved_session_limit must be between 1 and 250"));
+        }
+
         Ok(Self {
             reconnect_to_previous_session: options.reconnect_to_previous_session,
             window_title_hostname: options.window_title_hostname,
@@ -1130,6 +1142,7 @@ impl TryFrom<crate::client_server_contract::client_server_contract::Options>
             attach_to_session: options.attach_to_session,
             auto_layout: options.auto_layout,
             session_serialization: options.session_serialization,
+            saved_session_limit: options.saved_session_limit,
             serialize_pane_viewport: options.serialize_pane_viewport,
             scrollback_lines_to_serialize: options
                 .scrollback_lines_to_serialize
@@ -3801,6 +3814,8 @@ impl From<crate::data::ConnectToSession>
             layout: connect.layout.map(|l| l.into()),
             cwd: connect.cwd.map(|p| p.to_string_lossy().to_string()),
             switch_context: connect.switch_context.map(|c| c.into()),
+            session_id: connect.session_id,
+            endpoint_stamp: connect.endpoint_stamp,
         }
     }
 }
@@ -3820,6 +3835,8 @@ impl TryFrom<crate::client_server_contract::client_server_contract::ConnectToSes
             layout: connect.layout.map(|l| l.try_into()).transpose()?,
             cwd: connect.cwd.map(PathBuf::from),
             switch_context: connect.switch_context.map(|c| c.try_into()).transpose()?,
+            session_id: connect.session_id,
+            endpoint_stamp: connect.endpoint_stamp,
         })
     }
 }

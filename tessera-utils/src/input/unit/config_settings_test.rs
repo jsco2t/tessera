@@ -49,6 +49,7 @@ fn every_option_set() -> Options {
         attach_to_session: Some(true),
         auto_layout: Some(false),
         session_serialization: Some(false),
+        saved_session_limit: Some(175),
         serialize_pane_viewport: Some(true),
         scrollback_lines_to_serialize: Some(1000),
         styled_underlines: Some(false),

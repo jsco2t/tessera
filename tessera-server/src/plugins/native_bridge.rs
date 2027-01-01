@@ -62,12 +62,12 @@ use tessera_utils::{
 /// On Windows, colons in URL strings (e.g. `tessera:tab-bar`, `file:///...`)
 /// are illegal in path components. Replace them with underscores.
 #[cfg(windows)]
-fn make_plugin_url_path_safe(url: String) -> String {
+pub(super) fn make_plugin_url_path_safe(url: String) -> String {
     url.replace(':', "_")
 }
 
 #[cfg(not(windows))]
-fn make_plugin_url_path_safe(url: String) -> String {
+pub(super) fn make_plugin_url_path_safe(url: String) -> String {
     url
 }
 
@@ -168,7 +168,7 @@ impl LoadingContext {
             .join(make_plugin_url_path_safe(
                 Url::from(&plugin_config.location).to_string(),
             ))
-            .join("plugin_cache");
+            .join(super::cache_retention::CACHE_DIR);
         let default_mode = native_bridge
             .base_modes
             .get(&client_id)
@@ -3104,8 +3104,8 @@ impl NativeBridge {
         caller: PromptCaller,
         pipe_message: PipeMessage,
         is_notice: bool,
-    ) {
-        self.prompt_requests.start(caller, pipe_message, is_notice);
+    ) -> bool {
+        self.prompt_requests.start(caller, pipe_message, is_notice)
     }
     pub fn attach_prompt_popup(
         &mut self,

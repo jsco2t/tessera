@@ -1,6 +1,5 @@
 use tessera_utils::consts::{
-    session_info_cache_file_name, session_info_folder_for_session, session_layout_cache_file_name,
-    TESSERA_SESSION_INFO_CACHE_DIR, TESSERA_SOCK_DIR,
+    session_info_cache_file_name, TESSERA_SESSION_INFO_CACHE_DIR, TESSERA_SOCK_DIR,
 };
 #[allow(unused_imports)]
 use tessera_utils::data::{Event, HttpVerb, LayoutInfo, SessionInfo};
@@ -11,9 +10,8 @@ use isahc::prelude::*;
 use isahc::AsyncReadResponseExt;
 use isahc::{config::RedirectPolicy, HttpClient, Request};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -26,6 +24,7 @@ use crate::os_input_output::PaneEnv;
 use crate::panes::PaneId;
 use crate::plugins::{PluginId, PluginInstruction};
 use crate::pty::PtyInstruction;
+use crate::saved_layout::{replace_session_file, SavedLayoutWriter};
 use crate::screen::ScreenInstruction;
 use crate::thread_bus::Bus;
 use crate::{ClientId, ServerInstruction};
@@ -37,8 +36,8 @@ pub enum BackgroundJob {
     StopPluginLoadingAnimation(u32),        // u32 - plugin_id
     ReportSessionInfo(String, SessionInfo), // String - session name
     SetLiveInventoryPolling(bool),
+    RefreshSavedSessionUse,
     ReportPluginList(BTreeMap<PluginId, RunPlugin>), // String - session name
-    ReportLayoutInfo((String, BTreeMap<String, String>)), // BTreeMap<file_name, pane_contents>
     RunCommand(
         PluginId,
         ClientId,
@@ -94,6 +93,8 @@ pub enum BackgroundJob {
         plugin_id: PluginId,
         client_id: ClientId,
         session_name: String,
+        session_id: Option<String>,
+        endpoint_stamp: Option<String>,
         tab_index: Option<usize>,
         pane_id: Option<(u32, bool)>,
         anchor: Option<tessera_utils::data::PreviewAnchor>,
@@ -120,7 +121,7 @@ impl From<&BackgroundJob> for BackgroundJobContext {
             },
             BackgroundJob::ReportSessionInfo(..) => BackgroundJobContext::ReportSessionInfo,
             BackgroundJob::SetLiveInventoryPolling(..) => BackgroundJobContext::LiveInventory,
-            BackgroundJob::ReportLayoutInfo(..) => BackgroundJobContext::ReportLayoutInfo,
+            BackgroundJob::RefreshSavedSessionUse => BackgroundJobContext::ReportSessionInfo,
             BackgroundJob::RunCommand(..) => BackgroundJobContext::RunCommand,
             BackgroundJob::RunInBackground { .. } => BackgroundJobContext::RunInBackground,
             BackgroundJob::WebRequest(..) => BackgroundJobContext::WebRequest,
@@ -345,6 +346,7 @@ pub(crate) fn background_jobs_main(
     disable_session_metadata: bool,
     session_id: String,
     live_sessions: crate::attention::peers::LiveSessions,
+    saved_layout: Arc<Mutex<SavedLayoutWriter>>,
 ) -> Result<()> {
     let err_context = || "failed to write to pty".to_string();
     let mut running_jobs: HashMap<DebouncedJob, Instant> = HashMap::new();
@@ -353,7 +355,6 @@ pub(crate) fn background_jobs_main(
     let current_session_info = Arc::new(Mutex::new(SessionInfo::default()));
     let current_session_plugin_list: Arc<Mutex<BTreeMap<PluginId, RunPlugin>>> =
         Arc::new(Mutex::new(BTreeMap::new()));
-    let current_session_layout = Arc::new(Mutex::new((String::new(), BTreeMap::new())));
 
     let _ = SESSION_SCAN_STATE.set(SessionScanState {
         current_session_name: current_session_name.clone(),
@@ -470,7 +471,7 @@ pub(crate) fn background_jobs_main(
     if !disable_session_metadata {
         let current_session_name = current_session_name.clone();
         let current_session_info = current_session_info.clone();
-        let current_session_layout = current_session_layout.clone();
+        let senders = bus.senders.clone();
         let session_id = session_id.clone();
         let stopped = session_metadata_writer_stopped.clone();
         let changed = session_metadata_changed.clone();
@@ -492,7 +493,8 @@ pub(crate) fn background_jobs_main(
                 };
                 let name = current_session_name.clone();
                 let info = current_session_info.clone();
-                let layout = current_session_layout.clone();
+                let layout = saved_layout.clone();
+                let senders = senders.clone();
                 let session_id = session_id.clone();
                 let stopped = stopped.clone();
                 let keep_running = tokio::task::spawn_blocking(move || {
@@ -502,11 +504,15 @@ pub(crate) fn background_jobs_main(
                     }
                     if !name.lock().unwrap().is_empty() && !session_id.is_empty() {
                         let info = info.lock().unwrap().clone();
+                        publish_live_session_metadata(&session_id, &info);
                         if write_layout {
-                            let layout = layout.lock().unwrap().clone();
-                            write_session_state_to_disk(session_id, info, layout);
-                        } else {
-                            publish_live_session_metadata(&session_id, &info);
+                            match layout.lock().unwrap().flush() {
+                                Ok(true) => report_session_save_time(&senders),
+                                Ok(false) => {},
+                                Err(error) => {
+                                    log::warn!("Could not save session {session_id}: {error}")
+                                },
+                            }
                         }
                     }
                     true
@@ -592,20 +598,15 @@ pub(crate) fn background_jobs_main(
             BackgroundJob::SetLiveInventoryPolling(has_view) => {
                 live_inventory_polling.send_replace(has_view);
             },
+            BackgroundJob::RefreshSavedSessionUse => {
+                if let Err(error) =
+                    tessera_utils::saved_sessions::SavedSessions::default().record_use(&session_id)
+                {
+                    log::warn!("Could not refresh saved-session recency: {error}");
+                }
+            },
             BackgroundJob::ReportPluginList(plugin_list) => {
                 *current_session_plugin_list.lock().unwrap() = plugin_list;
-            },
-            BackgroundJob::ReportLayoutInfo(session_layout) => {
-                *current_session_layout.lock().unwrap() = session_layout;
-
-                // Update session save time for plugin query
-                let timestamp_millis = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let _ = bus
-                    .senders
-                    .send_to_plugin(PluginInstruction::UpdateSessionSaveTime(timestamp_millis));
             },
             BackgroundJob::RunCommand(
                 plugin_id,
@@ -1163,12 +1164,15 @@ pub(crate) fn background_jobs_main(
                 plugin_id,
                 client_id,
                 session_name,
+                session_id,
+                endpoint_stamp,
                 tab_index,
                 pane_id,
                 anchor,
             } => {
                 let senders = bus.senders.clone();
-                let is_current = *current_session_name.lock().unwrap() == session_name;
+                let is_current =
+                    session_id.is_none() && *current_session_name.lock().unwrap() == session_name;
                 thread::spawn(move || {
                     let preview = if is_current {
                         crate::session_previews::current_session_preview(
@@ -1181,6 +1185,8 @@ pub(crate) fn background_jobs_main(
                     } else {
                         crate::session_previews::running_session_preview(
                             &session_name,
+                            session_id,
+                            endpoint_stamp.as_deref(),
                             tab_index,
                             pane_id,
                             anchor,
@@ -1286,30 +1292,16 @@ fn file_content_changed(path: &std::path::Path, new_content: &[u8]) -> bool {
     }
 }
 
-fn write_session_metadata(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let directory = path.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Missing session metadata directory",
-        )
-    })?;
-    fs::create_dir_all(directory)?;
-    // Other sessions read the manifest while this one is running. Publish
-    // a complete replacement so they never see a partially written record.
-    let mut pending = tempfile::NamedTempFile::new_in(directory)?;
-    pending.write_all(contents)?;
-    // std retries replacement on Windows with a rename that allows open readers.
-    let pending = pending.into_temp_path();
-    fs::rename(&pending, path)
-}
-
 fn sidebar_inventory_changed(previous: &SessionInfo, next: &SessionInfo) -> bool {
     previous.session_id != next.session_id
         || previous.runtime_id != next.runtime_id
         || previous.name != next.name
         || previous.tabs.len() != next.tabs.len()
         || previous.tabs.iter().zip(&next.tabs).any(|(old, new)| {
-            old.tab_id != new.tab_id || old.position != new.position || old.name != new.name
+            old.tab_id != new.tab_id
+                || old.position != new.position
+                || old.name != new.name
+                || old.display_name != new.display_name
         })
         || previous.panes.panes.len() != next.panes.panes.len()
         || next.panes.panes.iter().any(|(tab, panes)| {
@@ -1325,42 +1317,20 @@ fn sidebar_inventory_changed(previous: &SessionInfo, next: &SessionInfo) -> bool
         })
 }
 
-fn publish_live_session_metadata(session_id: &str, info: &SessionInfo) {
+pub(crate) fn publish_live_session_metadata(session_id: &str, info: &SessionInfo) {
     let file_name = session_info_cache_file_name(session_id);
     let metadata = info.to_string();
     if file_content_changed(&file_name, metadata.as_bytes()) {
-        let _ = write_session_metadata(&file_name, metadata.as_bytes());
+        let _ = replace_session_file(&file_name, metadata.as_bytes());
     }
 }
 
-pub fn write_session_state_to_disk(
-    session_id: String,
-    current_session_info: SessionInfo,
-    current_session_layout: (String, BTreeMap<String, String>),
-) {
-    let (current_session_layout, layout_files_to_write) = current_session_layout;
-    publish_live_session_metadata(&session_id, &current_session_info);
-
-    if !current_session_layout.is_empty() {
-        let layout_cache_file_name = session_layout_cache_file_name(&session_id);
-        if file_content_changed(&layout_cache_file_name, current_session_layout.as_bytes()) {
-            let _wrote_layout_file =
-                std::fs::create_dir_all(session_info_folder_for_session(&session_id).as_path())
-                    .and_then(|_| std::fs::File::create(&layout_cache_file_name))
-                    .and_then(|mut f| write!(f, "{}", current_session_layout));
-        }
-        let session_info_folder = session_info_folder_for_session(&session_id);
-        for (external_file_name, external_file_contents) in layout_files_to_write {
-            let external_file_path = session_info_folder.join(&external_file_name);
-            if file_content_changed(&external_file_path, external_file_contents.as_bytes()) {
-                std::fs::File::create(&external_file_path)
-                    .and_then(|mut f| write!(f, "{}", external_file_contents))
-                    .unwrap_or_else(|e| {
-                        log::error!("Failed to write layout metadata file: {:?}", e);
-                    });
-            }
-        }
-    }
+pub(crate) fn report_session_save_time(senders: &crate::thread_bus::ThreadSenders) {
+    let timestamp_millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let _ = senders.send_to_plugin(PluginInstruction::UpdateSessionSaveTime(timestamp_millis));
 }
 
 pub fn scan_session_list(
@@ -1382,7 +1352,7 @@ pub fn scan_session_list(
         }
     }
     let resurrectable_sessions =
-        find_resurrectable_sessions(&session_infos_on_machine, session_info_cache_dir);
+        find_resurrectable_sessions(&session_infos_on_machine, sock_dir, session_info_cache_dir);
     (session_infos_on_machine, resurrectable_sessions)
 }
 
@@ -1402,11 +1372,25 @@ pub fn scan_session_list_default_dirs(
 
 fn find_resurrectable_sessions(
     session_infos_on_machine: &BTreeMap<String, SessionInfo>,
+    sock_dir: &Path,
     session_info_cache_dir: &Path,
 ) -> BTreeMap<String, Duration> {
-    // Cache folders are keyed by session id; map each to its display name so we
-    // can compare against the (name-keyed) live set and report a readable name.
+    // A live manifest and the registry can disagree on the current display
+    // name. Use socket identity to exclude that session's saved layout.
+    let live_ids: BTreeSet<_> = session_infos_on_machine
+        .values()
+        .filter_map(|session| session.session_id.as_deref())
+        .collect();
     let names_by_id = tessera_utils::session_index::session_names_by_id();
+    let overridden =
+        sock_dir == TESSERA_SOCK_DIR.as_path() && tessera_utils::envs::get_socket_dir().is_ok();
+    let index_name = tessera_utils::session_index::index_file_name(sock_dir, overridden);
+    let saved = tessera_utils::saved_sessions::SavedSessions::new(
+        session_info_cache_dir.to_path_buf(),
+        sock_dir.to_path_buf(),
+        session_info_cache_dir.with_file_name(index_name),
+    );
+    let can_discover = saved.discovery_filter();
     match fs::read_dir(session_info_cache_dir) {
         Ok(files_in_session_info_folder) => {
             let files_that_are_folders = files_in_session_info_folder
@@ -1415,7 +1399,9 @@ fn find_resurrectable_sessions(
             files_that_are_folders
                 .filter_map(|folder_name| {
                     let id = folder_name.file_name()?.to_str()?.to_owned();
-                    if tessera_utils::consts::is_internal_session_name(&id) {
+                    if tessera_utils::consts::is_internal_session_name(&id)
+                        || live_ids.contains(id.as_str())
+                    {
                         return None;
                     }
                     let session_name = names_by_id.get(&id).cloned().unwrap_or_else(|| id.clone());
@@ -1423,25 +1409,27 @@ fn find_resurrectable_sessions(
                         // this is not a dead session...
                         return None;
                     }
-                    let layout_file_name = folder_name.join("session-layout.kdl");
-                    let ctime = match std::fs::metadata(&layout_file_name)
-                        .and_then(|metadata| metadata.created())
-                    {
-                        Ok(created) => Some(created),
-                        Err(e) => {
-                            if e.kind() == std::io::ErrorKind::NotFound {
-                                return None; // no layout file, cannot resurrect session, let's not
-                                             // list it
-                            } else {
-                                log::error!(
-                                    "Failed to read created stamp of resurrection file: {:?}",
-                                    e
-                                );
-                            }
-                            None
+                    let layout_file =
+                        folder_name.join(tessera_utils::session_index::SESSION_LAYOUT_FILE_NAME);
+                    let metadata = match fs::symlink_metadata(&layout_file) {
+                        Ok(metadata) if metadata.is_file() => metadata,
+                        Ok(_) => return None,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                        Err(error) => {
+                            log::warn!(
+                                "Could not inspect saved session layout {}: {error}",
+                                layout_file.display(),
+                            );
+                            return None;
                         },
                     };
-                    let elapsed_duration = ctime
+                    if !can_discover(&id) {
+                        return None;
+                    }
+                    let elapsed_duration = metadata
+                        .created()
+                        .or_else(|_| metadata.modified())
+                        .ok()
                         .and_then(|ctime| ctime.elapsed().ok())
                         .unwrap_or_default();
                     Some((session_name, elapsed_duration))
@@ -1457,6 +1445,28 @@ fn find_resurrectable_sessions(
 
 #[cfg(test)]
 #[test]
+fn session_inventory_only_lists_regular_saved_layouts() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("session_info");
+    let sockets = root.path().join("sockets");
+    let valid = cache.join("regular-snapshot").join("session-layout.kdl");
+    fs::create_dir_all(valid.parent().unwrap()).unwrap();
+    fs::write(&valid, "layout { pane; }").unwrap();
+    fs::create_dir_all(cache.join("directory-snapshot").join("session-layout.kdl")).unwrap();
+    #[cfg(unix)]
+    {
+        let link = cache.join("linked-snapshot").join("session-layout.kdl");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(valid, link).unwrap();
+    }
+
+    let (_, saved) = scan_session_list("current", &[], &BTreeMap::new(), &sockets, &cache);
+
+    assert_eq!(saved.into_keys().collect::<Vec<_>>(), ["regular-snapshot"]);
+}
+
+#[cfg(test)]
+#[test]
 fn session_metadata_replacement_preserves_an_open_readers_snapshot() {
     use std::io::Read;
 
@@ -1464,10 +1474,10 @@ fn session_metadata_replacement_preserves_an_open_readers_snapshot() {
     let path = dir.path().join("session-id/session-metadata.kdl");
     let previous = SessionInfo::new("old".to_owned());
     let next = SessionInfo::new("new".to_owned());
-    write_session_metadata(&path, previous.to_string().as_bytes()).unwrap();
+    replace_session_file(&path, previous.to_string().as_bytes()).unwrap();
     let mut open_reader = fs::File::open(&path).unwrap();
 
-    write_session_metadata(&path, next.to_string().as_bytes()).unwrap();
+    replace_session_file(&path, next.to_string().as_bytes()).unwrap();
 
     let mut old_contents = String::new();
     open_reader.read_to_string(&mut old_contents).unwrap();
@@ -1600,6 +1610,117 @@ mod tests {
         assert!(live.is_empty());
         assert_eq!(resurrectable.len(), 1);
         assert!(resurrectable.contains_key("dead-beta"));
+    }
+
+    #[test]
+    fn scan_session_list_ignores_unidentified_listeners() {
+        let sock_dir = tempdir().unwrap();
+        let info_dir = tempdir().unwrap();
+        let _listener = make_socket(sock_dir.path(), "unidentified-listener");
+
+        let (live, _) = scan_session_list(
+            "me",
+            &[],
+            &BTreeMap::new(),
+            sock_dir.path(),
+            info_dir.path(),
+        );
+
+        assert!(live.is_empty(), "{live:?}");
+    }
+
+    #[test]
+    fn scan_session_list_uses_the_attachable_socket_name_without_an_index_entry() {
+        let sock_dir = tempdir().unwrap();
+        let info_dir = tempdir().unwrap();
+        let id = "unregistered-live-scan-id";
+        let legacy_name = "unregistered-live-scan-label";
+        let _listener = make_socket(sock_dir.path(), id);
+        let _legacy_listener = make_socket(sock_dir.path(), legacy_name);
+        let mut info = SessionInfo::new(legacy_name.into());
+        info.tabs.push(TabInfo {
+            name: "peer-tab".into(),
+            ..Default::default()
+        });
+        write_metadata(info_dir.path(), id, &info);
+        write_metadata(
+            info_dir.path(),
+            legacy_name,
+            &SessionInfo::new(legacy_name.into()),
+        );
+        write_layout(info_dir.path(), id);
+
+        let (live, resurrectable) = scan_session_list(
+            "me",
+            &[],
+            &BTreeMap::new(),
+            sock_dir.path(),
+            info_dir.path(),
+        );
+
+        assert_eq!(live.len(), 2);
+        assert_eq!(live[id].name, id);
+        assert_eq!(live[id].session_id.as_deref(), Some(id));
+        assert_eq!(live[id].tabs[0].name, "peer-tab");
+        assert_eq!(live[legacy_name].session_id.as_deref(), Some(legacy_name));
+        assert!(resurrectable.is_empty(), "{resurrectable:?}");
+    }
+
+    #[test]
+    fn scan_session_list_does_not_treat_a_leftover_socket_as_live() {
+        let sock_dir = tempdir().unwrap();
+        let info_dir = tempdir().unwrap();
+        let listener = make_socket(sock_dir.path(), "crashed");
+        write_metadata(
+            info_dir.path(),
+            "crashed",
+            &SessionInfo::new("crashed".into()),
+        );
+        write_layout(info_dir.path(), "crashed");
+        let (live, resurrectable) = scan_session_list(
+            "me",
+            &[],
+            &BTreeMap::new(),
+            sock_dir.path(),
+            info_dir.path(),
+        );
+        assert!(live.contains_key("crashed"));
+        assert!(resurrectable.is_empty());
+
+        drop(listener);
+        assert!(sock_dir.path().join("crashed").exists());
+        let (live, resurrectable) = scan_session_list(
+            "me",
+            &[],
+            &BTreeMap::new(),
+            sock_dir.path(),
+            info_dir.path(),
+        );
+        assert!(live.is_empty());
+        assert!(resurrectable.contains_key("crashed"));
+    }
+
+    #[test]
+    fn live_inventory_distinguishes_replacements_without_a_runtime_id() {
+        let sockets = tempdir().unwrap();
+        let cache = tempdir().unwrap();
+        let id = "restarted-peer";
+        let _original = make_socket(sockets.path(), id);
+        write_metadata(cache.path(), id, &SessionInfo::new(id.into()));
+        let scan = || {
+            tessera_utils::sessions::read_live_session_states("local", sockets.path(), cache.path())
+                .remove(id)
+                .unwrap()
+        };
+        let before = scan();
+        std::fs::rename(sockets.path().join(id), sockets.path().join(".old-peer")).unwrap();
+        let _replacement = make_socket(sockets.path(), id);
+        let after = scan();
+
+        assert_eq!(before.session_id, after.session_id);
+        assert_eq!((before.runtime_id, after.runtime_id), (None, None));
+        assert!(before.endpoint_stamp.is_some() && after.endpoint_stamp.is_some());
+        assert_ne!(before.endpoint_stamp, after.endpoint_stamp);
     }
 
     #[test]

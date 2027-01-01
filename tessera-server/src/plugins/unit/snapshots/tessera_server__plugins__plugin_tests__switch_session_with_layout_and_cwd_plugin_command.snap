@@ -1,10 +1,11 @@
 ---
-source: tessera-server/src/plugins/./unit/plugin_tests.rs
+source: tessera-server/src/plugins/unit/plugin_tests.rs
 expression: "format!(\"{:#?}\", switch_session_event)"
 ---
 Some(
     SwitchSession(
         ConnectToSession {
+            managed_worktree_id: None,
             name: Some(
                 "my_other_new_session_with_cwd",
             ),
@@ -19,7 +20,8 @@ Some(
                 "/foo/bar",
             ),
             switch_context: None,
-            remote_url: None,
+            session_id: None,
+            endpoint_stamp: None,
         },
         1,
         Some(

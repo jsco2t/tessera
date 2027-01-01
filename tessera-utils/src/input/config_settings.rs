@@ -112,6 +112,7 @@ fn option_values(options: &Options, values: &mut BTreeMap<SettingKey, Option<Str
         attach_to_session,
         auto_layout,
         session_serialization,
+        saved_session_limit,
         serialize_pane_viewport,
         scrollback_lines_to_serialize,
         styled_underlines,
@@ -210,6 +211,10 @@ fn option_values(options: &Options, values: &mut BTreeMap<SettingKey, Option<Str
         (
             SettingKey::SessionSerialization,
             display_text(session_serialization),
+        ),
+        (
+            SettingKey::SavedSessionLimit,
+            display_text(saved_session_limit),
         ),
         (
             SettingKey::SerializePaneViewport,
@@ -715,6 +720,7 @@ pub fn copy_setting(target: &mut Config, source: &Config, key: SettingKey) {
         SettingKey::SessionSerialization => {
             options.session_serialization = from.session_serialization
         },
+        SettingKey::SavedSessionLimit => options.saved_session_limit = from.saved_session_limit,
         SettingKey::SerializePaneViewport => {
             options.serialize_pane_viewport = from.serialize_pane_viewport
         },

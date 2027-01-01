@@ -151,16 +151,30 @@ enum Intent {
     SwitchToWorktree(WorktreeConnectTarget),
     Width(SlotId, usize),
     Focus(PaneId),
-    Switch(String, usize, Option<PaneId>),
-    SwitchManaged(String, String, usize, Option<PaneId>),
+    Switch {
+        name: String,
+        session_id: Option<String>,
+        endpoint_stamp: Option<String>,
+        tab: Option<usize>,
+        pane: Option<PaneId>,
+    },
+    SwitchManaged(String, String, Option<usize>, Option<PaneId>),
     OpenSessionManager {
         cols: usize,
         rows: usize,
         initial_view: Option<&'static str>,
     },
     Exit,
-    Preview(String),
+    Preview(String, String, Option<String>),
 }
+
+#[derive(Debug)]
+struct PreviewPeer {
+    session_id: String,
+    runtime_id: Option<String>,
+    endpoint_stamp: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct Sidebar {
     worktrees: Vec<WorktreeSession>,
@@ -183,7 +197,7 @@ pub struct Sidebar {
     animation_frames: BTreeMap<(SlotId, ClientId), FrameCache>,
     animation_pending_views: BTreeSet<(SlotId, ClientId)>,
     invisible_views: BTreeSet<(Option<SlotId>, Option<ClientId>)>,
-    pending_previews: BTreeSet<String>,
+    pending_previews: BTreeMap<String, PreviewPeer>,
     timer_requests: Vec<f64>,
     clients: BTreeMap<ClientId, Client>,
     compact: bool,
@@ -611,7 +625,16 @@ impl Sidebar {
         let sessions = self.sessions_for(client);
         let session = sessions.iter().find(|s| &s.name == name)?;
         let session_id = session.session_id.clone().filter(|id| !id.is_empty())?;
-        let title = self.management_title(session, &node)?;
+        let inventory_title = match node {
+            Node::Tab(..) => self
+                .browser
+                .sessions
+                .iter()
+                .find(|session| session.name == *name)
+                .and_then(|session| self.management_title(session, &node)),
+            _ => None,
+        };
+        let title = inventory_title.or_else(|| self.management_title(session, &node))?;
         let has_stable_item_id = match &node {
             Node::Session(_) => true,
             Node::Tab(_, tab_id) => self.authoritative_tab(view, name, *tab_id).is_some(),
@@ -673,8 +696,26 @@ impl Sidebar {
             Node::Pane(..) => "pane",
             Node::Inbox => return,
         };
+        let title = match (&operation, &node) {
+            (ItemOperation::Close, Node::Tab(session, tab_id)) => self
+                .sessions_for(client)
+                .iter()
+                .find(|info| &info.name == session)
+                .and_then(|info| info.tabs.iter().find(|tab| tab.tab_id == *tab_id))
+                .map(|tab| tab.display_name().to_owned())
+                .unwrap_or(title),
+            _ => title,
+        };
         let request = match operation {
-            ItemOperation::Rename => PromptRequest::rename_item(kind, &title).required(),
+            ItemOperation::Rename => {
+                let request = PromptRequest::rename_item(kind, &title).required();
+                match node {
+                    Node::Tab(..) | Node::Pane(..) => {
+                        request.placement(PromptPlacement::Corner(PopupCorner::BottomRight))
+                    },
+                    _ => request,
+                }
+            },
             ItemOperation::Close => {
                 PromptRequest::confirm(format!("Close {kind} {title}?")).capture_all_keys(true)
             },
@@ -1200,7 +1241,6 @@ impl Sidebar {
             EventType::TabUpdate,
             EventType::PaneUpdate,
             EventType::SessionUpdate,
-            EventType::SessionSuggestions,
             EventType::SessionPreview,
             EventType::Timer,
             EventType::GlobalAttentionUpdate,
@@ -1250,7 +1290,7 @@ impl Sidebar {
                 switch_session_with_options(ConnectToSession {
                     name: Some(name),
                     managed_worktree_id: Some(id),
-                    tab_position: Some(tab),
+                    tab_position: tab,
                     pane_id: pane.map(|pane| match pane {
                         PaneId::Plugin(id) => (id, true),
                         PaneId::Terminal(id) => (id, false),
@@ -1258,14 +1298,23 @@ impl Sidebar {
                     ..Default::default()
                 })
             },
-            Intent::Switch(name, tab, pane) => switch_session_with_focus(
-                &name,
-                Some(tab),
-                pane.map(|p| match p {
+            Intent::Switch {
+                name,
+                session_id,
+                endpoint_stamp,
+                tab,
+                pane,
+            } => switch_session_with_options(ConnectToSession {
+                name: Some(name),
+                session_id,
+                endpoint_stamp,
+                tab_position: tab,
+                pane_id: pane.map(|pane| match pane {
                     PaneId::Plugin(id) => (id, true),
                     PaneId::Terminal(id) => (id, false),
                 }),
-            ),
+                ..Default::default()
+            }),
             Intent::OpenSessionManager {
                 cols,
                 rows,
@@ -1286,7 +1335,9 @@ impl Sidebar {
                 );
             },
             Intent::Exit => move_focus(Direction::Right),
-            Intent::Preview(name) => get_session_preview(&name, None, None),
+            Intent::Preview(name, session_id, endpoint_stamp) => {
+                get_session_preview_by_id(&name, &session_id, endpoint_stamp)
+            },
         }
     }
     fn toggle(&mut self) {
@@ -1359,49 +1410,43 @@ impl Sidebar {
         }
     }
     fn request_missing_previews(&mut self) {
-        let names: BTreeSet<_> = self
+        let peers: Vec<_> = self
             .browser
             .sessions
             .iter()
             .filter(|session| !session.is_current_session && session.tabs.is_empty())
-            .map(|session| session.name.clone())
-            .chain(
-                self.indicator
-                    .global
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|g| g.sessions.iter())
-                    .filter(|entry| {
-                        entry.host.is_none()
-                            && !entry.is_current
-                            && !self.preview_requests.contains(&entry.name)
-                            && !self
-                                .browser
-                                .sessions
-                                .iter()
-                                .any(|s| s.name == entry.name && !s.tabs.is_empty())
-                    })
-                    .map(|s| s.name.clone()),
-            )
-            .filter(|name| !self.preview_requests.contains(name))
+            .filter(|session| {
+                !self.pending_previews.contains_key(&session.name)
+                    && !self.preview_requests.contains(&session.name)
+            })
+            .filter_map(|session| {
+                let peer = PreviewPeer {
+                    session_id: session.session_id.clone()?,
+                    runtime_id: session.runtime_id.clone(),
+                    endpoint_stamp: session.endpoint_stamp.clone(),
+                };
+                Some((session.name.clone(), peer))
+            })
             .collect();
-        for name in names {
-            if self.pending_previews.insert(name.clone()) {
-                self.preview_requests.insert(name.clone());
-                self.dispatch(Intent::Preview(name));
-            }
+        for (name, peer) in peers {
+            let session_id = peer.session_id.clone();
+            let endpoint_stamp = peer.endpoint_stamp.clone();
+            self.pending_previews.insert(name.clone(), peer);
+            self.preview_requests.insert(name.clone());
+            self.dispatch(Intent::Preview(name, session_id, endpoint_stamp));
         }
     }
     fn inventory_session_name<'a>(&'a self, client: &'a Client) -> Option<&'a str> {
-        if client.mode.mode == InputMode::RenameSession {
-            self.browser
-                .sessions
-                .iter()
-                .find(|s| s.is_current_session)
-                .map(|s| s.name.as_str())
-        } else {
-            client.mode.session_name.as_deref()
-        }
+        self.browser
+            .sessions
+            .iter()
+            .find(|session| session.is_current_session)
+            .map(|session| session.name.as_str())
+            .or_else(|| {
+                (client.mode.mode != InputMode::RenameSession)
+                    .then_some(client.mode.session_name.as_deref())
+                    .flatten()
+            })
     }
 
     fn authoritative_tab<'a>(
@@ -1446,11 +1491,13 @@ impl Sidebar {
         #[cfg(test)]
         self.inventory_builds.set(self.inventory_builds.get() + 1);
         let client = self.clients.get(&id);
+        // The registry-backed inventory owns the row names. Attention can
+        // lag it during a rename.
         self.browser.sessions_for(
             client.and_then(|c| self.inventory_session_name(c)),
             client.and_then(|c| c.tabs.as_deref()),
             client.and_then(|c| c.panes.as_ref()),
-            self.indicator.global.as_ref(),
+            false,
         )
     }
 
@@ -1598,7 +1645,7 @@ impl Sidebar {
                         tree.expanded_tabs.insert((session.name.clone(), tab_index));
                     }
                     TreeTab {
-                        name: tab.name.clone(),
+                        name: tab.display_name().to_owned(),
                         active: tab.active,
                         panes: session
                             .panes
@@ -1727,7 +1774,7 @@ impl Sidebar {
                     {
                         "Enter name..."
                     } else {
-                        &tab.name
+                        tab.display_name()
                     };
                     rows.push(Row {
                         node: Some(Node::Tab(session.name.clone(), tab.tab_id)),
@@ -1871,13 +1918,44 @@ impl Sidebar {
                 .runtime_id
                 .as_ref()
                 .is_some_and(|id| next.runtime_id.as_ref() != Some(id))
+            || previous
+                .endpoint_stamp
+                .as_ref()
+                .is_some_and(|stamp| next.endpoint_stamp.as_ref() != Some(stamp))
+    }
+    fn reconcile_peer_previews(&mut self, sessions: &[SessionInfo]) {
+        let mut renamed = Vec::new();
+        for previous in self
+            .browser
+            .sessions
+            .iter()
+            .filter(|s| !s.is_current_session)
+        {
+            let next = sessions.iter().find(|next| {
+                let same_identity = match (previous.session_id.as_ref(), next.session_id.as_ref()) {
+                    (Some(previous), Some(next)) => previous == next,
+                    _ => previous.name == next.name,
+                };
+                same_identity && !Self::session_identity_changed(previous, next)
+            });
+            if next.is_some_and(|next| next.name == previous.name) {
+                continue;
+            }
+            let preview = self.browser.previews.remove(&previous.name);
+            if let (Some(next), Some(tabs)) = (next.filter(|next| next.tabs.is_empty()), preview) {
+                renamed.push((next.name.clone(), tabs));
+            }
+            self.preview_requests.remove(&previous.name);
+        }
+        self.browser.previews.extend(renamed);
     }
     fn apply_session_snapshot(&mut self, sessions: Vec<SessionInfo>) {
-        let stale_selections: Vec<_> = self
+        let updated_selections: Vec<_> = self
             .clients
             .iter()
             .filter_map(|(&id, client)| {
-                let (name, tab_id) = match client.cursor.as_ref()? {
+                let mut cursor = client.cursor.clone()?;
+                let (name, tab_id) = match &mut cursor {
                     Node::Tab(name, tab_id) | Node::Pane(name, tab_id, _) => (name, Some(*tab_id)),
                     Node::Session(name) => (name, None),
                     Node::Inbox => return None,
@@ -1887,7 +1965,14 @@ impl Sidebar {
                     .sessions
                     .iter()
                     .find(|session| session.name == *name);
-                let next = sessions.iter().find(|session| session.name == *name);
+                let next = previous
+                    .and_then(|session| session.session_id.as_deref())
+                    .and_then(|id| {
+                        sessions
+                            .iter()
+                            .find(|session| session.session_id.as_deref() == Some(id))
+                    })
+                    .or_else(|| sessions.iter().find(|session| session.name == *name));
                 let replaced_or_gone = previous.is_some_and(|previous| match next {
                     Some(next) => Self::session_identity_changed(previous, next),
                     None => {
@@ -1900,12 +1985,20 @@ impl Sidebar {
                     next.is_some_and(|session| !session.tabs.is_empty())
                         && self.authoritative_tab(client, name, tab_id).is_none()
                 });
-                (replaced_or_gone || promoted_preview).then_some(id)
+                if replaced_or_gone || promoted_preview {
+                    Some((id, Node::Inbox))
+                } else if let Some(next) = next.filter(|session| session.name != *name) {
+                    name.clone_from(&next.name);
+                    Some((id, cursor))
+                } else {
+                    None
+                }
             })
             .collect();
-        for id in stale_selections {
-            self.clients.get_mut(&id).unwrap().cursor = Some(Node::Inbox);
+        for (id, cursor) in updated_selections {
+            self.clients.get_mut(&id).unwrap().cursor = Some(cursor);
         }
+        self.reconcile_peer_previews(&sessions);
         self.invalidate_animation_frames(None);
         self.invalidate_inventory();
         self.browser.replace_sessions(sessions);
@@ -1979,15 +2072,21 @@ impl Sidebar {
         // periodic snapshots can precede the client's latest focus movement.
         refresh(self);
         let sessions = self.sessions_for(id);
-        let Some(session) = sessions
-            .iter()
-            .find(|session| match selected_managed.as_deref() {
-                Some(id) => session.session_id.as_deref() == Some(id),
-                None => session.name == name,
-            })
-        else {
+        let by_id = |id: &str| {
+            sessions
+                .iter()
+                .find(|session| session.session_id.as_deref() == Some(id))
+        };
+        let session = match selected_managed.as_deref() {
+            Some(id) => by_id(id),
+            None => previous_session
+                .and_then(|session| session.session_id.as_deref())
+                .and_then(by_id)
+                .or_else(|| sessions.iter().find(|session| session.name == name)),
+        };
+        let Some(session) = session else {
             if let Some(managed) = selected_managed {
-                self.dispatch(Intent::SwitchManaged(name, managed, 0, selected_pane));
+                self.dispatch(Intent::SwitchManaged(name, managed, Some(0), selected_pane));
             }
             return;
         };
@@ -2011,6 +2110,24 @@ impl Sidebar {
             .or_else(|| session.tabs.iter().find(|t| t.active))
             .or_else(|| session.tabs.first());
         let Some(tab) = tab else {
+            if tab_id.is_none() && !session.is_current_session {
+                if let Some(managed) = selected_managed {
+                    self.dispatch(Intent::SwitchManaged(
+                        session.name.clone(),
+                        managed,
+                        None,
+                        None,
+                    ));
+                } else if session.session_id.is_some() {
+                    self.dispatch(Intent::Switch {
+                        name: session.name.clone(),
+                        session_id: session.session_id.clone(),
+                        endpoint_stamp: session.endpoint_stamp.clone(),
+                        tab: None,
+                        pane: None,
+                    });
+                }
+            }
             return;
         };
         let panes: Vec<_> = session
@@ -2056,11 +2173,17 @@ impl Sidebar {
                 self.dispatch(Intent::SwitchManaged(
                     session.name.clone(),
                     managed,
-                    target.tab_position,
+                    Some(target.tab_position),
                     pane,
                 ));
             } else {
-                self.dispatch(Intent::Switch(name, target.tab_position, pane));
+                self.dispatch(Intent::Switch {
+                    name: session.name.clone(),
+                    session_id: session.session_id.clone(),
+                    endpoint_stamp: session.endpoint_stamp.clone(),
+                    tab: Some(target.tab_position),
+                    pane,
+                });
             }
         }
     }
@@ -2148,7 +2271,6 @@ impl Sidebar {
             Event::SessionUpdate(..)
                 | Event::GlobalAttentionUpdate(_)
                 | Event::SessionPreview(_)
-                | Event::SessionSuggestions(_)
                 | Event::ModeUpdate(_)
                 | Event::TabUpdate(_)
                 | Event::PaneUpdate(_)
@@ -2157,9 +2279,7 @@ impl Sidebar {
         }
         if matches!(
             event,
-            Event::SessionUpdate(..)
-                | Event::SessionSuggestions(_)
-                | Event::GlobalAttentionUpdate(_)
+            Event::SessionUpdate(..) | Event::GlobalAttentionUpdate(_)
         ) {
             self.refresh_worktrees();
         }
@@ -2173,12 +2293,20 @@ impl Sidebar {
                 self.apply_session_snapshot(sessions.clone());
                 self.request_missing_previews();
             },
-            Event::GlobalAttentionUpdate(_) => {
-                self.request_missing_previews();
-            },
             Event::SessionPreview(preview) => {
-                self.pending_previews.remove(&preview.session_name);
-                if preview.error.is_none() {
+                let requested = self.pending_previews.remove(&preview.session_name);
+                let current = self
+                    .browser
+                    .sessions
+                    .iter()
+                    .find(|session| session.name == preview.session_name);
+                if preview.error.is_none()
+                    && requested.zip(current).is_some_and(|(peer, session)| {
+                        session.session_id.as_ref() == Some(&peer.session_id)
+                            && session.runtime_id == peer.runtime_id
+                            && session.endpoint_stamp == peer.endpoint_stamp
+                    })
+                {
                     let changed = self
                         .browser
                         .previews
@@ -2201,33 +2329,6 @@ impl Sidebar {
                     }
                     self.browser.set_preview(preview);
                 }
-            },
-            Event::SessionSuggestions(suggestions) => {
-                for summary in &suggestions.suggestions {
-                    let changed = self
-                        .browser
-                        .suggestions
-                        .iter()
-                        .find(|old| old.name == summary.name)
-                        .map(|old| !same_preview_structure(&old.tabs, &summary.tabs))
-                        .unwrap_or(false);
-                    if changed
-                        && !self
-                            .browser
-                            .sessions
-                            .iter()
-                            .any(|s| s.name == summary.name && !s.tabs.is_empty())
-                    {
-                        for client in self.clients.values_mut() {
-                            if matches!(&client.cursor,Some(Node::Tab(s,..)|Node::Pane(s,..)) if s==&summary.name)
-                            {
-                                client.cursor = Some(Node::Session(summary.name.clone()));
-                            }
-                        }
-                    }
-                }
-                self.browser
-                    .set_suggestions(suggestions.suggestions.clone());
             },
             Event::Timer(_) if self.has_slots() => {
                 // Live previews fill metadata gaps. Refresh periodically, not on
@@ -3605,6 +3706,107 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_switches_to_the_same_peer_when_a_refresh_restores_its_registered_name() {
+        for with_tabs in [false, true] {
+            let mut bar = ready();
+            let local = bar.browser.sessions[0].clone();
+            let mut peer = SessionInfo {
+                name: "peer-id".into(),
+                session_id: Some("peer-id".into()),
+                endpoint_stamp: Some("same-endpoint".into()),
+                ..Default::default()
+            };
+            if with_tabs {
+                peer.tabs.push(TabInfo {
+                    position: 3,
+                    ..Default::default()
+                });
+            }
+            bar.apply_session_snapshot(vec![local.clone(), peer.clone()]);
+            bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session(peer.name.clone()));
+
+            peer.name = "registered-peer".into();
+            bar.activate_with_refresh(1, |sidebar| {
+                sidebar.apply_session_snapshot(vec![local, peer]);
+            });
+
+            assert_eq!(
+                bar.intents.last(),
+                Some(&Intent::Switch {
+                    name: "registered-peer".into(),
+                    session_id: Some("peer-id".into()),
+                    endpoint_stamp: Some("same-endpoint".into()),
+                    tab: with_tabs.then_some(3),
+                    pane: None,
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_switches_to_a_live_peer_without_waiting_for_its_preview() {
+        let mut bar = ready();
+        bar.browser.sessions.push(SessionInfo {
+            name: "peer".into(),
+            session_id: Some("peer-id".into()),
+            ..Default::default()
+        });
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Session("peer".into()));
+
+        bar.activate_with_refresh(1, |_| {});
+
+        assert_eq!(
+            bar.intents.last(),
+            Some(&Intent::Switch {
+                name: "peer".into(),
+                session_id: Some("peer-id".into()),
+                endpoint_stamp: None,
+                tab: None,
+                pane: None,
+            })
+        );
+    }
+
+    #[test]
+    fn sidebar_keeps_the_selected_pane_when_a_snapshot_renames_its_peer() {
+        let mut bar = ready();
+        let local = bar.browser.sessions[0].clone();
+        let mut peer = SessionInfo {
+            name: "peer-id".into(),
+            session_id: Some("peer-id".into()),
+            endpoint_stamp: Some("same-endpoint".into()),
+            ..local.clone()
+        };
+        peer.is_current_session = false;
+        bar.apply_session_snapshot(vec![local.clone(), peer.clone()]);
+        bar.clients.get_mut(&1).unwrap().cursor =
+            Some(Node::Pane(peer.name.clone(), 42, PaneId::Terminal(7)));
+
+        let replacement = SessionInfo {
+            name: peer.name.clone(),
+            session_id: Some("other-id".into()),
+            ..Default::default()
+        };
+        peer.name = "registered-peer".into();
+        bar.update(
+            &Event::SessionUpdate(vec![local, peer, replacement], vec![]),
+            EventContext::default(),
+        );
+        press(&mut bar, 1, "Enter");
+
+        assert_eq!(
+            bar.intents.last(),
+            Some(&Intent::Switch {
+                name: "registered-peer".into(),
+                session_id: Some("peer-id".into()),
+                endpoint_stamp: Some("same-endpoint".into()),
+                tab: Some(0),
+                pane: Some(PaneId::Terminal(7)),
+            }),
+        );
+    }
+
+    #[test]
     fn sidebar_activation_never_interprets_a_preview_position_as_a_live_tab_id() {
         let mut bar = manageable();
         let peer = SessionInfo {
@@ -3641,11 +3843,13 @@ mod tests {
         assert!(!bar
             .intents
             .iter()
-            .any(|intent| matches!(intent, Intent::Switch(..) | Intent::SwitchManaged(..))));
+            .any(|intent| matches!(intent, Intent::Switch { .. } | Intent::SwitchManaged(..))));
 
         bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("peer".into(), 42));
         bar.activate_with_refresh(1, |_| {});
-        assert!(matches!(bar.intents.last(), Some(Intent::Switch(name, 0, _)) if name == "peer"));
+        assert!(
+            matches!(bar.intents.last(), Some(Intent::Switch { name, tab: Some(0), .. }) if name == "peer")
+        );
     }
 
     #[test]
@@ -3654,10 +3858,12 @@ mod tests {
             let mut bar = manageable();
             let mut peer = bar.browser.sessions[0].clone();
             peer.name = "peer".into();
+            peer.session_id = Some("preview-peer-id".into());
             peer.is_current_session = false;
             peer.tabs.clear();
             peer.panes = Default::default();
             bar.apply_session_snapshot(vec![peer.clone()]);
+            bar.request_missing_previews();
             bar.update(
                 &Event::SessionPreview(SessionPreview {
                     session_name: "peer".into(),
@@ -4008,6 +4214,162 @@ mod tests {
             assert_eq!(bar.browser.sessions[0].name, "alpha");
         }
     }
+
+    #[test]
+    fn sidebar_keeps_peer_children_when_rename_and_attention_arrive_in_either_order() {
+        for attention_first in [false, true] {
+            let mut bar = ready();
+            let local = bar.browser.sessions[0].clone();
+            let mut peer = local.clone();
+            peer.name = "dev".into();
+            peer.session_id = Some("peer-session".into());
+            peer.is_current_session = false;
+            bar.apply_session_snapshot(vec![local.clone(), peer.clone()]);
+            let attention = |name: &str| {
+                Event::GlobalAttentionUpdate(GlobalAttention::build(
+                    "alpha",
+                    vec![
+                        ("alpha".into(), SessionAttention::default()),
+                        (name.into(), SessionAttention::default()),
+                    ],
+                ))
+            };
+            let assert_peer_tree = |bar: &Sidebar, name: &str| {
+                let rows = bar.rows(1, false);
+                let names: Vec<_> = rows
+                    .iter()
+                    .filter_map(|row| match row.node.as_ref() {
+                        Some(Node::Session(name)) => Some(name.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(names, ["alpha", name]);
+                assert!(rows
+                    .iter()
+                    .any(|row| row.node == Some(Node::Tab(name.into(), 42))));
+                assert!(rows.iter().any(|row| {
+                    row.node == Some(Node::Pane(name.into(), 42, PaneId::Terminal(7)))
+                }));
+            };
+            bar.update(&attention("dev"), EventContext::default());
+            assert_peer_tree(&bar, "dev");
+            if attention_first {
+                bar.update(&attention("renamed"), EventContext::default());
+                assert_peer_tree(&bar, "dev");
+            }
+            peer.name = "renamed".into();
+            bar.update(
+                &Event::SessionUpdate(vec![local.clone(), peer.clone()], vec![]),
+                EventContext::default(),
+            );
+            assert_peer_tree(&bar, "renamed");
+            if !attention_first {
+                bar.update(&attention("renamed"), EventContext::default());
+                assert_peer_tree(&bar, "renamed");
+            }
+            let replacement = SessionInfo {
+                name: "dev".into(),
+                session_id: Some("different-peer".into()),
+                ..Default::default()
+            };
+            bar.apply_session_snapshot(vec![local, peer, replacement]);
+            assert!(bar
+                .rows(1, false)
+                .iter()
+                .any(|row| row.node == Some(Node::Session("dev".into()))));
+        }
+    }
+
+    #[test]
+    fn sidebar_local_rename_keeps_the_tree_when_mode_name_is_ahead_or_behind() {
+        for mode_first in [false, true] {
+            let mut bar = ready();
+            bar.browser.sessions[0].session_id = Some("own-session".into());
+            let rename_mode = Event::ModeUpdate(ModeInfo {
+                session_name: Some("renamed".into()),
+                ..Default::default()
+            });
+            let assert_current_tree = |bar: &Sidebar, name: &str| {
+                let rows = bar.rows(1, false);
+                let roots: Vec<_> = rows
+                    .iter()
+                    .filter(|row| matches!(row.node, Some(Node::Session(_))))
+                    .collect();
+                assert_eq!(roots.len(), 1, "unexpected root rows: {roots:?}");
+                assert_eq!(roots[0].node, Some(Node::Session(name.into())));
+                assert!(roots[0].active);
+                assert!(rows.iter().any(|row| {
+                    row.node == Some(Node::Pane(name.into(), 42, PaneId::Terminal(7)))
+                }));
+            };
+            if mode_first {
+                bar.update(&rename_mode, EventContext::default());
+                assert_current_tree(&bar, "alpha");
+            }
+            let mut local = bar.browser.sessions[0].clone();
+            local.name = "renamed".into();
+            bar.update(
+                &Event::SessionUpdate(vec![local], vec![]),
+                EventContext::default(),
+            );
+            assert_current_tree(&bar, "renamed");
+            if !mode_first {
+                bar.update(&rename_mode, EventContext::default());
+                assert_current_tree(&bar, "renamed");
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_peer_rename_keeps_preview_children_with_the_original_identity() {
+        let mut bar = ready();
+        let local = bar.browser.sessions[0].clone();
+        let mut peer = SessionInfo {
+            name: "dev".into(),
+            session_id: Some("original".into()),
+            ..Default::default()
+        };
+        bar.apply_session_snapshot(vec![local.clone(), peer.clone()]);
+        let response = |tab_name: &str| {
+            Event::SessionPreview(SessionPreview {
+                session_name: "dev".into(),
+                tabs: vec![SessionPreviewTab {
+                    name: tab_name.into(),
+                    panes: vec![SessionPreviewPane {
+                        id: 9,
+                        title: "shell".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        bar.request_missing_previews();
+        bar.update(&response("editor"), EventContext::default());
+        bar.preview_requests.clear();
+        bar.request_missing_previews();
+
+        peer.name = "renamed".into();
+        let replacement = SessionInfo {
+            name: "dev".into(),
+            session_id: Some("replacement".into()),
+            ..Default::default()
+        };
+        bar.update(
+            &Event::SessionUpdate(vec![local, peer, replacement], vec![]),
+            EventContext::default(),
+        );
+        bar.update(&response("late reply"), EventContext::default());
+
+        let sessions = bar.sessions_for(1);
+        let renamed = sessions.iter().find(|s| s.name == "renamed").unwrap();
+        assert_eq!(renamed.tabs[0].name, "editor");
+        assert_eq!(renamed.panes.panes[&0][0].id, 9);
+        let replacement = sessions.iter().find(|s| s.name == "dev").unwrap();
+        assert!(replacement.tabs.is_empty());
+    }
+
     #[test]
     fn global_tab_rename_placeholder_is_client_local_and_not_saved() {
         let mut bar = example();
@@ -4413,6 +4775,8 @@ mod tests {
             &Event::SessionUpdate(
                 vec![SessionInfo {
                     name: "remote".into(),
+                    session_id: Some("remote-id".into()),
+                    endpoint_stamp: Some("remote-endpoint".into()),
                     ..Default::default()
                 }],
                 vec![],
@@ -4422,8 +4786,15 @@ mod tests {
                 client_id: Some(1),
             },
         );
-        assert!(bar.intents.contains(&Intent::Preview("remote".into())));
-        assert!(!bar.intents.contains(&Intent::Preview("alpha".into())));
+        assert!(bar.intents.contains(&Intent::Preview(
+            "remote".into(),
+            "remote-id".into(),
+            Some("remote-endpoint".into()),
+        )));
+        assert!(!bar
+            .intents
+            .iter()
+            .any(|intent| matches!(intent, Intent::Preview(name, ..) if name == "alpha")));
     }
     #[test]
     fn frame_timer_does_not_poll_the_session_inventory() {
@@ -4629,10 +5000,11 @@ mod tests {
     #[test]
     fn completed_previews_are_not_requested_on_every_attention_update() {
         let mut bar = ready();
-        bar.indicator.global = Some(GlobalAttention::build(
-            "alpha",
-            vec![("peer".into(), Default::default())],
-        ));
+        bar.browser.sessions.push(SessionInfo {
+            name: "peer".into(),
+            session_id: Some("peer-id".into()),
+            ..Default::default()
+        });
         bar.request_missing_previews();
         bar.update(
             &Event::SessionPreview(SessionPreview {
@@ -4645,12 +5017,18 @@ mod tests {
             },
         );
         for _ in 0..10 {
-            bar.request_missing_previews();
+            bar.update(
+                &Event::GlobalAttentionUpdate(GlobalAttention::build(
+                    "alpha",
+                    vec![("peer".into(), Default::default())],
+                )),
+                EventContext::default(),
+            );
         }
         assert_eq!(
             bar.intents
                 .iter()
-                .filter(|i| matches!(i, Intent::Preview(_)))
+                .filter(|i| matches!(i, Intent::Preview(..)))
                 .count(),
             1
         );
@@ -4872,7 +5250,9 @@ mod tests {
             press(&mut bar, 1, "Tab");
             assert_eq!(bar.clients[&1].cursor, Some(Node::Session("beta".into())));
             press(&mut bar, 1, "Enter");
-            assert!(matches!(bar.intents.last(), Some(Intent::Switch(name, ..)) if name == "beta"));
+            assert!(
+                matches!(bar.intents.last(), Some(Intent::Switch { name, .. }) if name == "beta")
+            );
         }
     }
     #[test]
@@ -5214,7 +5594,13 @@ mod tests {
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
-            Some(&Intent::Switch("beta".into(), 3, None))
+            Some(&Intent::Switch {
+                name: "beta".into(),
+                session_id: None,
+                endpoint_stamp: None,
+                tab: Some(3),
+                pane: None,
+            })
         );
     }
     #[test]
@@ -5305,7 +5691,13 @@ mod tests {
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
-            Some(&Intent::Switch("beta".into(), 0, Some(PaneId::Plugin(20))))
+            Some(&Intent::Switch {
+                name: "beta".into(),
+                session_id: None,
+                endpoint_stamp: None,
+                tab: Some(0),
+                pane: Some(PaneId::Plugin(20)),
+            })
         );
     }
     #[test]
@@ -5566,8 +5958,13 @@ mod tests {
         assert_eq!(bar.clients[&1].mode.mode, InputMode::Pane);
     }
     #[test]
-    fn sidebar_running_session_summaries_supply_detached_peer_tabs_and_panes() {
+    fn sidebar_name_only_summaries_cannot_add_children_to_a_peer_row() {
         let mut bar = ready();
+        bar.browser.sessions.push(SessionInfo {
+            name: "beta".into(),
+            session_id: Some("peer-id".into()),
+            ..Default::default()
+        });
         bar.update(
             &Event::SessionSuggestions(SessionSuggestions {
                 suggestions: vec![SessionSuggestion {
@@ -5590,12 +5987,21 @@ mod tests {
             EventContext::default(),
         );
         let rows = bar.rows(1, false);
-        assert!(rows.iter().any(|r| r.text.contains("remote-tab")));
-        assert!(rows.iter().any(|r| r.text.contains("remote-shell")));
+        assert!(rows
+            .iter()
+            .any(|r| r.node == Some(Node::Session("beta".into()))));
+        assert!(!rows
+            .iter()
+            .any(|r| r.text.contains("remote-tab") || r.text.contains("remote-shell")));
     }
     #[test]
     fn sidebar_unfiltered_inventory_and_live_previews_keep_peers_despite_suggestion_filters() {
         let mut bar = ready();
+        bar.browser.sessions.push(SessionInfo {
+            name: "beta".into(),
+            session_id: Some("peer-id".into()),
+            ..Default::default()
+        });
         bar.update(
             &Event::GlobalAttentionUpdate(GlobalAttention::build(
                 "alpha",
@@ -5610,6 +6016,7 @@ mod tests {
             &Event::SessionSuggestions(SessionSuggestions::default()),
             EventContext::default(),
         );
+        bar.request_missing_previews();
         bar.update(
             &Event::SessionPreview(SessionPreview {
                 session_name: "beta".into(),
@@ -5669,70 +6076,164 @@ mod tests {
         press(&mut bar, 1, "Enter");
         assert_eq!(
             bar.intents.last(),
-            Some(&Intent::Switch("beta".into(), 0, Some(PaneId::Terminal(8))))
+            Some(&Intent::Switch {
+                name: "beta".into(),
+                session_id: None,
+                endpoint_stamp: None,
+                tab: Some(0),
+                pane: Some(PaneId::Terminal(8)),
+            })
         );
     }
     #[test]
-    fn sidebar_duplicate_named_fallback_tabs_reset_cursor_when_pane_identities_reorder() {
-        for (preview, incomplete) in [(false, false), (true, false), (false, true), (true, true)] {
-            let mut bar = ready();
-            if incomplete {
-                bar.browser.sessions.push(SessionInfo {
-                    name: "beta".into(),
+    fn sidebar_discards_a_pending_preview_from_the_previous_peer_runtime() {
+        let mut bar = ready();
+        let local = bar.browser.sessions[0].clone();
+        let mut peer = SessionInfo {
+            name: "peer".into(),
+            session_id: Some("peer-id".into()),
+            runtime_id: Some("previous-runtime".into()),
+            ..Default::default()
+        };
+        bar.apply_session_snapshot(vec![local.clone(), peer.clone()]);
+        bar.request_missing_previews();
+
+        peer.runtime_id = Some("new-runtime".into());
+        bar.apply_session_snapshot(vec![local, peer]);
+        bar.update(
+            &Event::SessionPreview(SessionPreview {
+                session_name: "peer".into(),
+                tabs: vec![SessionPreviewTab {
+                    name: "old tab".into(),
                     ..Default::default()
-                });
-            }
-            bar.update(
-                &Event::GlobalAttentionUpdate(GlobalAttention::build(
-                    "alpha",
-                    vec![
-                        ("alpha".into(), SessionAttention::default()),
-                        ("beta".into(), SessionAttention::default()),
-                    ],
-                )),
-                EventContext::default(),
-            );
-            let event = |tabs: Vec<SessionPreviewTab>| {
-                if preview {
-                    Event::SessionPreview(SessionPreview {
-                        session_name: "beta".into(),
-                        tabs,
-                        ..Default::default()
-                    })
-                } else {
-                    Event::SessionSuggestions(SessionSuggestions {
-                        suggestions: vec![SessionSuggestion {
-                            name: "beta".into(),
-                            is_running: true,
-                            tabs,
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    })
-                }
-            };
-            let mut tabs: Vec<_> = [11, 22]
-                .into_iter()
-                .map(|id| SessionPreviewTab {
-                    name: "shell".into(),
-                    panes: vec![SessionPreviewPane {
-                        id,
-                        title: format!("pane{id}"),
-                        ..Default::default()
-                    }],
+                }],
+                ..Default::default()
+            }),
+            EventContext::default(),
+        );
+
+        assert!(!bar.browser.previews.contains_key("peer"));
+    }
+
+    #[test]
+    fn sidebar_drops_cached_and_pending_previews_when_a_peer_endpoint_is_replaced() {
+        let mut bar = ready();
+        let local = bar.browser.sessions[0].clone();
+        let mut peer = SessionInfo {
+            name: "peer".into(),
+            session_id: Some("peer-id".into()),
+            endpoint_stamp: Some("old-endpoint".into()),
+            ..Default::default()
+        };
+        bar.apply_session_snapshot(vec![local.clone(), peer.clone()]);
+        let preview = Event::SessionPreview(SessionPreview {
+            session_name: "peer".into(),
+            tabs: vec![SessionPreviewTab {
+                name: "old tab".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        bar.request_missing_previews();
+        bar.update(&preview, EventContext::default());
+        assert!(bar.browser.previews.contains_key("peer"));
+        bar.preview_requests.clear();
+        bar.request_missing_previews();
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("peer".into(), 0));
+
+        peer.endpoint_stamp = Some("new-endpoint".into());
+        bar.apply_session_snapshot(vec![local, peer]);
+        bar.update(&preview, EventContext::default());
+
+        assert!(!bar.browser.previews.contains_key("peer"));
+        assert_eq!(bar.clients[&1].cursor, Some(Node::Inbox));
+        bar.request_missing_previews();
+        assert!(bar.pending_previews.contains_key("peer"));
+    }
+
+    #[test]
+    fn sidebar_keeps_preview_selection_when_only_application_titles_change() {
+        let mut bar = ready();
+        bar.browser.sessions.push(SessionInfo {
+            name: "peer".into(),
+            session_id: Some("peer-id".into()),
+            ..Default::default()
+        });
+        let mut preview = SessionPreview {
+            session_name: "peer".into(),
+            tabs: vec![SessionPreviewTab {
+                name: "first title".into(),
+                panes: vec![SessionPreviewPane {
+                    id: 11,
+                    title: "first title".into(),
                     ..Default::default()
-                })
-                .collect();
-            bar.update(&event(tabs.clone()), EventContext::default());
-            bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("beta".into(), 0));
-            tabs.swap(0, 1);
-            bar.update(&event(tabs), EventContext::default());
-            assert_eq!(
-                bar.clients[&1].cursor,
-                Some(Node::Session("beta".into())),
-                "preview={preview}, incomplete={incomplete}"
-            );
-        }
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        bar.request_missing_previews();
+        bar.update(
+            &Event::SessionPreview(preview.clone()),
+            EventContext::default(),
+        );
+        let selection = Node::Pane("peer".into(), 0, PaneId::Terminal(11));
+        bar.clients.get_mut(&1).unwrap().cursor = Some(selection.clone());
+        preview.tabs[0].name = "second title".into();
+        preview.tabs[0].panes[0].title = "second title".into();
+        bar.preview_requests.clear();
+        bar.request_missing_previews();
+        bar.update(&Event::SessionPreview(preview), EventContext::default());
+
+        assert_eq!(bar.browser.previews["peer"][0].name, "second title");
+        assert_eq!(bar.clients[&1].cursor, Some(selection));
+    }
+
+    #[test]
+    fn sidebar_duplicate_named_preview_tabs_reset_cursor_when_pane_identities_reorder() {
+        let mut bar = ready();
+        bar.browser.sessions.push(SessionInfo {
+            name: "beta".into(),
+            session_id: Some("peer-id".into()),
+            ..Default::default()
+        });
+        bar.update(
+            &Event::GlobalAttentionUpdate(GlobalAttention::build(
+                "alpha",
+                vec![
+                    ("alpha".into(), SessionAttention::default()),
+                    ("beta".into(), SessionAttention::default()),
+                ],
+            )),
+            EventContext::default(),
+        );
+        let event = |tabs: Vec<SessionPreviewTab>| {
+            Event::SessionPreview(SessionPreview {
+                session_name: "beta".into(),
+                tabs,
+                ..Default::default()
+            })
+        };
+        let mut tabs: Vec<_> = [11, 22]
+            .into_iter()
+            .map(|id| SessionPreviewTab {
+                name: "shell".into(),
+                panes: vec![SessionPreviewPane {
+                    id,
+                    title: format!("pane{id}"),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect();
+        bar.request_missing_previews();
+        bar.update(&event(tabs.clone()), EventContext::default());
+        bar.clients.get_mut(&1).unwrap().cursor = Some(Node::Tab("beta".into(), 0));
+        tabs.swap(0, 1);
+        bar.preview_requests.clear();
+        bar.request_missing_previews();
+        bar.update(&event(tabs), EventContext::default());
+        assert_eq!(bar.clients[&1].cursor, Some(Node::Session("beta".into())));
     }
 }
 
@@ -5913,7 +6414,7 @@ mod worktree_grouping_tests {
             Some(&Intent::SwitchManaged(
                 "renamed-owned".into(),
                 "child123".into(),
-                0,
+                Some(0),
                 Some(PaneId::Terminal(7))
             )),
         );

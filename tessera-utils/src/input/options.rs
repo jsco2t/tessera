@@ -351,6 +351,11 @@ pub struct Options {
     #[serde(default)]
     pub session_serialization: Option<bool>,
 
+    /// Maximum stopped sessions retained for restoration (default 50, range 1–250).
+    #[clap(long, value_parser = clap::value_parser!(u32).range(1..=250))]
+    #[serde(default)]
+    pub saved_session_limit: Option<u32>,
+
     /// Whether pane viewports are serialized along with the session, default is false
     #[clap(long, value_parser)]
     #[serde(default)]
@@ -732,6 +737,7 @@ impl Options {
         let session_name = other.session_name.or_else(|| self.session_name.clone());
         let attach_to_session = other.attach_to_session.or(self.attach_to_session);
         let session_serialization = other.session_serialization.or(self.session_serialization);
+        let saved_session_limit = other.saved_session_limit.or(self.saved_session_limit);
         let serialize_pane_viewport = other
             .serialize_pane_viewport
             .or(self.serialize_pane_viewport);
@@ -849,6 +855,7 @@ impl Options {
             attach_to_session,
             auto_layout,
             session_serialization,
+            saved_session_limit,
             serialize_pane_viewport,
             scrollback_lines_to_serialize,
             styled_underlines,

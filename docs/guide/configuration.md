@@ -60,6 +60,23 @@ Choose an unused session name. `--config` selects a file for that command.
 `--config-dir` selects a folder, which usually contains `config.kdl`, `layouts`,
 and `themes`. An explicit file takes precedence over `config.kdl` in the folder.
 
+## Diagnostic and plugin storage
+
+Tessera rotates its application log at 16 MiB and keeps one previous file.
+With `--debug`, the shared log directory keeps terminal traces for up to 16
+pane IDs. Sessions with the same pane ID write to the same trace. Each trace
+has a current file and at most one previous file, each capped at 4 MiB. The
+debug writer can drop trace data when its queue fills so terminal output can
+continue.
+
+Background cleanup reclaims unused native plugin caches whose ownership Tessera
+can establish after 30 days. It also reclaims the oldest of these caches when
+storage exceeds 64 entries or 128 MiB. A running component keeps its storage
+available. Cleanup can remove abandoned temporary component data with an
+ownership lease last updated at least seven days ago. Tessera keeps up to 10
+release-note display markers, prioritizing the current version and then higher
+version numbers.
+
 ## Choose a layout
 
 A **layout** describes the placement of panes and interface elements when a

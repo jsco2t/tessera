@@ -1087,7 +1087,7 @@ fn session_layout_from_info(
                 .unwrap_or_default();
             panes.sort_by_key(|p| (p.is_floating, p.pane_y, p.pane_x));
             SessionPreviewTab {
-                name: tab.name.clone(),
+                name: tab.display_name().to_owned(),
                 active: tab.active,
                 panes: panes
                     .into_iter()

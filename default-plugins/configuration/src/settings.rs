@@ -924,6 +924,13 @@ fn describe_entry(key: SettingKey) -> SettingInfo {
             "true",
             Everyone,
         ),
+        SettingKey::SavedSessionLimit => info(
+            "Saved session limit",
+            "Maximum stopped sessions retained for restoration. Applies when a new server starts.",
+            Number { min: 1, max: 250, step: 1 },
+            "50",
+            Everyone,
+        ),
         SettingKey::SerializePaneViewport => info(
             "Save pane contents",
             "Save visible pane contents with the session",
@@ -1155,6 +1162,7 @@ pub fn placement(key: SettingKey) -> (Category, &'static str) {
         | AttentionIdleSilenceSecs => (C::Attention, "Timing"),
         SessionName | AttachToSession => (C::Sessions, "Session name"),
         SessionSerialization
+        | SavedSessionLimit
         | SerializePaneViewport
         | ScrollbackLinesToSerialize
         | SerializationInterval

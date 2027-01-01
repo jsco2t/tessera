@@ -21095,6 +21095,65 @@ fn global_rename_session_hint_keeps_authoritative_identity_and_client_specific_d
 }
 
 #[test]
+fn session_inventory_keeps_the_tab_name_when_the_display_title_has_an_exit_status() {
+    let mut screen = create_new_screen(Size { cols: 80, rows: 24 }, true, true);
+    new_tab(&mut screen, 1, 0);
+    let tab = screen.tabs.get_mut(&0).unwrap();
+    tab.set_pane_frames(PaneFrameStyle::Titles);
+    tab.name = "build".into();
+    tab.hold_pane(PaneId::Terminal(1), Some(1), false, RunCommand::default());
+    assert_eq!(tab.display_name().trim_end(), "build [ EXIT CODE: 1 ]");
+
+    let tabs = screen.generate_and_report_tab_state().unwrap();
+
+    assert_eq!(tabs[0].name, "build");
+    assert_eq!(tabs[0].display_name().trim_end(), "build [ EXIT CODE: 1 ]");
+    let decoded = tessera_utils::data::TabInfo::decode_from_kdl(&tabs[0].encode_to_kdl()).unwrap();
+    assert_eq!(decoded.name, tabs[0].name);
+    assert_eq!(decoded.display_name(), tabs[0].display_name());
+}
+
+#[test]
+fn a_rejected_rename_reports_to_the_attached_client_or_the_cli_completion() {
+    let (mut screen, plugin_receiver) = screen_capturing_plugin_instructions();
+    let original_name = screen.session_name.clone();
+    let (sender, mut completion) = tokio::sync::oneshot::channel();
+    screen
+        .rename_session_for_client(
+            String::new(),
+            1,
+            true,
+            Some(crate::route::NotificationEnd::new(sender)),
+        )
+        .unwrap();
+    let cli_error = completion.try_recv().unwrap().error_message.unwrap();
+    assert!(!plugin_receiver
+        .try_iter()
+        .any(|(message, _)| matches!(message, PluginInstruction::PromptRequest { .. })));
+
+    screen
+        .rename_session_for_client(String::new(), 1, false, None)
+        .unwrap();
+    let notice = plugin_receiver
+        .try_iter()
+        .find_map(|(message, _)| match message {
+            PluginInstruction::PromptRequest {
+                owner_client_id: 1,
+                request,
+                ..
+            } => Some(request),
+            _ => None,
+        })
+        .unwrap();
+
+    assert_eq!(
+        notice,
+        tessera_utils::prompt::PromptRequest::info("Could not rename session", cli_error)
+    );
+    assert_eq!(screen.session_name, original_name);
+}
+
+#[test]
 fn global_rename_hint_is_client_scoped_and_restores_the_single_held_hint_producer() {
     let mut screen = create_new_screen(Size { cols: 80, rows: 24 }, true, true);
     let (sender, receiver): ChannelWithContext<PluginInstruction> = channels::unbounded();

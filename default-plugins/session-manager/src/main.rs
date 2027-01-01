@@ -2130,7 +2130,6 @@ impl State {
                             self.show_error("Session names cannot contain '/'");
                             return;
                         }
-                        self.update_current_session_name_in_ui(renaming_session_name);
                         rename_session(renaming_session_name);
                         return; // s that we don't hide self
                     }
@@ -2211,7 +2210,6 @@ impl State {
                             self.show_error("Session names cannot contain '/'");
                             return;
                         }
-                        self.update_current_session_name_in_ui(renaming_session_name);
                         rename_session(renaming_session_name);
                         return;
                     }
@@ -2445,14 +2443,6 @@ impl State {
         }
         self.remote.open();
     }
-    fn update_current_session_name_in_ui(&mut self, new_name: &str) {
-        if let Some(old_session_name) = self.session_name.as_ref() {
-            self.sessions
-                .update_session_name(old_session_name, new_name);
-        }
-        self.set_session_name(new_name);
-    }
-
     fn set_session_name(&mut self, name: &str) {
         if self.session_name.as_deref() == Some(name) {
             return;
@@ -3194,7 +3184,7 @@ impl State {
         let normalized =
             self.panel
                 .browser
-                .sessions_for(self.session_name.as_deref(), None, None, None);
+                .sessions_for(self.session_name.as_deref(), None, None, true);
         let mut running = vec![];
         let mut resumable = vec![];
         let previous = self.inbox.previous_session();
@@ -4187,6 +4177,51 @@ mod terminal_session_manager_tests {
         ComponentPaths, Host, HostResponse, HostScope, WorktreeCreationTicket,
         WorktreeOperationTicket,
     };
+
+    #[test]
+    fn session_rename_keeps_the_current_name_until_the_host_reports_it() {
+        #[derive(Default)]
+        struct RenameHost(Vec<String>);
+
+        impl Host for RenameHost {
+            fn command(&mut self, command: PluginCommand) -> HostResponse {
+                if let PluginCommand::RenameSession(name) = command {
+                    self.0.push(name);
+                }
+                HostResponse::None
+            }
+
+            fn paths(&self) -> ComponentPaths {
+                ComponentPaths::default()
+            }
+
+            fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+                self
+            }
+        }
+
+        for active_screen in [ActiveScreen::AttachToSession, ActiveScreen::SingleScreen] {
+            let mut state = State {
+                active_screen,
+                session_name: Some("current".into()),
+                renaming_session_name: Some("renamed".into()),
+                ..Default::default()
+            };
+            let host = HostScope::new(Box::new(RenameHost::default()));
+            state.handle_selection();
+
+            assert_eq!(state.session_name.as_deref(), Some("current"));
+            assert_eq!(
+                host.finish()
+                    .0
+                    .into_any()
+                    .downcast::<RenameHost>()
+                    .unwrap()
+                    .0,
+                ["renamed"]
+            );
+        }
+    }
 
     #[derive(Default)]
     struct WorktreeFixtureHost {

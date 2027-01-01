@@ -37,6 +37,7 @@ mod pty;
 mod pty_writer;
 mod remote_service;
 mod route;
+mod saved_layout;
 mod screen;
 mod session_layout_metadata;
 pub mod session_link;
@@ -66,11 +67,12 @@ use tessera_utils::pane_size::Size;
 
 use tessera_utils::input::cli_assets::CliAssets;
 use tessera_utils::input::options::{PaneFrameStyle, DEFAULT_WORD_SEPARATORS};
+use tessera_utils::saved_sessions::{SavedSessions, DEFAULT_SAVED_SESSION_LIMIT};
 
 use crate::{
     os_input_output::{env_value, PaneEnv, ServerOsApi},
     panes::PaneId,
-    plugins::{plugin_thread_main, PluginInstruction},
+    plugins::{plugin_thread_main, PluginInstruction, PromptCaller},
     pty::{get_default_shell, pty_thread_main, Pty, PtyInstruction},
     screen::{screen_thread_main, ScreenInstruction},
     thread_bus::{Bus, ThreadSenders},
@@ -1648,6 +1650,7 @@ macro_rules! send_to_client {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SessionState {
     clients: HashMap<ClientId, Option<Size>>,
+    exact_session_switch_clients: HashSet<ClientId>,
     pipes: HashMap<String, ClientId>,     // String => pipe_id
     watchers: HashMap<ClientId, ()>,      // read-only observers
     last_active_client: Option<ClientId>, // last client that sent a Key message
@@ -1662,6 +1665,11 @@ pub(crate) struct SessionState {
 }
 
 impl SessionState {
+    fn permits_session_switch(&self, target: &ConnectToSession, client_id: ClientId) -> bool {
+        (target.session_id.is_none() && target.endpoint_stamp.is_none())
+            || self.exact_session_switch_clients.contains(&client_id)
+    }
+
     fn has_interactive_client(&self, client_id: ClientId) -> bool {
         self.clients.get(&client_id).is_some_and(Option::is_some)
             && !self.pipes.values().any(|id| *id == client_id)
@@ -1684,6 +1692,7 @@ impl SessionState {
     pub fn new() -> Self {
         SessionState {
             clients: HashMap::new(),
+            exact_session_switch_clients: HashSet::new(),
             pipes: HashMap::new(),
             watchers: HashMap::new(),
             last_active_client: None,
@@ -1727,6 +1736,7 @@ impl SessionState {
     /// can proceed.
     pub fn remove_client(&mut self, client_id: ClientId) -> Vec<u32> {
         self.clients.remove(&client_id);
+        self.exact_session_switch_clients.remove(&client_id);
         self.pipes.retain(|_p_id, c_id| c_id != &client_id);
         self.clear_last_active_client(client_id);
         let stuck: Vec<u32> = self
@@ -1777,6 +1787,7 @@ impl SessionState {
     }
     pub fn convert_client_to_watcher(&mut self, client_id: ClientId) {
         self.clients.remove(&client_id);
+        self.exact_session_switch_clients.remove(&client_id);
         self.watchers.insert(client_id, ());
     }
     pub fn is_watcher(&self, client_id: &ClientId) -> bool {
@@ -1814,6 +1825,32 @@ impl SessionState {
         }
         self.clients.keys().copied().next()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_legacy_client_may_switch_by_name_but_cannot_receive_an_exact_switch() {
+    let mut state = SessionState::new();
+    let legacy = state.new_client();
+    let by_name = ConnectToSession {
+        name: Some("workspace".into()),
+        ..Default::default()
+    };
+    let exact = ConnectToSession {
+        session_id: Some("0123456789ab".into()),
+        endpoint_stamp: Some("original-endpoint".into()),
+        ..by_name.clone()
+    };
+
+    assert!(state.permits_session_switch(&by_name, legacy));
+    assert!(!state.permits_session_switch(&exact, legacy));
+
+    let modern = state.new_client();
+    state.exact_session_switch_clients.insert(modern);
+    assert!(state.permits_session_switch(&exact, modern));
+    assert!(!state.permits_session_switch(&exact, legacy));
+    state.remove_client(modern);
+    assert!(!state.permits_session_switch(&exact, modern));
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3889,7 +3926,19 @@ fn handle_client_connection(
     first_instruction: ClientToServerMsg,
     #[cfg(windows)] reply_stream: interprocess::local_socket::Stream,
 ) -> Result<()> {
-    let client_id = session_state.write().unwrap().new_client();
+    let client_id = {
+        let mut state = session_state.write().unwrap();
+        let client_id = state.new_client();
+        if matches!(
+            &first_instruction,
+            ClientToServerMsg::FirstClientConnected { cli_assets }
+                | ClientToServerMsg::AttachClient { cli_assets, .. }
+                if cli_assets.supports_exact_session_switch
+        ) {
+            state.exact_session_switch_clients.insert(client_id);
+        }
+        client_id
+    };
 
     #[cfg(windows)]
     let registered = os_input.register_client_with_reply(client_id, reply_stream);
@@ -3919,75 +3968,8 @@ fn handle_client_connection(
     )
 }
 
-/// Proof that this server owns the session socket. Only the owner may delete the socket file.
 #[cfg(unix)]
-struct SocketOwnership {
-    lock: nix::fcntl::Flock<std::fs::File>,
-    lock_path: PathBuf,
-}
-
-#[cfg(unix)]
-impl SocketOwnership {
-    // Binding a Unix socket requires deleting any leftover socket file first, so without a lock a
-    // second server could delete the socket of a live one. The OS releases the lock if we crash.
-    fn acquire(socket_path: &Path) -> std::io::Result<Self> {
-        use nix::fcntl::{Flock, FlockArg};
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let lock_path = Self::lock_path(socket_path)?;
-        loop {
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .mode(0o600)
-                .open(&lock_path)?;
-            let lock = Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(
-                |(_, errno)| match errno {
-                    nix::errno::Errno::EWOULDBLOCK => std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        format!(
-                            "another server is already running on {}",
-                            socket_path.display()
-                        ),
-                    ),
-                    errno => std::io::Error::from(errno),
-                },
-            )?;
-            // An exiting owner may have deleted the lock file between our open and lock. Retry,
-            // otherwise two servers could each hold a lock on a different file.
-            let held = lock.metadata()?;
-            match std::fs::metadata(&lock_path) {
-                Ok(current) if current.dev() == held.dev() && current.ino() == held.ino() => {
-                    return Ok(SocketOwnership { lock, lock_path });
-                },
-                _ => continue,
-            }
-        }
-    }
-
-    // The lock file is deleted while the lock is still held, so no new server can lock it in
-    // between.
-    fn release(self) {
-        drop(std::fs::remove_file(&self.lock_path));
-        drop(self.lock);
-    }
-
-    fn lock_path(socket_path: &Path) -> std::io::Result<PathBuf> {
-        let file_name = socket_path.file_name().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "session socket path {} has no file name",
-                    socket_path.display()
-                ),
-            )
-        })?;
-        let mut lock_name = std::ffi::OsString::from(".");
-        lock_name.push(file_name);
-        lock_name.push(".lock");
-        Ok(socket_path.with_file_name(lock_name))
-    }
-}
+use tessera_utils::sessions::SessionSocketOwnership as SocketOwnership;
 
 #[cfg(not(unix))]
 struct SocketOwnership;
@@ -4265,6 +4247,29 @@ fn start_server_with_deadline(
         },
     };
 
+    let retention = (!session_id.is_empty()
+        && !tessera_utils::consts::is_internal_session_name(&session_id))
+    .then(SavedSessions::default);
+    let claim_wait = deadline.map(|deadline| deadline.remaining().unwrap_or_default());
+    let (retention_lease, retention_claim_error) = match retention
+        .as_ref()
+        .map(|store| store.claim_for_startup(&session_id, claim_wait))
+        .transpose()
+    {
+        Ok(lease) => (lease, None),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            // Another daemon owns startup for this identity. Leave the
+            // endpoint available so that daemon can serve the waiting client.
+            log::debug!("Another server holds the saved-session lease for {session_id}");
+            return;
+        },
+        Err(error) => {
+            // Let a starting client reach the socket and receive an error.
+            // Ordinary clients wait for their new server to bind.
+            (None, Some(error))
+        },
+    };
+    let mut stop_saved_session_maintenance = None;
     let session_was_resurrected = !session_id.is_empty()
         && tessera_utils::consts::session_layout_cache_file_name(&session_id).exists();
 
@@ -4441,10 +4446,10 @@ fn start_server_with_deadline(
             server_receiver.recv().unwrap()
         };
         let instruction = match instruction {
-            // An opener can reach a different server for the same ID if the
-            // original listener exits between readiness and initial IPC.
+            // Competing openers can reach the same listener with a startup
+            // handshake. Once the session exists, later openers join it.
             ServerInstruction::FirstClientConnected(assets, id)
-                if leased_worktree.is_some() && session_data.read().unwrap().is_some() =>
+                if session_data.read().unwrap().is_some() =>
             {
                 ServerInstruction::AttachClient(assets, None, None, id)
             },
@@ -4453,11 +4458,21 @@ fn start_server_with_deadline(
         err_ctx.add_call(ContextType::IPCServer((&instruction).into()));
         match instruction {
             ServerInstruction::FirstClientConnected(cli_assets, client_id) => {
-                let is_resumed_session = match &cli_assets.layout {
-                    Some(LayoutInfo::File(path, _)) => Path::new(path)
-                        .starts_with(&*tessera_utils::consts::TESSERA_SESSION_INFO_CACHE_DIR),
-                    _ => false,
-                };
+                let expected_layout =
+                    tessera_utils::consts::session_layout_cache_file_name(&session_id);
+                let is_resumed_session =
+                    match validate_startup_layout(&cli_assets, &expected_layout) {
+                        Ok(resumed) => resumed,
+                        Err(error) => {
+                            let _ = os_input.send_to_client(
+                                client_id,
+                                ServerToClientMsg::Exit {
+                                    exit_reason: ExitReason::Error(error.to_string()),
+                                },
+                            );
+                            break;
+                        },
+                    };
                 let host_terminal_env = cli_assets.host_terminal_env.clone();
                 let switch_context = cli_assets.switch_context.clone().unwrap_or_default();
                 let mut initial_panes = cli_assets.initial_panes.clone();
@@ -4490,6 +4505,36 @@ fn start_server_with_deadline(
                     },
                     None => config.options.clone(),
                 };
+                if let Some(error) = &retention_claim_error {
+                    let message =
+                        format!("Cannot claim the saved-session identity {session_id}: {error}");
+                    let fresh_without_serialization = runtime_config_options.session_serialization
+                        == Some(false)
+                        && !is_resumed_session
+                        && !session_was_resurrected
+                        && leased_worktree.is_none()
+                        && matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotADirectory
+                                | std::io::ErrorKind::InvalidData
+                                | std::io::ErrorKind::PermissionDenied
+                                | std::io::ErrorKind::ReadOnlyFilesystem
+                        )
+                        && tessera_utils::consts::session_info_folder_for_session(&session_id)
+                            .try_exists()
+                            .is_ok_and(|exists| !exists);
+                    if fresh_without_serialization {
+                        log::warn!("Starting a session without saved-session retention: {message}");
+                    } else {
+                        let _ = os_input.send_to_client(
+                            client_id,
+                            ServerToClientMsg::Exit {
+                                exit_reason: ExitReason::Error(message),
+                            },
+                        );
+                        break;
+                    }
+                }
 
                 let should_launch_setup_wizard =
                     runtime_config_options.show_setup_screen.unwrap_or(true)
@@ -4543,7 +4588,26 @@ fn start_server_with_deadline(
                     },
                     client_id,
                     session_id.clone(),
+                    retention.is_none() || retention_lease.is_some(),
                 );
+                if let Some(store) = retention.clone().filter(|_| retention_lease.is_some()) {
+                    let _ = session
+                        .senders
+                        .send_to_background_jobs(BackgroundJob::RefreshSavedSessionUse);
+                    let policy = runtime_config_options
+                        .saved_session_limit
+                        .unwrap_or(DEFAULT_SAVED_SESSION_LIMIT);
+                    if let Err(error) = store.publish_limit(policy) {
+                        log::warn!("Could not publish the saved session limit: {error}");
+                    }
+                    let (stop, shutdown) = std::sync::mpsc::channel();
+                    stop_saved_session_maintenance = Some(stop);
+                    start_saved_session_maintenance(
+                        store,
+                        Some((std::time::Duration::from_secs(15 * 60), shutdown)),
+                    );
+                }
+                crate::worktree_jobs::schedule_history_maintenance();
                 info!("FirstClientConnected: session initialized, spawning tabs");
                 let mut runtime_configuration = config.clone();
                 runtime_configuration.options = runtime_config_options.clone();
@@ -4755,6 +4819,11 @@ fn start_server_with_deadline(
                     remove_client!(client_id, os_input, session_state, session_data);
                     continue;
                 };
+                if retention_lease.is_some() {
+                    let _ = session_data
+                        .senders
+                        .send_to_background_jobs(BackgroundJob::RefreshSavedSessionUse);
+                }
                 let config = session_data.session_configuration.saved_config.clone();
                 let host_terminal_env = cli_assets.host_terminal_env.clone();
                 let is_a_reattach = !session_state
@@ -5273,18 +5342,45 @@ fn start_server_with_deadline(
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             },
+            ServerInstruction::SwitchSession(ref target, client_id, mut completion)
+            | ServerInstruction::SwitchSessionAndCloseCurrent(
+                ref target,
+                client_id,
+                mut completion,
+            ) if !session_state
+                .read()
+                .unwrap()
+                .permits_session_switch(target, client_id) =>
+            {
+                let message =
+                    "Update the Tessera client to switch to the selected running session.";
+                if let Some(completion) = completion.as_mut() {
+                    completion.set_error_message(message.to_owned());
+                }
+                if let Some(session) = session_data.read().unwrap().as_ref() {
+                    let _ = session
+                        .senders
+                        .send_to_plugin(PluginInstruction::PromptRequest {
+                            caller: PromptCaller::exact_switch_error(client_id),
+                            owner_client_id: client_id,
+                            caller_pane_id: None,
+                            request: tessera_utils::prompt::PromptRequest::info(
+                                "Could not switch sessions",
+                                message,
+                            ),
+                        });
+                }
+            },
             ServerInstruction::SwitchSessionAndCloseCurrent(
                 connect_to_session,
                 client_id,
                 completion_tx,
             ) => {
-                let switching_away = (connect_to_session.name.is_some()
-                    || connect_to_session.managed_worktree_id.is_some())
-                    && !switch_targets_current_session(
-                        &connect_to_session,
-                        &session_id,
-                        &own_session_name,
-                    );
+                let can_close_source = can_close_source_for_switch(
+                    &connect_to_session,
+                    &session_id,
+                    &own_session_name,
+                );
                 let command_was_run = session_data
                     .read()
                     .unwrap()
@@ -5303,7 +5399,7 @@ fn start_server_with_deadline(
                     client_id,
                     completion_tx,
                 ));
-                if switching_away
+                if can_close_source
                     && !command_was_run
                     && !other_clients_attached
                     && !session_was_resurrected
@@ -6016,8 +6112,173 @@ fn start_server_with_deadline(
 
     server_socket.remove_on_exit();
     if delete_session_on_exit {
-        delete_unused_session_after_exit(&session_id, &own_session_name);
+        delete_unused_session_after_exit(&session_id);
     }
+    let retention_initialized = stop_saved_session_maintenance.is_some();
+    drop(stop_saved_session_maintenance);
+    drop(retention_lease);
+    if let Some(store) = retention.filter(|_| retention_initialized) {
+        // The terminal client has already been released. Finish this pass
+        // before the daemon exits, even when this was the last server.
+        if let Some(worker) = start_saved_session_maintenance(store, None) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn start_saved_session_maintenance(
+    store: SavedSessions,
+    repeat: Option<(std::time::Duration, std::sync::mpsc::Receiver<()>)>,
+) -> Option<thread::JoinHandle<()>> {
+    match thread::Builder::new()
+        .name("saved_session_retention".into())
+        .spawn(move || loop {
+            for delay_ms in [Some(150), Some(500), Some(2_000), None] {
+                match store.maintain(None) {
+                    Ok(()) => break,
+                    Err(error) => log::warn!("Saved session maintenance failed: {error}"),
+                }
+                if let Some(delay_ms) = delay_ms {
+                    thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+            }
+            // A peer can stop without a final scan. Recheck while this server
+            // stays up, and wake immediately when it begins its own shutdown.
+            let Some((interval, shutdown)) = &repeat else {
+                break;
+            };
+            if shutdown.recv_timeout(*interval) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                break;
+            }
+        }) {
+        Ok(worker) => Some(worker),
+        Err(error) => {
+            log::warn!("Couldn't start saved session maintenance: {error}");
+            None
+        },
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn saved_session_maintenance_rechecks_when_a_peer_stops_after_startup() {
+    use std::fs;
+    use std::time::{Duration, Instant, SystemTime};
+
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("session_info");
+    let store = SavedSessions::new(
+        cache.clone(),
+        root.path().join("sockets"),
+        root.path().join("session_index.sqlite"),
+    );
+    store.publish_limit(1).unwrap();
+    let _keeper = store.claim("keeper").unwrap();
+    let save = |id: &str, age| {
+        let lease = store.claim(id).unwrap();
+        let timestamp = SystemTime::now() - age;
+        lease.set_modified(timestamp).unwrap();
+        let folder = cache.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let mut layout = fs::File::create(folder.join("session-layout.kdl")).unwrap();
+        std::io::Write::write_all(&mut layout, b"layout { pane; }").unwrap();
+        layout.set_modified(timestamp).unwrap();
+        (lease, folder)
+    };
+    let (oldest, startup_victim) = save("oldest", Duration::from_secs(200));
+    drop(oldest);
+    let (old, later_victim) = save("old", Duration::from_secs(100));
+    drop(old);
+    let (peer, peer_layout) = save("peer", Duration::from_secs(10));
+    let (stop, shutdown) = std::sync::mpsc::channel();
+    let worker =
+        start_saved_session_maintenance(store, Some((Duration::from_millis(20), shutdown)))
+            .unwrap();
+    let wait_until_retired = |folder: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while folder.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        !folder.exists()
+    };
+
+    let startup_completed = wait_until_retired(&startup_victim);
+    drop(peer);
+    let later_completed = wait_until_retired(&later_victim);
+    drop(stop);
+    worker.join().unwrap();
+
+    assert!(
+        startup_completed,
+        "startup pass did not evict the oldest layout"
+    );
+    assert!(
+        later_completed,
+        "no pass ran after the peer released its lease"
+    );
+    assert!(peer_layout.is_dir());
+}
+
+fn validate_startup_layout(assets: &CliAssets, expected: &Path) -> std::io::Result<bool> {
+    let uses_own_snapshot =
+        matches!(&assets.layout, Some(LayoutInfo::File(path, _)) if Path::new(path) == expected);
+    // Older clients send only the layout path. A restore uses this session's exact snapshot.
+    if !assets.restore_saved_session.unwrap_or(uses_own_snapshot) {
+        return Ok(false);
+    }
+    if !uses_own_snapshot {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "The saved layout belongs to a different session.",
+        ));
+    }
+    match std::fs::symlink_metadata(expected) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "The saved session layout is not a regular file.",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "The saved session layout is no longer available.",
+        )),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn startup_validates_saved_layouts_for_restores_but_can_use_them_as_templates() {
+    let directory = tempfile::tempdir().unwrap();
+    let layout = directory.path().join("session-layout.kdl");
+    std::fs::write(&layout, "layout { pane; }").unwrap();
+    let mut assets = CliAssets {
+        layout: Some(LayoutInfo::File(
+            layout.display().to_string(),
+            Default::default(),
+        )),
+        ..Default::default()
+    };
+    let another_layout = layout.with_file_name("another-layout.kdl");
+    assert!(validate_startup_layout(&assets, &layout).unwrap());
+    assert!(!validate_startup_layout(&assets, &another_layout).unwrap());
+    assets.restore_saved_session = Some(false);
+    assert!(!validate_startup_layout(&assets, &layout).unwrap());
+    assets.restore_saved_session = Some(true);
+    assert!(validate_startup_layout(&assets, &layout).unwrap());
+    assert_eq!(
+        validate_startup_layout(&assets, &another_layout)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput,
+    );
+    std::fs::remove_file(&layout).unwrap();
+    assert_eq!(
+        validate_startup_layout(&assets, &layout)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound,
+    );
 }
 
 struct FirstClientConfiguration {
@@ -6087,12 +6348,12 @@ impl FirstClientConfiguration {
 }
 
 // The session-info cache folder is named by session id; the session index row by name.
-fn delete_unused_session_after_exit(session_id: &str, session_name: &str) {
+fn delete_unused_session_after_exit(session_id: &str) {
     if session_id.is_empty() {
         return;
     }
     if let Ok(index) = tessera_utils::session_index::SessionIndex::open_default() {
-        let _ = index.delete(session_name);
+        let _ = index.delete_id_or_legacy_name(session_id);
     }
     let _ = std::fs::remove_dir_all(tessera_utils::consts::session_info_folder_for_session(
         session_id,
@@ -6105,6 +6366,7 @@ fn init_session(
     startup: SessionStartup,
     client_id: ClientId,
     session_id: String,
+    allow_saved_sessions: bool,
 ) -> SessionMetaData {
     let SessionStartup {
         client_attributes,
@@ -6156,6 +6418,11 @@ fn init_session(
 
     let serialization_interval = config_options.serialization_interval;
     let disable_session_metadata = config_options.disable_session_metadata.unwrap_or(false);
+    let saved_layout = Arc::new(std::sync::Mutex::new(
+        crate::saved_layout::SavedLayoutWriter::new(
+            tessera_utils::consts::session_layout_cache_file_name(&session_id),
+        ),
+    ));
     let default_shell = config_options.default_shell.clone().map(|command| {
         TerminalAction::RunCommand(RunCommand {
             command,
@@ -6199,7 +6466,10 @@ fn init_session(
             );
 
             let session_id = session_id.clone();
-            move || pty_thread_main(pty, layout.clone(), session_id).fatal()
+            let saved_layout = saved_layout.clone();
+            move || {
+                pty_thread_main(pty, layout, session_id, allow_saved_sessions, saved_layout).fatal()
+            }
         })
         .unwrap();
 
@@ -6362,6 +6632,7 @@ fn init_session(
                     disable_session_metadata,
                     session_id,
                     live_sessions,
+                    saved_layout,
                 )
                 .fatal()
             }
@@ -7298,11 +7569,26 @@ pub struct SessionStartup {
 }
 
 fn switch_targets_current_session(target: &ConnectToSession, own_id: &str, own_name: &str) -> bool {
-    match target.managed_worktree_id.as_deref() {
+    match target
+        .managed_worktree_id
+        .as_deref()
+        .or(target.session_id.as_deref())
+    {
         Some(id) => id == own_id,
         None => target.name.as_deref() == Some(own_name),
     }
 }
+
+fn can_close_source_for_switch(target: &ConnectToSession, own_id: &str, own_name: &str) -> bool {
+    // An exact live attach can fail after dispatch if the selected endpoint
+    // disappears or changes. Keep the source available without an attach acknowledgment.
+    if target.managed_worktree_id.is_none() && target.session_id.is_some() {
+        return false;
+    }
+    (target.name.is_some() || target.managed_worktree_id.is_some())
+        && !switch_targets_current_session(target, own_id, own_name)
+}
+
 #[cfg(test)]
 mod managed_switch_identity_tests {
     use super::*;
@@ -7329,5 +7615,18 @@ mod managed_switch_identity_tests {
             "ordinary123",
             "ordinary"
         ));
+    }
+
+    #[test]
+    fn an_exact_attach_does_not_close_the_source_during_dispatch() {
+        let mut target = ConnectToSession {
+            name: Some("destination".into()),
+            session_id: Some("destination-id".into()),
+            ..Default::default()
+        };
+        assert!(!can_close_source_for_switch(&target, "source-id", "source"));
+
+        target.session_id = None;
+        assert!(can_close_source_for_switch(&target, "source-id", "source"));
     }
 }

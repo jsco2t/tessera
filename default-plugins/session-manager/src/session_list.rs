@@ -335,15 +335,6 @@ impl SessionList {
     pub fn has_session(&self, session_name: &str) -> bool {
         self.session_ui_infos.iter().any(|s| s.name == session_name)
     }
-    pub fn update_session_name(&mut self, old_name: &str, new_name: &str) {
-        if let Some(s) = self
-            .session_ui_infos
-            .iter_mut()
-            .find(|s| s.name == old_name)
-        {
-            s.name = new_name.to_owned();
-        };
-    }
     pub fn all_other_sessions(&self) -> Vec<String> {
         self.session_ui_infos
             .iter()

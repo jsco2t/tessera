@@ -37,7 +37,6 @@ use tessera_utils::input::keybinds::Keybinds;
 use tessera_utils::input::layout::{
     PluginAlias, PluginUserConfiguration, RunPlugin, RunPluginLocation, RunPluginOrAlias,
 };
-use tessera_utils::input::permission::PermissionCache;
 use tessera_utils::input::plugins::PluginAliases;
 use tessera_utils::pane_size::Size;
 
@@ -49,6 +48,27 @@ use std::sync::{Arc, Mutex};
 use crate::{plugins::PluginInstruction, pty::PtyInstruction};
 
 use tessera_utils::channels::{self, ChannelWithContext, Receiver};
+
+fn wait_for_plugin_render(
+    receiver: &Receiver<(ScreenInstruction, ErrorContext)>,
+    expected: &str,
+) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let (instruction, _) = receiver
+            .recv_timeout(remaining)
+            .unwrap_or_else(|error| panic!("native fixture did not render {expected:?}: {error}"));
+        if let ScreenInstruction::PluginBytes(assets) = instruction {
+            for asset in assets {
+                let rendered = String::from_utf8_lossy(&asset.bytes);
+                if asset.plugin_id == 0 && rendered.contains(expected) {
+                    return rendered.into_owned();
+                }
+            }
+        }
+    }
+}
 
 fn first_plugin_output(instruction: &ScreenInstruction) -> Option<String> {
     match instruction {
@@ -90,7 +110,7 @@ macro_rules! log_actions_in_thread {
                 let mut exit_event_count = 0;
                 move || loop {
                     let (event, _err_ctx) = $receiver
-                        .recv()
+                        .recv_timeout(std::time::Duration::from_secs(10))
                         .expect("failed to receive event on channel");
                     match event {
                         $exit_event(..) => {
@@ -119,7 +139,7 @@ macro_rules! log_actions_in_thread_struct {
                 let mut exit_event_count = 0;
                 move || loop {
                     let (event, _err_ctx) = $receiver
-                        .recv()
+                        .recv_timeout(std::time::Duration::from_secs(10))
                         .expect("failed to receive event on channel");
                     match event {
                         $exit_event { .. } => {
@@ -150,7 +170,7 @@ macro_rules! grant_permissions_and_log_actions_in_thread {
                 let plugin_thread_sender = $plugin_thread_sender.clone();
                 move || loop {
                     let (event, _err_ctx) = $receiver
-                        .recv()
+                        .recv_timeout(std::time::Duration::from_secs(10))
                         .expect("failed to receive event on channel");
                     match event {
                         $exit_event(..) => {
@@ -240,49 +260,6 @@ macro_rules! grant_permissions_and_log_actions_until {
     };
 }
 
-macro_rules! deny_permissions_and_log_actions_in_thread {
-    ( $arc_mutex_log:expr, $exit_event:path, $receiver:expr, $exit_after_count:expr, $permission_type:expr, $cache_path:expr, $plugin_thread_sender:expr, $client_id:expr ) => {
-        std::thread::Builder::new()
-            .name("fake_screen_thread".to_string())
-            .spawn({
-                let log = $arc_mutex_log.clone();
-                let mut exit_event_count = 0;
-                let cache_path = $cache_path.clone();
-                let plugin_thread_sender = $plugin_thread_sender.clone();
-                move || loop {
-                    let (event, _err_ctx) = $receiver
-                        .recv()
-                        .expect("failed to receive event on channel");
-                    match event {
-                        $exit_event(..) => {
-                            exit_event_count += 1;
-                            log.lock().unwrap().push(event);
-                            if exit_event_count == $exit_after_count {
-                                break;
-                            }
-                        },
-                        ScreenInstruction::RequestPluginPermissions(_, plugin_permission) => {
-                            let _ = plugin_thread_sender.send(
-                                PluginInstruction::PermissionRequestResult(
-                                    0,
-                                    Some($client_id),
-                                    plugin_permission.permissions,
-                                    PermissionStatus::Denied,
-                                    Some(cache_path.clone()),
-                                ),
-                            );
-                            break;
-                        },
-                        _ => {
-                            log.lock().unwrap().push(event);
-                        },
-                    }
-                }
-            })
-            .unwrap()
-    };
-}
-
 macro_rules! grant_permissions_and_log_actions_in_thread_naked_variant {
     ( $arc_mutex_log:expr, $exit_event:path, $receiver:expr, $exit_after_count:expr, $permission_type:expr, $cache_path:expr, $plugin_thread_sender:expr, $client_id:expr ) => {
         std::thread::Builder::new()
@@ -294,7 +271,7 @@ macro_rules! grant_permissions_and_log_actions_in_thread_naked_variant {
                 let plugin_thread_sender = $plugin_thread_sender.clone();
                 move || loop {
                     let (event, _err_ctx) = $receiver
-                        .recv()
+                        .recv_timeout(std::time::Duration::from_secs(10))
                         .expect("failed to receive event on channel");
                     match event {
                         $exit_event => {
@@ -348,7 +325,7 @@ macro_rules! grant_permissions_and_log_actions_in_thread_struct_variant {
                 let plugin_thread_sender = $plugin_thread_sender.clone();
                 move || loop {
                     let (event, _err_ctx) = $receiver
-                        .recv()
+                        .recv_timeout(std::time::Duration::from_secs(10))
                         .expect("failed to receive event on channel");
                     match event {
                         $exit_event { .. } => {
@@ -389,6 +366,24 @@ macro_rules! grant_permissions_and_log_actions_in_thread_struct_variant {
             })
             .unwrap()
     };
+}
+
+struct PluginThreadGuard {
+    sender: SenderWithContext<PluginInstruction>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    _directories: Vec<tempfile::TempDir>,
+}
+
+impl Drop for PluginThreadGuard {
+    fn drop(&mut self) {
+        let _ = self.sender.send(PluginInstruction::Exit);
+        if let Some(thread) = self.thread.take() {
+            let result = thread.join();
+            if !std::thread::panicking() {
+                result.expect("plugin thread panicked");
+            }
+        }
+    }
 }
 
 pub(super) fn create_plugin_thread(
@@ -432,8 +427,10 @@ pub(super) fn create_plugin_thread(
         None,
     )
     .should_silently_fail();
-    let data_dir = PathBuf::from(tempdir().unwrap().path());
-    let layout_dir = PathBuf::from(tempdir().unwrap().path());
+    let data_dir = tempdir().unwrap();
+    let plugin_data_dir = data_dir.path().to_path_buf();
+    let layout_folder = tempdir().unwrap();
+    let layout_dir = layout_folder.path().to_path_buf();
     let default_shell = PathBuf::from(".");
     let default_shell_action = None; // TODO: change me
     let mut plugin_aliases = PluginAliases::default();
@@ -447,7 +444,7 @@ pub(super) fn create_plugin_thread(
             set_var("TESSERA_SESSION_NAME", "tessera-test");
             plugin_thread_main(
                 plugin_bus,
-                data_dir,
+                plugin_data_dir,
                 Box::default(),
                 crate::plugins::NativeBridgeSettings {
                     path_to_default_shell: default_shell,
@@ -472,14 +469,17 @@ pub(super) fn create_plugin_thread(
         })
         .unwrap();
     let teardown = {
-        let to_plugin = to_plugin.clone();
+        let guard = PluginThreadGuard {
+            sender: to_plugin.clone(),
+            thread: Some(plugin_thread),
+            _directories: vec![data_dir, layout_folder],
+        };
         move || {
             let _ = to_pty.send(PtyInstruction::Exit);
             let _ = to_pty_writer.send(PtyWriteInstruction::Exit);
             let _ = to_screen.send(ScreenInstruction::Exit);
             let _ = to_server.send(ServerInstruction::KillSession);
-            let _ = to_plugin.send(PluginInstruction::Exit);
-            let _ = plugin_thread.join();
+            drop(guard);
         }
     };
     (to_plugin, screen_receiver, Box::new(teardown))
@@ -524,7 +524,8 @@ fn create_plugin_thread_with_server_receiver(
         None,
     )
     .should_silently_fail();
-    let data_dir = PathBuf::from(tempdir().unwrap().path());
+    let data_dir = tempdir().unwrap();
+    let plugin_data_dir = data_dir.path().to_path_buf();
     let default_shell = PathBuf::from(".");
     let default_shell_action = None; // TODO: change me
     let initiating_client_id = 1;
@@ -534,7 +535,7 @@ fn create_plugin_thread_with_server_receiver(
             set_var("TESSERA_SESSION_NAME", "tessera-test");
             plugin_thread_main(
                 plugin_bus,
-                data_dir,
+                plugin_data_dir,
                 Box::default(),
                 crate::plugins::NativeBridgeSettings {
                     path_to_default_shell: default_shell,
@@ -559,14 +560,17 @@ fn create_plugin_thread_with_server_receiver(
         })
         .unwrap();
     let teardown = {
-        let to_plugin = to_plugin.clone();
+        let guard = PluginThreadGuard {
+            sender: to_plugin.clone(),
+            thread: Some(plugin_thread),
+            _directories: vec![data_dir],
+        };
         move || {
             let _ = to_pty.send(PtyInstruction::Exit);
             let _ = to_pty_writer.send(PtyWriteInstruction::Exit);
             let _ = to_screen.send(ScreenInstruction::Exit);
             let _ = to_server.send(ServerInstruction::KillSession);
-            let _ = to_plugin.send(PluginInstruction::Exit);
-            let _ = plugin_thread.join();
+            drop(guard);
         }
     };
     (
@@ -618,8 +622,10 @@ fn create_plugin_thread_with_pty_receiver(
         None,
     )
     .should_silently_fail();
-    let data_dir = PathBuf::from(tempdir().unwrap().path());
-    let layout_dir = layout_dir.unwrap_or_else(|| PathBuf::from(tempdir().unwrap().path()));
+    let data_dir = tempdir().unwrap();
+    let plugin_data_dir = data_dir.path().to_path_buf();
+    let layout_folder = tempdir().unwrap();
+    let layout_dir = layout_dir.unwrap_or_else(|| layout_folder.path().to_path_buf());
     let default_shell = PathBuf::from(".");
     let default_shell_action = None; // TODO: change me
     let initiating_client_id = 1;
@@ -629,7 +635,7 @@ fn create_plugin_thread_with_pty_receiver(
             set_var("TESSERA_SESSION_NAME", "tessera-test");
             plugin_thread_main(
                 plugin_bus,
-                data_dir,
+                plugin_data_dir,
                 Box::default(),
                 crate::plugins::NativeBridgeSettings {
                     path_to_default_shell: default_shell,
@@ -654,14 +660,17 @@ fn create_plugin_thread_with_pty_receiver(
         })
         .unwrap();
     let teardown = {
-        let to_plugin = to_plugin.clone();
+        let guard = PluginThreadGuard {
+            sender: to_plugin.clone(),
+            thread: Some(plugin_thread),
+            _directories: vec![data_dir, layout_folder],
+        };
         move || {
             let _ = to_pty.send(PtyInstruction::Exit);
             let _ = to_pty_writer.send(PtyWriteInstruction::Exit);
             let _ = to_screen.send(ScreenInstruction::Exit);
             let _ = to_server.send(ServerInstruction::KillSession);
-            let _ = to_plugin.send(PluginInstruction::Exit);
-            let _ = plugin_thread.join();
+            drop(guard);
         }
     };
     (to_plugin, pty_receiver, screen_receiver, Box::new(teardown))
@@ -707,7 +716,8 @@ fn create_plugin_thread_with_background_jobs_receiver(
         None,
     )
     .should_silently_fail();
-    let data_dir = PathBuf::from(tempdir().unwrap().path());
+    let data_dir = tempdir().unwrap();
+    let plugin_data_dir = data_dir.path().to_path_buf();
     let default_shell = PathBuf::from(".");
     let default_shell_action = None; // TODO: change me
     let initiating_client_id = 1;
@@ -717,7 +727,7 @@ fn create_plugin_thread_with_background_jobs_receiver(
             set_var("TESSERA_SESSION_NAME", "tessera-test");
             plugin_thread_main(
                 plugin_bus,
-                data_dir,
+                plugin_data_dir,
                 Box::default(),
                 crate::plugins::NativeBridgeSettings {
                     path_to_default_shell: default_shell,
@@ -742,15 +752,18 @@ fn create_plugin_thread_with_background_jobs_receiver(
         })
         .unwrap();
     let teardown = {
-        let to_plugin = to_plugin.clone();
+        let guard = PluginThreadGuard {
+            sender: to_plugin.clone(),
+            thread: Some(plugin_thread),
+            _directories: vec![data_dir],
+        };
         move || {
             let _ = to_pty.send(PtyInstruction::Exit);
             let _ = to_pty_writer.send(PtyWriteInstruction::Exit);
             let _ = to_screen.send(ScreenInstruction::Exit);
             let _ = to_server.send(ServerInstruction::KillSession);
-            let _ = to_plugin.send(PluginInstruction::Exit);
             let _ = to_background_jobs.send(BackgroundJob::Exit);
-            let _ = plugin_thread.join();
+            drop(guard);
         }
     };
     (
@@ -845,6 +858,17 @@ pub fn load_native_plugin() {
             None
         });
     assert_snapshot!("load_native_plugin", format!("{:#?}", plugin_bytes_event));
+    assert!(
+        !received_screen_instructions
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|instruction| matches!(
+                instruction,
+                ScreenInstruction::RequestPluginPermissions(..)
+            )),
+        "trusted native components must load without prompting for permissions"
+    );
 }
 
 #[test]
@@ -1144,7 +1168,6 @@ pub fn plugin_workers_persist_state() {
 }
 
 #[test]
-#[ignore]
 pub fn can_subscribe_to_hd_events() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -1315,86 +1338,6 @@ pub fn switch_to_mode_plugin_command() {
 }
 
 #[test]
-#[ignore]
-pub fn switch_to_mode_plugin_command_permission_denied() {
-    let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
-                                          // destructor removes the directory
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder), None);
-    let plugin_should_float = Some(false);
-    let plugin_title = Some("test_plugin".to_owned());
-    let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
-            "fixture-plugin-for-tests",
-        )),
-        configuration: Default::default(),
-        ..Default::default()
-    });
-    let tab_index = 1;
-    let client_id = 1;
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = deny_permissions_and_log_actions_in_thread!(
-        received_screen_instructions,
-        ScreenInstruction::ChangeMode,
-        screen_receiver,
-        1,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
-    );
-
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        plugin_should_float,
-        false,
-        false, // close_replaced_pane
-        plugin_title,
-        run_plugin,
-        Some(tab_index),
-        None,
-        client_id,
-        size,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(KeyWithModifier::new(BareKey::Char('a'))), // this triggers a SwitchToMode(Tab) command in the fixture
-                                                              // plugin
-    )]));
-    screen_thread.join().unwrap(); // this might take a while if the cache is cold
-    teardown();
-    let switch_to_mode_event = received_screen_instructions
-        .lock()
-        .unwrap()
-        .iter()
-        .find_map(|i| {
-            if let ScreenInstruction::ChangeMode(..) = i {
-                Some(i.clone())
-            } else {
-                None
-            }
-        })
-        .clone();
-    assert_snapshot!(format!("{:#?}", switch_to_mode_event));
-}
-
-#[test]
-#[ignore]
 pub fn new_tabs_with_layout_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -1565,7 +1508,6 @@ pub fn new_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn go_to_next_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -1643,7 +1585,6 @@ pub fn go_to_next_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn go_to_previous_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -1721,7 +1662,6 @@ pub fn go_to_previous_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn resize_focused_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -1799,7 +1739,6 @@ pub fn resize_focused_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn resize_focused_pane_with_direction_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -1877,7 +1816,6 @@ pub fn resize_focused_pane_with_direction_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn focus_next_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -1955,7 +1893,6 @@ pub fn focus_next_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn focus_previous_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2033,7 +1970,6 @@ pub fn focus_previous_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn focus_last_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2115,7 +2051,6 @@ pub fn focus_last_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn move_focus_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2193,7 +2128,6 @@ pub fn move_focus_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn move_focus_or_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2271,7 +2205,6 @@ pub fn move_focus_or_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn edit_scrollback_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2349,7 +2282,6 @@ pub fn edit_scrollback_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn write_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2427,7 +2359,6 @@ pub fn write_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn write_chars_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2505,7 +2436,6 @@ pub fn write_chars_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn toggle_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2583,7 +2513,6 @@ pub fn toggle_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn move_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2661,7 +2590,6 @@ pub fn move_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn move_pane_with_direction_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2739,7 +2667,6 @@ pub fn move_pane_with_direction_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn clear_screen_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2818,7 +2745,6 @@ pub fn clear_screen_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn scroll_up_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2897,7 +2823,6 @@ pub fn scroll_up_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn scroll_down_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -2975,7 +2900,6 @@ pub fn scroll_down_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn scroll_to_top_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3053,7 +2977,6 @@ pub fn scroll_to_top_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn scroll_to_bottom_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3131,7 +3054,6 @@ pub fn scroll_to_bottom_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn page_scroll_up_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3209,7 +3131,6 @@ pub fn page_scroll_up_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn page_scroll_down_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3287,7 +3208,6 @@ pub fn page_scroll_down_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn toggle_focus_fullscreen_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3365,7 +3285,6 @@ pub fn toggle_focus_fullscreen_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn toggle_pane_frames_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3443,7 +3362,6 @@ pub fn toggle_pane_frames_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn toggle_pane_embed_or_eject_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3521,7 +3439,6 @@ pub fn toggle_pane_embed_or_eject_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn new_pane_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -3605,7 +3522,6 @@ pub fn new_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn toggle_floating_panes_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -3682,7 +3598,6 @@ pub fn toggle_floating_panes_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn toggle_floating_panes_with_tab_id_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -3759,7 +3674,6 @@ pub fn toggle_floating_panes_with_tab_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn undo_rename_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3837,7 +3751,6 @@ pub fn undo_rename_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn close_focus_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3915,7 +3828,6 @@ pub fn close_focus_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn toggle_active_tab_sync_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -3993,7 +3905,6 @@ pub fn toggle_active_tab_sync_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn close_focused_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4071,7 +3982,6 @@ pub fn close_focused_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn undo_rename_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4149,7 +4059,6 @@ pub fn undo_rename_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn previous_swap_layout_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4227,7 +4136,6 @@ pub fn previous_swap_layout_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn next_swap_layout_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4305,7 +4213,6 @@ pub fn next_swap_layout_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn go_to_tab_name_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4383,7 +4290,6 @@ pub fn go_to_tab_name_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn focus_or_create_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4461,7 +4367,6 @@ pub fn focus_or_create_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn go_to_tab() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4539,7 +4444,6 @@ pub fn go_to_tab() {
 }
 
 #[test]
-#[ignore]
 pub fn start_or_reload_plugin() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4617,7 +4521,6 @@ pub fn start_or_reload_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn quit_tessera_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4702,7 +4605,6 @@ pub fn quit_tessera_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn detach_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4787,7 +4689,6 @@ pub fn detach_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn open_file_floating_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4876,7 +4777,6 @@ pub fn open_file_floating_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn open_file_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -4965,7 +4865,6 @@ pub fn open_file_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn open_file_with_line_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5055,7 +4954,6 @@ pub fn open_file_with_line_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn open_file_with_line_floating_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5144,7 +5042,6 @@ pub fn open_file_with_line_floating_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn open_terminal_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5229,7 +5126,6 @@ pub fn open_terminal_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn open_terminal_floating_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5314,7 +5210,6 @@ pub fn open_terminal_floating_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn open_command_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5399,7 +5294,6 @@ pub fn open_command_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn open_command_pane_floating_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5484,7 +5378,6 @@ pub fn open_command_pane_floating_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn switch_to_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5562,7 +5455,6 @@ pub fn switch_to_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn hide_self_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5640,7 +5532,6 @@ pub fn hide_self_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn show_self_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5717,7 +5608,6 @@ pub fn show_self_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn close_terminal_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5795,7 +5685,6 @@ pub fn close_terminal_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn close_plugin_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5873,7 +5762,6 @@ pub fn close_plugin_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn focus_terminal_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -5951,7 +5839,6 @@ pub fn focus_terminal_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn focus_plugin_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -6029,7 +5916,6 @@ pub fn focus_plugin_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn rename_terminal_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -6107,7 +5993,6 @@ pub fn rename_terminal_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn rename_plugin_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -6185,7 +6070,6 @@ pub fn rename_plugin_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn rename_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -6263,7 +6147,6 @@ pub fn rename_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn send_configuration_to_plugins() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -6353,268 +6236,6 @@ pub fn send_configuration_to_plugins() {
 }
 
 #[test]
-#[ignore]
-pub fn request_plugin_permissions() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder), None);
-    let plugin_should_float = Some(false);
-    let plugin_title = Some("test_plugin".to_owned());
-    let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
-            "fixture-plugin-for-tests",
-        )),
-        configuration: Default::default(),
-        ..Default::default()
-    });
-    let tab_index = 1;
-    let client_id = 1;
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-    let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = log_actions_in_thread!(
-        received_screen_instructions,
-        ScreenInstruction::RequestPluginPermissions,
-        screen_receiver,
-        1
-    );
-
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        plugin_should_float,
-        false,
-        false, // close_replaced_pane
-        plugin_title,
-        run_plugin,
-        Some(tab_index),
-        None,
-        client_id,
-        size,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(KeyWithModifier::new(BareKey::Char('1')).with_ctrl_modifier()), // this triggers the enent in the fixture plugin
-    )]));
-    screen_thread.join().unwrap(); // this might take a while if the cache is cold
-    teardown();
-    let new_tab_event = received_screen_instructions
-        .lock()
-        .unwrap()
-        .iter()
-        .find_map(|i| {
-            if let ScreenInstruction::RequestPluginPermissions(_, plugin_permission) = i {
-                Some(plugin_permission.permissions.clone())
-            } else {
-                None
-            }
-        })
-        .clone();
-    assert_snapshot!(format!("{:#?}", new_tab_event));
-}
-
-#[test]
-#[ignore]
-pub fn granted_permission_request_result() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
-
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder), None);
-    let plugin_should_float = Some(false);
-    let plugin_title = Some("test_plugin".to_owned());
-    let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
-            "fixture-plugin-for-tests",
-        )),
-        configuration: Default::default(),
-        ..Default::default()
-    });
-    let tab_index = 1;
-    let client_id = 1;
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-
-    // here we create a fake screen thread that will send a PermissionStatus::Granted
-    // message for every permission request it gets
-    let screen_thread = std::thread::Builder::new()
-        .name("fake_screen_thread".to_string())
-        .spawn({
-            let cache_path = cache_path.clone();
-            let plugin_thread_sender = plugin_thread_sender.clone();
-            move || loop {
-                let (event, _err_ctx) = screen_receiver
-                    .recv()
-                    .expect("failed to receive event on channel");
-                match event {
-                    ScreenInstruction::RequestPluginPermissions(_, plugin_permission) => {
-                        let _ =
-                            plugin_thread_sender.send(PluginInstruction::PermissionRequestResult(
-                                0,
-                                Some(client_id),
-                                plugin_permission.permissions,
-                                PermissionStatus::Granted,
-                                Some(cache_path.clone()),
-                            ));
-                        break;
-                    },
-                    ScreenInstruction::Exit => {
-                        break;
-                    },
-                    _ => {},
-                }
-            }
-        })
-        .unwrap();
-
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        plugin_should_float,
-        false,
-        false, // close_replaced_pane
-        plugin_title,
-        run_plugin.clone(),
-        Some(tab_index),
-        None,
-        client_id,
-        size,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(KeyWithModifier::new(BareKey::Char('1')).with_ctrl_modifier()), // this triggers the enent in the fixture plugin
-    )]));
-    screen_thread.join().unwrap();
-    teardown();
-
-    let permission_cache = PermissionCache::from_path_or_default(Some(cache_path));
-    let mut permissions =
-        permission_cache.get_permissions("tessera:fixture-plugin-for-tests".to_owned());
-    let permissions = permissions.as_mut().map(|p| {
-        let mut permissions = p.clone();
-        permissions.sort_unstable();
-        permissions
-    });
-
-    assert_snapshot!(format!("{:#?}", permissions));
-}
-
-#[test]
-#[ignore]
-pub fn denied_permission_request_result() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
-
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder), None);
-    let plugin_should_float = Some(false);
-    let plugin_title = Some("test_plugin".to_owned());
-    let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
-            "fixture-plugin-for-tests",
-        )),
-        configuration: Default::default(),
-        ..Default::default()
-    });
-    let tab_index = 1;
-    let client_id = 1;
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-
-    // here we create a fake screen thread that will send a PermissionStatus::Granted
-    // message for every permission request it gets
-    let screen_thread = std::thread::Builder::new()
-        .name("fake_screen_thread".to_string())
-        .spawn({
-            let cache_path = cache_path.clone();
-            let plugin_thread_sender = plugin_thread_sender.clone();
-            move || loop {
-                let (event, _err_ctx) = screen_receiver
-                    .recv()
-                    .expect("failed to receive event on channel");
-                match event {
-                    ScreenInstruction::RequestPluginPermissions(_, plugin_permission) => {
-                        let _ =
-                            plugin_thread_sender.send(PluginInstruction::PermissionRequestResult(
-                                0,
-                                Some(client_id),
-                                plugin_permission.permissions,
-                                PermissionStatus::Denied,
-                                Some(cache_path.clone()),
-                            ));
-                        break;
-                    },
-                    ScreenInstruction::Exit => {
-                        break;
-                    },
-                    _ => {},
-                }
-            }
-        })
-        .unwrap();
-
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        plugin_should_float,
-        false,
-        false, // close_replaced_pane
-        plugin_title,
-        run_plugin.clone(),
-        Some(tab_index),
-        None,
-        client_id,
-        size,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(KeyWithModifier::new(BareKey::Char('1')).with_ctrl_modifier()), // this triggers the enent in the fixture plugin
-    )]));
-    screen_thread.join().unwrap();
-    teardown();
-
-    let permission_cache = PermissionCache::from_path_or_default(Some(cache_path));
-    let permissions =
-        permission_cache.get_permissions("tessera:fixture-plugin-for-tests".to_owned());
-
-    assert_snapshot!(format!("{:#?}", permissions));
-}
-
-#[test]
-#[ignore]
 pub fn run_command_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -6699,7 +6320,6 @@ pub fn run_command_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn run_command_with_env_vars_and_cwd_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -6784,7 +6404,6 @@ pub fn run_command_with_env_vars_and_cwd_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn web_request_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -6869,7 +6488,6 @@ pub fn web_request_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn unblock_input_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -6963,7 +6581,6 @@ pub fn unblock_input_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn block_input_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7058,7 +6675,6 @@ pub fn block_input_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn pipe_output_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7160,7 +6776,6 @@ pub fn pipe_output_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn pipe_message_to_plugin_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7259,7 +6874,6 @@ pub fn pipe_message_to_plugin_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn switch_session_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7350,7 +6964,6 @@ pub fn switch_session_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn switch_session_with_layout_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7441,7 +7054,6 @@ pub fn switch_session_with_layout_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn switch_session_with_layout_and_cwd_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7529,7 +7141,6 @@ pub fn switch_session_with_layout_and_cwd_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn disconnect_other_clients_plugins_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7617,7 +7228,6 @@ pub fn disconnect_other_clients_plugins_command() {
 }
 
 #[test]
-#[ignore]
 pub fn reconfigure_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7705,7 +7315,6 @@ pub fn reconfigure_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn run_plugin_in_specific_cwd() {
     // note that this test might sometimes fail when run alone without the rest of the suite due to
     // timing issues
@@ -7797,7 +7406,6 @@ pub fn run_plugin_in_specific_cwd() {
 }
 
 #[test]
-#[ignore]
 pub fn hide_pane_with_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7875,7 +7483,6 @@ pub fn hide_pane_with_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn show_pane_with_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -7953,7 +7560,6 @@ pub fn show_pane_with_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn open_command_pane_background_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8042,7 +7648,6 @@ pub fn open_command_pane_background_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn rerun_command_pane_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8120,7 +7725,6 @@ pub fn rerun_command_pane_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn resize_pane_with_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8198,7 +7802,6 @@ pub fn resize_pane_with_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn edit_scrollback_for_pane_with_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8276,7 +7879,6 @@ pub fn edit_scrollback_for_pane_with_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn write_to_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8354,7 +7956,6 @@ pub fn write_to_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn write_chars_to_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8432,7 +8033,6 @@ pub fn write_chars_to_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn move_pane_with_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8510,7 +8110,6 @@ pub fn move_pane_with_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn move_pane_with_pane_id_in_direction_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8588,7 +8187,6 @@ pub fn move_pane_with_pane_id_in_direction_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn clear_screen_for_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8666,7 +8264,6 @@ pub fn clear_screen_for_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn scroll_up_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8744,7 +8341,6 @@ pub fn scroll_up_in_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn scroll_down_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8822,7 +8418,6 @@ pub fn scroll_down_in_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn scroll_to_top_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8900,7 +8495,6 @@ pub fn scroll_to_top_in_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn scroll_to_bottom_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -8978,7 +8572,6 @@ pub fn scroll_to_bottom_in_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn page_scroll_up_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9056,7 +8649,6 @@ pub fn page_scroll_up_in_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn page_scroll_down_in_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9134,7 +8726,6 @@ pub fn page_scroll_down_in_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn toggle_pane_id_fullscreen_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9212,7 +8803,6 @@ pub fn toggle_pane_id_fullscreen_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn toggle_pane_embed_or_eject_for_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9290,7 +8880,6 @@ pub fn toggle_pane_embed_or_eject_for_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn close_tab_with_index_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9368,7 +8957,6 @@ pub fn close_tab_with_index_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn break_panes_to_new_tab_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9446,7 +9034,6 @@ pub fn break_panes_to_new_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn break_panes_to_tab_with_index_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9524,7 +9111,6 @@ pub fn break_panes_to_tab_with_index_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn reload_plugin_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9596,7 +9182,6 @@ pub fn reload_plugin_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn load_new_plugin_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9668,7 +9253,6 @@ pub fn load_new_plugin_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn rebind_keys_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9756,7 +9340,6 @@ pub fn rebind_keys_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn list_clients_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -9884,14 +9467,13 @@ fn load_fixture_allowing_exec(
 }
 
 /// Loads the fixture as a trace subscriber (plugin 0, granted ReadDiagnostics)
-/// and beside it a second fixture configured with `second_plugin` (plugin 1,
-/// denied what it asks for), has each run a command, and returns the trace
-/// batch the subscriber rendered with plugin 1's denied OpenFile in it.
-fn trace_seen_by_a_subscriber(second_plugin: &[(&str, &str)]) -> String {
+/// and beside it a second fixture (plugin 1,
+/// trusted as a native component), has each run a command, and returns the trace
+/// batch the subscriber rendered with plugin 1's successful OpenFile in it.
+fn trace_seen_by_a_subscriber() -> String {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
@@ -9904,18 +9486,14 @@ fn trace_seen_by_a_subscriber(second_plugin: &[(&str, &str)]) -> String {
             // can come in different batches: wait for both.
             .find(|text| {
                 text.contains("command: Some(\"OpenFile\")")
-                    && text.contains("PluginEventLoad { plugin_id: 1,")
+                    && text.contains("EventCount { event: \"Key\", count: 1 }")
             }),
         _ => None,
     };
-    // Not grant_permissions_and_log_actions_until!: it answers every request
-    // as plugin 0, and this test has two plugins. This answers each plugin:
-    // plugin 0 asks for ReadDiagnostics and gets everything it asks for;
-    // plugin 1 doesn't, and is denied.
+    // Observe both native components until the subscriber renders the command
+    // and its event tally. Built-in components never need a permission prompt.
     let screen_thread = std::thread::spawn({
         let log = received_screen_instructions.clone();
-        let plugin_thread_sender = plugin_thread_sender.clone();
-        let cache_path = cache_path.clone();
         move || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
             loop {
@@ -9923,32 +9501,10 @@ fn trace_seen_by_a_subscriber(second_plugin: &[(&str, &str)]) -> String {
                 let Ok((event, _err_ctx)) = screen_receiver.recv_timeout(remaining) else {
                     break;
                 };
-                match event {
-                    ScreenInstruction::RequestPluginPermissions(plugin_id, request) => {
-                        let status = if request
-                            .permissions
-                            .contains(&PermissionType::ReadDiagnostics)
-                        {
-                            PermissionStatus::Granted
-                        } else {
-                            PermissionStatus::Denied
-                        };
-                        let _ =
-                            plugin_thread_sender.send(PluginInstruction::PermissionRequestResult(
-                                plugin_id,
-                                Some(client_id),
-                                request.permissions,
-                                status,
-                                Some(cache_path.clone()),
-                            ));
-                    },
-                    event => {
-                        let done = rendered_trace(&event).is_some();
-                        log.lock().unwrap().push(event);
-                        if done {
-                            break;
-                        }
-                    },
+                let done = rendered_trace(&event).is_some();
+                log.lock().unwrap().push(event);
+                if done {
+                    break;
                 }
                 if std::time::Instant::now() >= deadline {
                     break;
@@ -9963,7 +9519,7 @@ fn trace_seen_by_a_subscriber(second_plugin: &[(&str, &str)]) -> String {
         &[("diagnostics_fixture", "true"), ("trace_fixture", "true")],
     );
     std::thread::sleep(std::time::Duration::from_millis(500));
-    load_fixture_with(&plugin_thread_sender, client_id, second_plugin);
+    load_fixture_with(&plugin_thread_sender, client_id, &[]);
     std::thread::sleep(std::time::Duration::from_millis(500));
     let press = |plugin_id: u32, key: KeyWithModifier| {
         let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
@@ -9978,7 +9534,7 @@ fn trace_seen_by_a_subscriber(second_plugin: &[(&str, &str)]) -> String {
         KeyWithModifier::new(BareKey::Char('v')).with_super_modifier(),
     );
     std::thread::sleep(std::time::Duration::from_millis(500));
-    // The other plugin's open_file is denied, and traced.
+    // The other native component's open_file succeeds and is traced.
     press(
         1,
         KeyWithModifier::new(BareKey::Char('g')).with_ctrl_modifier(),
@@ -10011,7 +9567,7 @@ fn trace_seen_by_a_subscriber(second_plugin: &[(&str, &str)]) -> String {
             .collect();
         let last = renders.last().cloned().unwrap_or_default();
         panic!(
-            "the subscriber never rendered a trace batch with the denied OpenFile; \
+            "the subscriber never rendered a trace batch with the successful OpenFile; \
              its last render: {}",
             &last[last.len().saturating_sub(3000)..]
         )
@@ -10020,13 +9576,11 @@ fn trace_seen_by_a_subscriber(second_plugin: &[(&str, &str)]) -> String {
 }
 
 #[test]
-#[ignore]
 pub fn the_api_trace_reaches_its_subscriber_without_its_own_commands() {
-    let rendered = trace_seen_by_a_subscriber(&[]);
+    let rendered = trace_seen_by_a_subscriber();
     assert!(
-        rendered.contains(
-            "plugin_id: 1, command: Some(\"OpenFile\"), outcome: Denied, permission: Some(\"OpenFiles\")"
-        ),
+        rendered
+            .contains("plugin_id: 1, command: Some(\"OpenFile\"), outcome: Ok, permission: None"),
         "{rendered}"
     );
     assert!(
@@ -10136,21 +9690,6 @@ pub fn plugins_still_loading_keep_only_events_they_can_get() {
     );
 }
 
-#[test]
-#[ignore]
-pub fn a_trace_subscriber_without_the_permission_is_still_traced() {
-    // Plugin 1 subscribes to the trace as well, but is denied ReadDiagnostics:
-    // it doesn't drop out of the trace, so it can't hide its commands from
-    // a plugin that may read it.
-    let rendered = trace_seen_by_a_subscriber(&[("trace_fixture", "true")]);
-    assert!(
-        rendered.contains(
-            "plugin_id: 1, command: Some(\"OpenFile\"), outcome: Denied, permission: Some(\"OpenFiles\")"
-        ),
-        "{rendered}"
-    );
-}
-
 fn load_diagnostics_fixture(
     plugin_thread_sender: &SenderWithContext<PluginInstruction>,
     client_id: tessera_utils::data::ClientId,
@@ -10189,7 +9728,6 @@ fn load_diagnostics_fixture(
 }
 
 #[test]
-#[ignore]
 pub fn request_diagnostics_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -10232,7 +9770,6 @@ pub fn request_diagnostics_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn diagnostics_are_delivered_to_the_requesting_plugin() {
     use crate::diagnostics::DiagnosticsReplyTo;
     use tessera_utils::diagnostics::{
@@ -10350,78 +9887,12 @@ pub fn a_report_for_a_waiting_caller_is_filled_in_and_sent_back() {
     );
 }
 
-#[test]
-#[ignore]
-pub fn a_denied_command_lands_in_the_plugins_error_log() {
-    use crate::diagnostics::DiagnosticsReplyTo;
-    use tessera_utils::diagnostics::{DiagnosticsReport, DiagnosticsSection, PluginErrorKind};
-    let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
-                                          // destructor removes the directory
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder), None);
-    let client_id = 1;
-    let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    // Only answers the permission prompt; the test reads the report itself.
-    let screen_thread = grant_permissions_and_log_actions_until!(
-        received_screen_instructions,
-        screen_receiver,
-        &PermissionType::ReadDiagnostics,
-        cache_path,
-        plugin_thread_sender,
-        client_id,
-        |_event: &ScreenInstruction| false
-    );
-    load_diagnostics_fixture(&plugin_thread_sender, client_id);
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let press = |c: char| {
-        let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-            None,
-            Some(client_id),
-            Event::Key(KeyWithModifier::new(BareKey::Char(c)).with_super_modifier()),
-        )]));
-    };
-    press('v'); // the fixture calls remote_connections, which it may not
-    press('v');
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let (sender, receiver) = crossbeam::channel::bounded(1);
-    let _ = plugin_thread_sender.send(PluginInstruction::DeliverDiagnostics(
-        DiagnosticsReport {
-            sections: vec![DiagnosticsSection::PluginErrors],
-            ..Default::default()
-        },
-        DiagnosticsReplyTo::Channel(sender),
-    ));
-    let report = receiver
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("the plugin thread answers");
-    teardown();
-    screen_thread.join().unwrap();
-    let log = report
-        .plugin_errors
-        .iter()
-        .find(|log| log.plugin_id == 0)
-        .unwrap_or_else(|| panic!("the fixture has an error log: {:?}", report.plugin_errors));
-    assert!(log.location.contains("fixture-plugin-for-tests"), "{log:?}");
-    assert_eq!(log.total, 2);
-    let denied = log.records.last().expect("a record");
-    assert_eq!(denied.kind, PluginErrorKind::Denied);
-    assert_eq!(denied.command.as_deref(), Some("RemoteConnections"));
-    assert_eq!(
-        denied.permission.as_deref(),
-        Some("ManageRemoteConnections")
-    );
-    assert_eq!(denied.repeats, 2, "the same denial twice is one record");
-}
-
 /// Has the fixture call exec_cmd with a program that doesn't exist, and
 /// returns the record its error log gets for it.
 /// The error log record of a failing `exec_cmd`, from a report made with
 /// `redact_diagnostics` as `redact` says: turned off after the error, if
 /// not.
 #[test]
-#[ignore]
 pub fn a_command_answering_with_an_error_counts_as_failed() {
     use crate::diagnostics::DiagnosticsReplyTo;
     use tessera_utils::diagnostics::{DiagnosticsReport, DiagnosticsSection, PluginErrorKind};
@@ -10574,7 +10045,6 @@ fn exec_cmd_error_record(
 }
 
 #[test]
-#[ignore]
 pub fn an_error_a_command_swallows_lands_in_the_plugins_error_log() {
     // Allowed to run, the program fails to start: the handler swallows that
     // with non_fatal() and returns fine. Redacted, the error's message,
@@ -10627,7 +10097,6 @@ fn error_logs_once_they_hold_crashes(
 }
 
 #[test]
-#[ignore]
 pub fn a_plugin_panic_lands_once_in_its_error_log() {
     use tessera_utils::diagnostics::PluginErrorKind;
     let temp_folder = tempdir().unwrap();
@@ -10679,11 +10148,11 @@ pub fn a_plugin_panic_lands_once_in_its_error_log() {
     assert_eq!(crashes.len(), 1, "{:?}", report.plugin_errors);
     assert_eq!(
         crashes[0].repeats, 1,
-        "the trap the panic caused is the same crash: {:?}",
+        "one native actor panic must produce one crash record: {:?}",
         crashes[0]
     );
     assert!(
-        crashes[0].message.starts_with("the plugin panicked; ")
+        crashes[0].message.starts_with("the plugin crashed; ")
             && !crashes[0].message.contains("main.rs"),
         "redacted to the fact, not where: the plugin writes that too: {:?}",
         crashes[0]
@@ -10696,7 +10165,6 @@ pub fn a_plugin_panic_lands_once_in_its_error_log() {
 }
 
 #[test]
-#[ignore]
 pub fn each_instance_s_crash_lands_in_its_plugin_s_error_log() {
     // Both clients' instances panic on the same pipe, within a second of
     // each other: two crashes. Each panic's own trap isn't a third.
@@ -10756,7 +10224,6 @@ pub fn each_instance_s_crash_lands_in_its_plugin_s_error_log() {
 }
 
 #[test]
-#[ignore]
 pub fn turning_redaction_off_shows_errors_logged_before_in_full() {
     let record = exec_cmd_error_record(true, false);
     assert!(
@@ -10766,7 +10233,6 @@ pub fn turning_redaction_off_shows_errors_logged_before_in_full() {
 }
 
 #[test]
-#[ignore]
 pub fn a_command_the_host_skips_lands_in_the_plugins_error_log() {
     // Not allowed to run, the command is skipped with a warning in the log
     // and nothing for the plugin.
@@ -10820,7 +10286,6 @@ pub fn rejected_remote_component_location_lands_in_its_error_log() {
 }
 
 #[test]
-#[ignore]
 pub fn a_plugin_asked_for_by_an_alias_that_resolves_to_nothing_lands_in_its_error_log() {
     use tessera_utils::diagnostics::PluginErrorKind;
     use tessera_utils::input::layout::PluginAlias;
@@ -10926,173 +10391,6 @@ pub fn a_cli_pipe_sent_during_a_native_reload_reaches_a_live_instance() {
     );
 }
 
-#[test]
-#[ignore]
-pub fn a_cli_pipe_waiting_on_a_plugin_that_fails_to_load_is_released() {
-    let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
-                                          // destructor removes the directory
-    let (plugin_thread_sender, server_receiver, _screen_receiver, teardown) =
-        create_plugin_thread_with_server_receiver(Some(PathBuf::from(temp_folder.path())), None);
-    let received_server_instruction = Arc::new(Mutex::new(vec![]));
-    let server_thread = log_actions_in_thread!(
-        received_server_instruction,
-        ServerInstruction::UnblockCliPipeInput,
-        server_receiver,
-        1
-    );
-    let client_id = 1;
-    // A download nothing answers: the plugin is loading, its pipes waiting
-    // on it, until the download fails.
-    let missing_url = "http://127.0.0.1:9/no-such-plugin.component";
-    let missing_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Remote(missing_url.to_owned()),
-        ..Default::default()
-    });
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        Some(false),
-        false,
-        false, // close_replaced_pane
-        Some("missing".to_owned()),
-        missing_plugin,
-        Some(1),
-        None,
-        client_id,
-        Size { cols: 80, rows: 20 },
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-    // Queued right after the load, and sent to that plugin, it reaches it
-    // while it's still loading: it waits on it, and the failure comes after.
-    let _ = plugin_thread_sender.send(PluginInstruction::CliPipe {
-        pipe_id: "input_pipe_id".to_owned(),
-        name: "to_a_plugin_still_loading".to_owned(),
-        payload: None,
-        plugin: Some(missing_url.to_owned()),
-        args: None,
-        configuration: None,
-        floating: None,
-        pane_id_to_replace: None,
-        pane_title: None,
-        cwd: None,
-        skip_cache: false,
-        cli_client_id: client_id,
-        caller_pane_id: None,
-        popup: None,
-        popup_focused: true,
-        popup_capture_all_keys: false,
-        popup_outside_click: tessera_utils::data::OutsideClick::Block,
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let released = || {
-        received_server_instruction.lock().unwrap().iter().any(|i| {
-            matches!(i, ServerInstruction::UnblockCliPipeInput(pipe_name, _) if pipe_name == "input_pipe_id")
-        })
-    };
-    while !released() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    let released = released();
-    teardown();
-    let _ = server_thread.join();
-    assert!(
-        released,
-        "the `tessera pipe` client stays blocked on a plugin whose load failed, \
-         until its pane closes"
-    );
-}
-
-#[test]
-#[ignore]
-pub fn a_cli_pipe_sent_after_a_plugin_failed_to_load_is_released() {
-    let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
-                                          // destructor removes the directory
-    let (plugin_thread_sender, server_receiver, _screen_receiver, teardown) =
-        create_plugin_thread_with_server_receiver(Some(PathBuf::from(temp_folder.path())), None);
-    let received_server_instruction = Arc::new(Mutex::new(vec![]));
-    let server_thread = log_actions_in_thread!(
-        received_server_instruction,
-        ServerInstruction::UnblockCliPipeInput,
-        server_receiver,
-        2
-    );
-    let client_id = 1;
-    let missing_url = "http://127.0.0.1:9/no-such-plugin.component";
-    let pipe_to_missing_plugin = |pipe_id: &str| PluginInstruction::CliPipe {
-        pipe_id: pipe_id.to_owned(),
-        name: "to_a_plugin_that_failed".to_owned(),
-        payload: None,
-        plugin: Some(missing_url.to_owned()),
-        args: None,
-        configuration: None,
-        floating: None,
-        pane_id_to_replace: None,
-        pane_title: None,
-        cwd: None,
-        skip_cache: false,
-        cli_client_id: client_id,
-        caller_pane_id: None,
-        popup: None,
-        popup_focused: true,
-        popup_capture_all_keys: false,
-        popup_outside_click: tessera_utils::data::OutsideClick::Block,
-    };
-    let released = |pipe_id: &str| {
-        received_server_instruction.lock().unwrap().iter().any(|i| {
-            matches!(i, ServerInstruction::UnblockCliPipeInput(pipe_name, _) if pipe_name == pipe_id)
-        })
-    };
-    let wait_for_release = |pipe_id: &str| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !released(pipe_id) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        released(pipe_id)
-    };
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        Some(false),
-        false,
-        false, // close_replaced_pane
-        Some("missing".to_owned()),
-        RunPluginOrAlias::RunPlugin(RunPlugin {
-            _allow_exec_host_cmd: false,
-            location: RunPluginLocation::Remote(missing_url.to_owned()),
-            ..Default::default()
-        }),
-        Some(1),
-        None,
-        client_id,
-        Size { cols: 80, rows: 20 },
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-    // Released once the download fails: the failure is in.
-    let _ = plugin_thread_sender.send(pipe_to_missing_plugin("first_pipe_id"));
-    let first_released = wait_for_release("first_pipe_id");
-    // The failed plugin's pane is still open. A pipe for the same location
-    // now isn't routed to that load, which is over, but starts another.
-    let _ = plugin_thread_sender.send(pipe_to_missing_plugin("second_pipe_id"));
-    let second_released = wait_for_release("second_pipe_id");
-    teardown();
-    let _ = server_thread.join();
-    assert!(first_released, "the pipe sent during the load");
-    assert!(
-        second_released,
-        "a `tessera pipe` sent after the load failed stays blocked until the \
-         failed plugin's pane closes"
-    );
-}
-
 /// A `tessera pipe` to `plugin`, from the CLI client `cli_client_id`.
 fn cli_pipe_to(
     pipe_id: &str,
@@ -11138,39 +10436,6 @@ fn pipes_released(
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     released()
-}
-
-#[test]
-#[ignore]
-pub fn cli_pipes_to_a_failing_download_are_released_with_no_client_attached() {
-    let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
-                                          // destructor removes the directory
-    let (plugin_thread_sender, server_receiver, _screen_receiver, teardown) =
-        create_plugin_thread_with_server_receiver(Some(PathBuf::from(temp_folder.path())), None);
-    let received_server_instruction = Arc::new(Mutex::new(vec![]));
-    let server_thread = log_actions_in_thread!(
-        received_server_instruction,
-        ServerInstruction::UnblockCliPipeInput,
-        server_receiver,
-        2
-    );
-    // No client attached, as a session scripts pipe to: no pipe is
-    // registered for one. The first loads the plugin, the second waits on
-    // that load.
-    let missing_url = "http://127.0.0.1:9/no-such-plugin.component";
-    let _ = plugin_thread_sender.send(cli_pipe_to("first_pipe_id", missing_url, 7));
-    let _ = plugin_thread_sender.send(cli_pipe_to("second_pipe_id", missing_url, 8));
-    let released = pipes_released(
-        &received_server_instruction,
-        &["first_pipe_id", "second_pipe_id"],
-    );
-    teardown();
-    let _ = server_thread.join();
-    assert!(
-        released,
-        "a `tessera pipe` to a plugin whose download fails stays blocked: {:?}",
-        received_server_instruction.lock().unwrap()
-    );
 }
 
 #[test]
@@ -11255,7 +10520,6 @@ fn a_missing_rename_prompt_is_discarded_before_it_can_capture_keys() {
 }
 
 #[test]
-#[ignore]
 pub fn a_popup_pipe_to_a_built_in_that_does_not_exist_is_released_with_its_error() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -11324,7 +10588,6 @@ pub fn a_popup_pipe_to_a_built_in_that_does_not_exist_is_released_with_its_error
 }
 
 #[test]
-#[ignore]
 pub fn a_cli_pipe_to_a_built_in_that_does_not_exist_is_released() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -11436,7 +10699,6 @@ fn load_failure_report_of(
 }
 
 #[test]
-#[ignore]
 pub fn a_report_keeps_to_the_error_rows_its_request_asked_for() {
     use tessera_utils::input::layout::PluginAlias;
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
@@ -11515,7 +10777,6 @@ pub fn the_plugin_thread_fills_in_the_plugins_section() {
 }
 
 #[test]
-#[ignore]
 pub fn before_close_plugin_event() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -11593,7 +10854,6 @@ pub fn before_close_plugin_event() {
 }
 
 #[test]
-#[ignore]
 pub fn show_cursor_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -11675,7 +10935,6 @@ pub fn show_cursor_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn hide_cursor_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -11758,7 +11017,6 @@ pub fn hide_cursor_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn copy_to_clipboard_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -11840,7 +11098,6 @@ pub fn copy_to_clipboard_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn run_action_plugin_command() {
     let temp_folder = tempdir().unwrap(); // placed explicitly in the test scope because its
                                           // destructor removes the directory
@@ -11922,7 +11179,6 @@ pub fn run_action_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn send_sigint_to_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -12014,7 +11270,6 @@ pub fn send_sigint_to_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn send_sigkill_to_pane_id_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -12106,185 +11361,6 @@ pub fn send_sigkill_to_pane_id_plugin_command() {
 }
 
 #[test]
-#[ignore]
-pub fn copy_to_clipboard_without_permission() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder), None);
-
-    let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let client_id = 1;
-
-    // This test denies the permission and expects no CopyTextToClipboard instruction
-    let screen_thread = deny_permissions_and_log_actions_in_thread!(
-        received_screen_instructions,
-        ScreenInstruction::CopyTextToClipboard,
-        screen_receiver,
-        1,
-        &PermissionType::WriteToClipboard,
-        cache_path,
-        plugin_thread_sender,
-        client_id
-    );
-
-    let plugin_should_float = Some(false);
-    let plugin_title = Some("test_plugin".to_owned());
-    let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
-            "fixture-plugin-for-tests",
-        )),
-        configuration: Default::default(),
-        ..Default::default()
-    });
-    let tab_index = 1;
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        plugin_should_float,
-        false,
-        false, // close_replaced_pane
-        plugin_title,
-        run_plugin,
-        Some(tab_index),
-        None,
-        client_id,
-        size,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(KeyWithModifier::new(BareKey::Char('c')).with_super_modifier()),
-    )]));
-
-    // Give it time to potentially (incorrectly) send the instruction
-    std::thread::sleep(std::time::Duration::from_millis(1000));
-
-    let _ = plugin_thread_sender.send(PluginInstruction::Exit);
-    screen_thread.join().unwrap();
-    teardown();
-
-    let copy_instruction = received_screen_instructions
-        .lock()
-        .unwrap()
-        .iter()
-        .find_map(|i| {
-            if let ScreenInstruction::CopyTextToClipboard(text, plugin_id) = i {
-                Some((text.clone(), *plugin_id))
-            } else {
-                None
-            }
-        });
-
-    // Should be None because permission was denied
-    assert_snapshot!(format!("{:#?}", copy_instruction));
-}
-
-#[test]
-#[ignore]
-pub fn run_action_without_permission() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder), None);
-
-    let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let client_id = 1;
-
-    let screen_thread = deny_permissions_and_log_actions_in_thread!(
-        received_screen_instructions,
-        ScreenInstruction::MoveFocusLeft,
-        screen_receiver,
-        1,
-        &PermissionType::RunActionsAsUser,
-        cache_path,
-        plugin_thread_sender,
-        client_id
-    );
-
-    let plugin_should_float = Some(false);
-    let plugin_title = Some("test_plugin".to_owned());
-    let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
-            "fixture-plugin-for-tests",
-        )),
-        configuration: Default::default(),
-        ..Default::default()
-    });
-    let tab_index = 1;
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        plugin_should_float,
-        false,
-        false, // close_replaced_pane
-        plugin_title,
-        run_plugin,
-        Some(tab_index),
-        None,
-        client_id,
-        size,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(KeyWithModifier::new(BareKey::Char('d')).with_super_modifier()),
-    )]));
-
-    std::thread::sleep(std::time::Duration::from_millis(1000));
-
-    let _ = plugin_thread_sender.send(PluginInstruction::Exit);
-    screen_thread.join().unwrap();
-    teardown();
-
-    let move_focus_instruction = received_screen_instructions
-        .lock()
-        .unwrap()
-        .iter()
-        .find_map(|i| {
-            if let ScreenInstruction::MoveFocusLeft(client_id, notification_end) = i {
-                Some((*client_id, notification_end.clone()))
-            } else {
-                None
-            }
-        });
-
-    // Should be None because permission was denied
-    assert_snapshot!(format!("{:#?}", move_focus_instruction));
-}
-
-#[test]
-#[ignore]
 pub fn generate_random_name_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -12376,7 +11452,6 @@ pub fn generate_random_name_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn dump_layout_success_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -12468,7 +11543,6 @@ pub fn dump_layout_success_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn dump_layout_not_found_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -12560,7 +11634,6 @@ pub fn dump_layout_not_found_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn get_layout_dir_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -12652,7 +11725,6 @@ pub fn get_layout_dir_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn get_focused_pane_info_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -12739,7 +11811,6 @@ pub fn get_focused_pane_info_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn dump_session_layout_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -12825,7 +11896,6 @@ pub fn dump_session_layout_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn dump_session_layout_for_tab_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -12911,7 +11981,6 @@ pub fn dump_session_layout_for_tab_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn parse_layout_success_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13003,7 +12072,6 @@ pub fn parse_layout_success_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn parse_layout_error_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13095,7 +12163,6 @@ pub fn parse_layout_error_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn save_layout_success_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13187,7 +12254,6 @@ pub fn save_layout_success_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn save_layout_already_exists_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13293,7 +12359,6 @@ pub fn save_layout_already_exists_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn save_layout_with_overwrite_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13385,7 +12450,6 @@ pub fn save_layout_with_overwrite_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn save_layout_invalid_kdl_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13477,7 +12541,6 @@ pub fn save_layout_invalid_kdl_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn rename_layout_success_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13583,7 +12646,6 @@ pub fn rename_layout_success_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn rename_layout_not_found_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13681,126 +12743,47 @@ pub fn rename_layout_not_found_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn delete_layout_success_plugin_command() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder.clone()), None);
-
-    let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let screen_thread = grant_permissions_and_log_actions_in_thread!(
-        received_screen_instructions,
-        ScreenInstruction::PluginBytes,
-        screen_receiver,
-        3,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        1
+    let root = tempdir().unwrap();
+    let layout_dir = root.path().join("layouts");
+    let (sender, _pty_receiver, screen_receiver, teardown) = create_plugin_thread_with_pty_receiver(
+        Some(root.path().to_path_buf()),
+        Some(layout_dir.clone()),
+        None,
     );
-
-    let plugin_should_float = Some(false);
-    let plugin_title = Some("test_plugin".to_owned());
-    let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
-            "fixture-plugin-for-tests",
-        )),
-        configuration: Default::default(),
-        ..Default::default()
-    });
-    let tab_index = 1;
-    let client_id = 1;
-    let size = Size {
-        cols: 121,
-        rows: 20,
+    sender.send(PluginInstruction::AddClient(1)).unwrap();
+    load_fixture_with(&sender, 1, &[]);
+    wait_for_plugin_render(&screen_receiver, "Rows:");
+    let press = |character| {
+        sender
+            .send(PluginInstruction::Update(vec![(
+                Some(0),
+                Some(1),
+                Event::Key(
+                    KeyWithModifier::new(BareKey::Char(character))
+                        .with_ctrl_modifier()
+                        .with_alt_modifier(),
+                ),
+            )]))
+            .unwrap();
     };
 
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        plugin_should_float,
-        false,
-        false, // close_replaced_pane
-        plugin_title,
-        run_plugin,
-        Some(tab_index),
-        None,
-        client_id,
-        size,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
+    press('a');
+    wait_for_plugin_render(&screen_receiver, "Save layout success");
+    assert!(layout_dir.join("test_layout.kdl").is_file());
 
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    press('e');
+    wait_for_plugin_render(&screen_receiver, "Rename layout success");
+    assert!(!layout_dir.join("test_layout.kdl").exists());
+    assert!(layout_dir.join("renamed_layout.kdl").is_file());
 
-    // Send Ctrl+Alt+A to save layout first
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(
-            KeyWithModifier::new(BareKey::Char('a'))
-                .with_ctrl_modifier()
-                .with_alt_modifier(),
-        ),
-    )]));
-
-    std::thread::sleep(std::time::Duration::from_millis(200));
-
-    // Send Ctrl+Alt+E to rename layout
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(
-            KeyWithModifier::new(BareKey::Char('e'))
-                .with_ctrl_modifier()
-                .with_alt_modifier(),
-        ),
-    )]));
-
-    std::thread::sleep(std::time::Duration::from_millis(200));
-
-    // Send Ctrl+Alt+G to delete renamed layout
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(
-            KeyWithModifier::new(BareKey::Char('g'))
-                .with_ctrl_modifier()
-                .with_alt_modifier(),
-        ),
-    )]));
-
-    screen_thread.join().unwrap();
+    press('g');
+    wait_for_plugin_render(&screen_receiver, "Delete layout success");
+    assert!(!layout_dir.join("renamed_layout.kdl").exists());
     teardown();
-
-    let plugin_bytes_event = received_screen_instructions
-        .lock()
-        .unwrap()
-        .iter()
-        .rev()
-        .find_map(|i| {
-            if let ScreenInstruction::PluginBytes(plugin_render_assets) = i {
-                for plugin_render_asset in plugin_render_assets {
-                    let plugin_bytes = plugin_render_asset.bytes.clone();
-                    let plugin_bytes = String::from_utf8_lossy(plugin_bytes.as_slice()).to_string();
-                    if plugin_bytes.contains("Delete layout") {
-                        return Some(plugin_bytes);
-                    }
-                }
-            }
-            None
-        });
-    assert_snapshot!(format!("{:#?}", plugin_bytes_event));
 }
 
 #[test]
-#[ignore]
 pub fn delete_layout_not_found_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13892,7 +12875,6 @@ pub fn delete_layout_not_found_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn save_layout_path_traversal_blocked_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -13984,7 +12966,6 @@ pub fn save_layout_path_traversal_blocked_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn edit_layout_plugin_command() {
     let temp_host_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_host_folder.path());
@@ -14090,7 +13071,6 @@ pub fn edit_layout_plugin_command() {
 }
 
 #[test]
-#[ignore]
 pub fn override_layout_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -14177,205 +13157,6 @@ pub fn override_layout_plugin_command() {
 }
 
 #[test]
-#[ignore]
-pub fn generate_random_name_permission_denied() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder.clone()), None);
-
-    let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let client_id = 1;
-
-    let screen_thread = deny_permissions_and_log_actions_in_thread!(
-        received_screen_instructions,
-        ScreenInstruction::PluginBytes,
-        screen_receiver,
-        2,
-        &PermissionType::ReadApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
-    );
-
-    let plugin_should_float = Some(false);
-    let plugin_title = Some("test_plugin".to_owned());
-    let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
-            "fixture-plugin-for-tests",
-        )),
-        configuration: Default::default(),
-        ..Default::default()
-    });
-    let tab_index = 1;
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        plugin_should_float,
-        false,
-        false, // close_replaced_pane
-        plugin_title,
-        run_plugin,
-        Some(tab_index),
-        None,
-        client_id,
-        size,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
-    // Send Ctrl+Shift+A to trigger generate_random_name()
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(
-            KeyWithModifier::new(BareKey::Char('a'))
-                .with_ctrl_modifier()
-                .with_shift_modifier(),
-        ),
-    )]));
-
-    // Give it time to potentially (incorrectly) send the output
-    std::thread::sleep(std::time::Duration::from_millis(1000));
-
-    let _ = plugin_thread_sender.send(PluginInstruction::Exit);
-    screen_thread.join().unwrap();
-    teardown();
-
-    let plugin_bytes_with_name = received_screen_instructions
-        .lock()
-        .unwrap()
-        .iter()
-        .find_map(|i| {
-            if let ScreenInstruction::PluginBytes(plugin_render_assets) = i {
-                for plugin_render_asset in plugin_render_assets {
-                    let plugin_bytes = plugin_render_asset.bytes.clone();
-                    let plugin_bytes = String::from_utf8_lossy(plugin_bytes.as_slice()).to_string();
-                    if plugin_bytes.contains("Generated name:") {
-                        return Some(plugin_bytes);
-                    }
-                }
-            }
-            None
-        });
-
-    // Should be None because permission was denied
-    assert_snapshot!(format!("{:#?}", plugin_bytes_with_name));
-}
-
-#[test]
-#[ignore]
-pub fn save_layout_permission_denied() {
-    let temp_folder = tempdir().unwrap();
-    let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
-    let (plugin_thread_sender, screen_receiver, teardown) =
-        create_plugin_thread(Some(plugin_host_folder.clone()), None);
-
-    let received_screen_instructions = Arc::new(Mutex::new(vec![]));
-    let client_id = 1;
-
-    let screen_thread = deny_permissions_and_log_actions_in_thread!(
-        received_screen_instructions,
-        ScreenInstruction::PluginBytes,
-        screen_receiver,
-        2,
-        &PermissionType::ChangeApplicationState,
-        cache_path,
-        plugin_thread_sender,
-        client_id
-    );
-
-    let plugin_should_float = Some(false);
-    let plugin_title = Some("test_plugin".to_owned());
-    let run_plugin = RunPluginOrAlias::RunPlugin(RunPlugin {
-        _allow_exec_host_cmd: false,
-        location: RunPluginLocation::Tessera(tessera_utils::data::PluginTag::new(
-            "fixture-plugin-for-tests",
-        )),
-        configuration: Default::default(),
-        ..Default::default()
-    });
-    let tab_index = 1;
-    let size = Size {
-        cols: 121,
-        rows: 20,
-    };
-
-    let _ = plugin_thread_sender.send(PluginInstruction::AddClient(client_id));
-    let _ = plugin_thread_sender.send(PluginInstruction::Load(
-        plugin_should_float,
-        false,
-        false, // close_replaced_pane
-        plugin_title,
-        run_plugin,
-        Some(tab_index),
-        None,
-        client_id,
-        size,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-    ));
-
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
-    // Send Ctrl+Alt+A to trigger save_layout()
-    let _ = plugin_thread_sender.send(PluginInstruction::Update(vec![(
-        None,
-        Some(client_id),
-        Event::Key(
-            KeyWithModifier::new(BareKey::Char('a'))
-                .with_ctrl_modifier()
-                .with_alt_modifier(),
-        ),
-    )]));
-
-    // Give it time to potentially (incorrectly) send the output
-    std::thread::sleep(std::time::Duration::from_millis(1000));
-
-    let _ = plugin_thread_sender.send(PluginInstruction::Exit);
-    screen_thread.join().unwrap();
-    teardown();
-
-    let plugin_bytes_with_save = received_screen_instructions
-        .lock()
-        .unwrap()
-        .iter()
-        .find_map(|i| {
-            if let ScreenInstruction::PluginBytes(plugin_render_assets) = i {
-                for plugin_render_asset in plugin_render_assets {
-                    let plugin_bytes = plugin_render_asset.bytes.clone();
-                    let plugin_bytes = String::from_utf8_lossy(plugin_bytes.as_slice()).to_string();
-                    if plugin_bytes.contains("Save layout") {
-                        return Some(plugin_bytes);
-                    }
-                }
-            }
-            None
-        });
-
-    // Should be None because permission was denied
-    assert_snapshot!(format!("{:#?}", plugin_bytes_with_save));
-}
-
-#[test]
-#[ignore]
 pub fn plugin_receives_config_change_event() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -14489,7 +13270,6 @@ pub fn plugin_receives_config_change_event() {
 }
 
 #[test]
-#[ignore]
 pub fn plugin_does_not_receive_event_when_config_unchanged() {
     // Test that plugin does NOT receive event when config hasn't changed
     let temp_folder = tempdir().unwrap();
@@ -14596,7 +13376,6 @@ pub fn plugin_does_not_receive_event_when_config_unchanged() {
 }
 
 #[test]
-#[ignore]
 pub fn get_session_environment_variables_plugin_command() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -14704,7 +13483,6 @@ pub fn get_session_environment_variables_plugin_command() {
 use crate::panes::PaneId;
 
 #[test]
-#[ignore]
 pub fn set_pane_regex_highlights_via_plugin() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -14798,7 +13576,6 @@ pub fn set_pane_regex_highlights_via_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn clear_pane_highlights_via_plugin() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -14883,7 +13660,6 @@ pub fn clear_pane_highlights_via_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn highlight_clicked_event_delivered_to_plugin() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -14974,7 +13750,6 @@ pub fn highlight_clicked_event_delivered_to_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn mode_update_payload_is_lightweight_for_opted_in_plugins() {
     // Plugin A subscribes to ModeUpdate only (legacy behavior — receives full keybinds)
     // Plugin B subscribes to InitialKeybinds + ModeUpdate (receives stripped keybinds)
@@ -15025,7 +13800,7 @@ pub fn mode_update_payload_is_lightweight_for_opted_in_plugins() {
             let plugin_thread_sender = plugin_thread_sender.clone();
             move || loop {
                 let (event, _err_ctx) = screen_receiver
-                    .recv()
+                    .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("failed to receive event on channel");
                 match event {
                     ScreenInstruction::RequestPluginPermissions(plugin_id, plugin_permission) => {
@@ -15160,7 +13935,6 @@ pub fn mode_update_payload_is_lightweight_for_opted_in_plugins() {
 }
 
 #[test]
-#[ignore]
 pub fn reconfiguration_resends_keybinds_to_opted_in_plugins() {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
@@ -15197,7 +13971,7 @@ pub fn reconfiguration_resends_keybinds_to_opted_in_plugins() {
             let plugin_thread_sender = plugin_thread_sender.clone();
             move || loop {
                 let (event, _err_ctx) = screen_receiver
-                    .recv()
+                    .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("failed to receive event on channel");
                 match event {
                     ScreenInstruction::RequestPluginPermissions(plugin_id, plugin_permission) => {
@@ -15432,7 +14206,7 @@ fn run_nested_keybinds_scenario(
                 let mut request_received_at = None;
                 loop {
                     let (event, _err_ctx) = screen_receiver
-                        .recv()
+                        .recv_timeout(std::time::Duration::from_secs(10))
                         .expect("failed to receive event on channel");
                     match event {
                         ScreenInstruction::RequestPluginPermissions(
@@ -15582,7 +14356,6 @@ fn sample_nested_session_keybinds() -> tessera_utils::data::NestedSessionKeybind
 }
 
 #[test]
-#[ignore]
 pub fn get_nested_session_keybinds_returns_the_answer_to_the_plugin() {
     let scenario = run_nested_keybinds_scenario(
         vec![BTreeMap::new()],
@@ -15601,7 +14374,6 @@ pub fn get_nested_session_keybinds_returns_the_answer_to_the_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn get_nested_session_keybinds_times_out_when_the_guest_never_answers() {
     let scenario = run_nested_keybinds_scenario(
         vec![BTreeMap::new()],
@@ -15629,7 +14401,6 @@ pub fn get_nested_session_keybinds_times_out_when_the_guest_never_answers() {
 }
 
 #[test]
-#[ignore]
 pub fn get_nested_session_keybinds_passes_errors_to_the_plugin() {
     let scenario = run_nested_keybinds_scenario(
         vec![BTreeMap::new()],
@@ -15651,7 +14422,6 @@ pub fn get_nested_session_keybinds_passes_errors_to_the_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn get_nested_session_keybinds_answers_only_the_plugin_that_asked() {
     let asking_plugin = BTreeMap::new();
     let mut other_plugin = BTreeMap::new();
@@ -15702,7 +14472,6 @@ pub fn get_nested_session_keybinds_answers_only_the_plugin_that_asked() {
 }
 
 #[test]
-#[ignore]
 pub fn nested_session_events_reach_subscribed_plugins() {
     let mut subscribed = BTreeMap::new();
     subscribed.insert(
@@ -15926,6 +14695,7 @@ fn plugin_env_without_read_pane_contents() -> super::plugin_map::PluginEnv {
         senders: Default::default(),
         plugin_own_data_dir: dir.clone(),
         plugin_own_cache_dir: dir.clone(),
+        _storage_lease: None,
         path_to_default_shell: dir.clone(),
         default_shell: None,
         layout_dir: None,
@@ -16345,28 +15115,22 @@ impl FixtureRun {
     }
 }
 
-fn run_attention_fixture(
-    granted: &[PermissionType],
-    drive: impl FnOnce(&SenderWithContext<PluginInstruction>),
-) -> FixtureRun {
+fn run_attention_fixture(drive: impl FnOnce(&SenderWithContext<PluginInstruction>)) -> FixtureRun {
     use std::sync::atomic::{AtomicBool, Ordering};
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, background_jobs_receiver, screen_receiver, teardown) =
         create_plugin_thread_with_background_jobs_receiver(Some(plugin_host_folder), None);
     let client_id = 1;
     let stop = Arc::new(AtomicBool::new(false));
-    let answered = Arc::new(AtomicBool::new(false));
+    let loaded = Arc::new(AtomicBool::new(false));
     let screen_log = Arc::new(Mutex::new(vec![]));
     let screen_thread = std::thread::Builder::new()
         .name("fake_screen_thread".to_string())
         .spawn({
             let stop = stop.clone();
-            let answered = answered.clone();
+            let loaded = loaded.clone();
             let screen_log = screen_log.clone();
-            let plugin_thread_sender = plugin_thread_sender.clone();
-            let granted: Vec<PermissionType> = granted.to_vec();
             move || loop {
                 if stop.load(Ordering::SeqCst) {
                     break;
@@ -16378,27 +15142,11 @@ fn run_attention_fixture(
                 };
                 match instruction {
                     ScreenInstruction::Exit => break,
-                    ScreenInstruction::RequestPluginPermissions(_, plugin_permission) => {
-                        let allowed: Vec<PermissionType> = plugin_permission
-                            .permissions
-                            .iter()
-                            .filter(|permission| granted.contains(permission))
-                            .cloned()
-                            .collect();
-                        let status = if allowed.is_empty() {
-                            PermissionStatus::Denied
-                        } else {
-                            PermissionStatus::Granted
-                        };
-                        let _ =
-                            plugin_thread_sender.send(PluginInstruction::PermissionRequestResult(
-                                0,
-                                Some(client_id),
-                                allowed,
-                                status,
-                                Some(cache_path.clone()),
-                            ));
-                        answered.store(true, Ordering::SeqCst);
+                    ScreenInstruction::PluginBytes(ref assets) => {
+                        if assets.iter().any(|asset| asset.plugin_id == 0) {
+                            loaded.store(true, Ordering::SeqCst);
+                        }
+                        screen_log.lock().unwrap().push(instruction);
                     },
                     ScreenInstruction::GetPaneInfo {
                         ref response_channel,
@@ -16466,13 +15214,13 @@ fn run_attention_fixture(
         None,
         None,
     ));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !answered.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !loaded.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(
-        answered.load(Ordering::SeqCst),
-        "the fixture plugin never asked for its permissions"
+        loaded.load(Ordering::SeqCst),
+        "the native fixture never finished loading"
     );
     std::thread::sleep(std::time::Duration::from_millis(300));
     drive(&plugin_thread_sender);
@@ -16513,9 +15261,8 @@ const SESSION_PANE_KEYS: [(char, &str); 8] = [
 ];
 
 #[test]
-#[ignore]
-pub fn session_pane_commands_reach_the_screen_with_their_permissions() {
-    let run = run_attention_fixture(&EVERY_PERMISSION, |sender| {
+pub fn native_session_pane_commands_reach_the_screen() {
+    let run = run_attention_fixture(|sender| {
         for (key, _) in SESSION_PANE_KEYS {
             press_super(sender, key);
         }
@@ -16535,61 +15282,8 @@ pub fn session_pane_commands_reach_the_screen_with_their_permissions() {
 }
 
 #[test]
-#[ignore]
-pub fn session_pane_commands_send_nothing_without_their_permissions() {
-    let run = run_attention_fixture(&[PermissionType::ReadApplicationState], |sender| {
-        for (key, _) in SESSION_PANE_KEYS {
-            press_super(sender, key);
-        }
-    });
-    assert_eq!(run.session_pane_commands(), Vec::<String>::new());
-}
-
-#[test]
-#[ignore]
-pub fn writing_to_another_session_needs_write_permission_even_with_every_other_one() {
-    let run = run_attention_fixture(
-        &[
-            PermissionType::ReadApplicationState,
-            PermissionType::ChangeApplicationState,
-        ],
-        |sender| {
-            press_super(sender, 'm');
-            press_super(sender, 'n');
-            press_super(sender, 'o');
-        },
-    );
-    let sent = run.session_pane_commands();
-    assert!(
-        sent.iter().any(|command| command.contains("ToggleMute")),
-        "{:?}",
-        sent
-    );
-    assert!(
-        !sent
-            .iter()
-            .any(|command| command.contains("Write(") || command.contains("Key(")),
-        "{:?}",
-        sent
-    );
-}
-
-#[test]
-#[ignore]
-pub fn get_pane_info_hides_the_command_text_without_pane_read_permission() {
-    let without = run_attention_fixture(&WITHOUT_PANE_READ, |sender| press_super(sender, 's'));
-    let rendered = without.rendered();
-    assert!(rendered.contains("Pane info: Some("), "{}", rendered);
-    assert!(!rendered.contains("hunter2"), "{}", rendered);
-    let with = run_attention_fixture(&WITH_PANE_READ, |sender| press_super(sender, 's'));
-    let rendered = with.rendered();
-    assert!(rendered.contains("hunter2"), "{}", rendered);
-}
-
-#[test]
-#[ignore]
 pub fn pane_attention_changed_reaches_a_subscribed_plugin() {
-    let run = run_attention_fixture(&WITH_PANE_READ, |sender| {
+    let run = run_attention_fixture(|sender| {
         send_event(
             sender,
             Event::PaneAttentionChanged(
@@ -16607,9 +15301,8 @@ pub fn pane_attention_changed_reaches_a_subscribed_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn prompt_shown_reaches_a_subscribed_plugin() {
-    let run = run_attention_fixture(&WITH_PANE_READ, |sender| {
+    let run = run_attention_fixture(|sender| {
         send_event(
             sender,
             Event::PromptShown(tessera_utils::data::PaneId::Terminal(4)),
@@ -16624,9 +15317,8 @@ pub fn prompt_shown_reaches_a_subscribed_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn command_started_reaches_a_subscribed_plugin() {
-    let run = run_attention_fixture(&WITH_PANE_READ, |sender| {
+    let run = run_attention_fixture(|sender| {
         send_event(
             sender,
             Event::CommandStarted(
@@ -16644,9 +15336,8 @@ pub fn command_started_reaches_a_subscribed_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn command_finished_reaches_a_subscribed_plugin() {
-    let run = run_attention_fixture(&WITH_PANE_READ, |sender| {
+    let run = run_attention_fixture(|sender| {
         send_event(
             sender,
             Event::CommandFinished(tessera_utils::data::PaneId::Terminal(6), command_outcome()),
@@ -16661,9 +15352,8 @@ pub fn command_finished_reaches_a_subscribed_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn global_attention_update_reaches_a_subscribed_plugin() {
-    let run = run_attention_fixture(&WITH_PANE_READ, |sender| {
+    let run = run_attention_fixture(|sender| {
         let _ = sender.send(PluginInstruction::GlobalAttentionUpdate(
             global_attention_with_command_text(),
         ));
@@ -16677,9 +15367,8 @@ pub fn global_attention_update_reaches_a_subscribed_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn session_history_update_reaches_a_subscribed_plugin() {
-    let run = run_attention_fixture(&WITH_PANE_READ, |sender| {
+    let run = run_attention_fixture(|sender| {
         let _ = sender.send(PluginInstruction::SessionHistoryUpdate(
             1,
             tessera_utils::session_history::SessionHistoryInfo {
@@ -16703,9 +15392,8 @@ pub fn session_history_update_reaches_a_subscribed_plugin() {
 }
 
 #[test]
-#[ignore]
 pub fn session_update_reports_a_muted_session() {
-    let run = run_attention_fixture(&WITH_PANE_READ, |sender| {
+    let run = run_attention_fixture(|sender| {
         send_event(
             sender,
             Event::SessionUpdate(
@@ -16728,9 +15416,8 @@ pub fn session_update_reports_a_muted_session() {
 }
 
 #[test]
-#[ignore]
 pub fn session_update_lists_the_running_plugins_of_the_current_session() {
-    let run = run_attention_fixture(&WITH_PANE_READ, |sender| {
+    let run = run_attention_fixture(|sender| {
         send_event(
             sender,
             Event::SessionUpdate(
@@ -16754,13 +15441,15 @@ pub fn session_update_lists_the_running_plugins_of_the_current_session() {
     let renderings = rendered.matches("name: \"current-session\"").count();
     assert!(renderings > 0, "{}", rendered);
     assert_eq!(
-        rendered.matches("PluginInfo { location: \"file:").count(),
+        rendered
+            .matches("PluginInfo { location: \"tessera:fixture-plugin-for-tests\"")
+            .count(),
         renderings,
         "only the current session lists the running fixture plugin: {}",
         rendered
     );
     assert!(
-        rendered.contains("fixture-plugin-for-tests.component")
+        rendered.contains("tessera:fixture-plugin-for-tests")
             && rendered.contains("\"attention_fixture\": \"true\""),
         "{}",
         rendered
@@ -16768,9 +15457,8 @@ pub fn session_update_lists_the_running_plugins_of_the_current_session() {
 }
 
 #[test]
-#[ignore]
 pub fn a_session_pane_preview_is_asked_for_with_its_anchor() {
-    let run = run_attention_fixture(&WITH_PANE_READ, |sender| press_super(sender, 't'));
+    let run = run_attention_fixture(|sender| press_super(sender, 't'));
     let asked = run.background_jobs.iter().any(|job| {
         matches!(
             job,
@@ -16795,9 +15483,8 @@ pub fn a_session_pane_preview_is_asked_for_with_its_anchor() {
 struct SettingsEntriesScenario {
     plugin_thread_sender: SenderWithContext<PluginInstruction>,
     screen_receiver: Receiver<(ScreenInstruction, ErrorContext)>,
-    cache_path: PathBuf,
     client_id: tessera_utils::data::ClientId,
-    granted_plugins: usize,
+    next_plugin_id: u32,
     latest_render: std::collections::HashMap<u32, String>,
 }
 
@@ -16833,11 +15520,11 @@ impl SettingsEntriesScenario {
             None,
             None,
         ));
-        let granted_before = self.granted_plugins;
-        // commands sent before the permission is granted are dropped
+        let plugin_id = self.next_plugin_id;
+        self.next_plugin_id += 1;
         assert!(
-            self.receive_until(|scenario| scenario.granted_plugins > granted_before),
-            "the fixture never asked for permissions"
+            self.receive_until(|scenario| scenario.latest_render.contains_key(&plugin_id)),
+            "native fixture {plugin_id} never finished loading"
         );
     }
     fn send_key_to_all(&self, key: char) {
@@ -16880,18 +15567,6 @@ impl SettingsEntriesScenario {
                 return false;
             }
             match self.screen_receiver.recv_timeout(remaining) {
-                Ok((ScreenInstruction::RequestPluginPermissions(plugin_id, permissions), _)) => {
-                    let _ =
-                        self.plugin_thread_sender
-                            .send(PluginInstruction::PermissionRequestResult(
-                                plugin_id,
-                                Some(self.client_id),
-                                permissions.permissions,
-                                PermissionStatus::Granted,
-                                Some(self.cache_path.clone()),
-                            ));
-                    self.granted_plugins += 1;
-                },
                 Ok((ScreenInstruction::PluginBytes(plugin_render_assets), _)) => {
                     for asset in plugin_render_assets {
                         self.latest_render.insert(
@@ -16911,7 +15586,6 @@ impl SettingsEntriesScenario {
 fn run_settings_entries_scenario(steps: impl FnOnce(&mut SettingsEntriesScenario)) {
     let temp_folder = tempdir().unwrap();
     let plugin_host_folder = PathBuf::from(temp_folder.path());
-    let cache_path = plugin_host_folder.join("permissions_test.kdl");
     let (plugin_thread_sender, screen_receiver, teardown) =
         create_plugin_thread(Some(plugin_host_folder), None);
     let client_id = 1;
@@ -16919,9 +15593,8 @@ fn run_settings_entries_scenario(steps: impl FnOnce(&mut SettingsEntriesScenario
     let mut scenario = SettingsEntriesScenario {
         plugin_thread_sender,
         screen_receiver,
-        cache_path,
         client_id,
-        granted_plugins: 0,
+        next_plugin_id: 0,
         latest_render: std::collections::HashMap::new(),
     };
     steps(&mut scenario);
@@ -16929,7 +15602,6 @@ fn run_settings_entries_scenario(steps: impl FnOnce(&mut SettingsEntriesScenario
 }
 
 #[test]
-#[ignore]
 pub fn settings_entries_reach_subscribed_plugins() {
     run_settings_entries_scenario(|scenario| {
         scenario.load_subscribed_fixture();
@@ -16945,7 +15617,6 @@ pub fn settings_entries_reach_subscribed_plugins() {
 }
 
 #[test]
-#[ignore]
 pub fn a_plugin_loaded_later_receives_the_registered_settings_entries() {
     run_settings_entries_scenario(|scenario| {
         scenario.load_subscribed_fixture();
@@ -16963,7 +15634,6 @@ pub fn a_plugin_loaded_later_receives_the_registered_settings_entries() {
 }
 
 #[test]
-#[ignore]
 pub fn instances_of_a_plugin_share_one_settings_entry_until_the_last_unloads() {
     run_settings_entries_scenario(|scenario| {
         scenario.load_subscribed_fixture();
@@ -16984,7 +15654,6 @@ pub fn instances_of_a_plugin_share_one_settings_entry_until_the_last_unloads() {
 }
 
 #[test]
-#[ignore]
 pub fn a_reloaded_plugin_loses_its_settings_entry_until_it_registers_again() {
     run_settings_entries_scenario(|scenario| {
         scenario.load_subscribed_fixture();

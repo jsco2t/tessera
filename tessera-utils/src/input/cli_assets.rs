@@ -71,6 +71,10 @@ pub struct CliAssets {
     pub initial_panes: Option<Vec<CommandOrPlugin>>,
     #[serde(default)]
     pub switch_context: Option<crate::session_history::SwitchContext>,
+    #[serde(default)]
+    pub restore_saved_session: Option<bool>,
+    #[serde(default)]
+    pub supports_exact_session_switch: bool,
 }
 
 impl CliAssets {

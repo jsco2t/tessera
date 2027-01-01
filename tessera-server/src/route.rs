@@ -1894,6 +1894,8 @@ pub(crate) fn route_action(
             if name != current_session_name {
                 let connect_to_session = ConnectToSession {
                     managed_worktree_id: None,
+                    session_id: None,
+                    endpoint_stamp: None,
                     name: Some(name.clone()),
                     tab_position,
                     pane_id,
@@ -2342,11 +2344,12 @@ pub(crate) fn route_action(
         },
         Action::RenameSession { name } => {
             senders
-                .send_to_screen(ScreenInstruction::RenameSession(
+                .send_to_screen(ScreenInstruction::RenameSession {
                     name,
                     client_id,
-                    Some(NotificationEnd::new(completion_tx)),
-                ))
+                    is_cli_client,
+                    completion_tx: Some(NotificationEnd::new(completion_tx)),
+                })
                 .with_context(err_context)?;
         },
         Action::CliPipe {

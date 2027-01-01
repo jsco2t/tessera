@@ -88,7 +88,22 @@ pub fn request_session_attention_with(
     include_command_text: bool,
     timeout: Duration,
 ) -> Result<SessionAttention, String> {
-    SessionLink::open(session_name)?.request_attention(include_command_text, timeout)
+    let path = crate::consts::session_socket_path(session_name);
+    request_session_attention_at(path, include_command_text, timeout)
+}
+
+fn request_session_attention_at(
+    path: PathBuf,
+    include_command_text: bool,
+    timeout: Duration,
+) -> Result<SessionAttention, String> {
+    let stamp = crate::sessions::PeerEndpointStamp::read(&path);
+    let attention =
+        SessionLink::open_path(&path)?.request_attention(include_command_text, timeout)?;
+    if let Some(stamp) = stamp {
+        crate::sessions::confirm_peer_endpoint(path, stamp);
+    }
+    Ok(attention)
 }
 
 pub fn push_session_attention(
@@ -624,6 +639,41 @@ fn session_socket_exists(session_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_attention_reply_keeps_the_peer_visible_without_registry_or_metadata() {
+        use interprocess::local_socket::prelude::*;
+
+        let sockets = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let id = "attention-confirmed-socket-id";
+        let path = sockets.path().join(id);
+        let listener = crate::consts::ipc_bind(&path).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut reply =
+                    IpcSenderWithContext::<ServerToClientMsg>::new(listener.accept().unwrap());
+                let mut request: IpcReceiverWithContext<ClientToServerMsg> = reply.get_receiver();
+                assert!(matches!(
+                    request.try_recv_client_msg().unwrap().0,
+                    ClientToServerMsg::RequestSessionAttention { .. }
+                ));
+                reply
+                    .send_server_msg(ServerToClientMsg::SessionAttention {
+                        attention: SessionAttention::default(),
+                    })
+                    .unwrap();
+            });
+            request_session_attention_at(path, true, Duration::from_secs(2)).unwrap();
+        });
+
+        let visible = crate::sessions::read_live_session_states("", sockets.path(), cache.path());
+        assert_eq!(
+            visible.get(id).and_then(|peer| peer.session_id.as_deref()),
+            Some(id)
+        );
+    }
 
     #[test]
     fn a_missing_session_does_not_answer() {

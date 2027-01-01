@@ -543,10 +543,48 @@ fn popup_to_floating_pane(env: &mut PluginEnv, coordinates: Option<FloatingPaneC
         .non_fatal();
 }
 
+fn validate_switch_session_id(target: &ConnectToSession) -> Result<()> {
+    if let Some(id) = target.session_id.as_deref() {
+        if target.managed_worktree_id.is_some() {
+            return Err(anyhow!(
+                "A session switch can specify only one target identity"
+            ));
+        }
+        tessera_utils::sessions::validate_session_folder_name(id).map_err(anyhow::Error::msg)?;
+    } else if target.endpoint_stamp.is_some() {
+        return Err(anyhow!(
+            "A session endpoint stamp requires a live session ID"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn exact_switch_requests_need_one_identity_for_their_target() {
+    let stamped_by_name = ConnectToSession {
+        name: Some("workspace".into()),
+        endpoint_stamp: Some("selected-endpoint".into()),
+        ..Default::default()
+    };
+    assert!(validate_switch_session_id(&stamped_by_name).is_err());
+    let exact = ConnectToSession {
+        session_id: Some("0123456789ab".into()),
+        ..stamped_by_name
+    };
+    assert!(validate_switch_session_id(&exact).is_ok());
+    let conflicting = ConnectToSession {
+        managed_worktree_id: Some("w-Ab_09-cD1Q".into()),
+        ..exact
+    };
+    assert!(validate_switch_session_id(&conflicting).is_err());
+}
+
 fn switch_session_and_close_current(
     env: &PluginEnv,
     connect_to_session: ConnectToSession,
 ) -> Result<()> {
+    validate_switch_session_id(&connect_to_session)?;
     let err_context = || "Failed to switch session".to_string();
     let (completion_tx, completion_rx) = oneshot::channel();
     if connect_to_session
@@ -581,6 +619,8 @@ fn switch_session_and_close_current(
 fn get_session_preview(
     env: &PluginEnv,
     name: String,
+    session_id: Option<String>,
+    endpoint_stamp: Option<String>,
     tab_index: Option<usize>,
     pane_id: Option<(u32, bool)>,
     anchor: Option<tessera_utils::data::PreviewAnchor>,
@@ -591,6 +631,8 @@ fn get_session_preview(
             plugin_id: env.plugin_id,
             client_id: env.client_id,
             session_name: name,
+            session_id,
+            endpoint_stamp,
             tab_index,
             pane_id,
             anchor,
@@ -767,7 +809,20 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                     tab_index,
                     pane_id,
                     anchor,
-                } => get_session_preview(env, name, tab_index, pane_id, anchor),
+                } => get_session_preview(env, name, None, None, tab_index, pane_id, anchor),
+                PluginCommand::GetSessionPreviewById {
+                    name,
+                    session_id,
+                    endpoint_stamp,
+                } => get_session_preview(
+                    env,
+                    name,
+                    Some(session_id),
+                    endpoint_stamp,
+                    None,
+                    None,
+                    None,
+                ),
                 PluginCommand::MarkSessionPaneSeen {
                     session_name,
                     pane_id,
@@ -1236,11 +1291,15 @@ pub fn run_plugin_command(env: &mut PluginEnv, command: PluginCommand) {
                 },
                 PluginCommand::RemoveWorktreeSession { session_id } => {
                     let result = crate::worktree_jobs::remove_worktree(&session_id, None);
-                    if result.is_ok() {
+                    let removed = result.is_ok();
+                    if removed {
                         notify_session_index_changed(env);
                     }
                     env.respond(HostResponse::UnitResult(result.map_err(answering_error)))
                         .non_fatal();
+                    if removed {
+                        crate::worktree_jobs::schedule_history_maintenance();
+                    }
                 },
                 PluginCommand::KillSessionsAndReply(session_list) => {
                     kill_sessions_and_reply(env, session_list)
@@ -4185,6 +4244,7 @@ fn detach(env: &PluginEnv) {
 }
 
 fn switch_session(env: &PluginEnv, connect: ConnectToSession, default_cwd: &Path) -> Result<()> {
+    validate_switch_session_id(&connect)?;
     let ConnectToSession {
         name: session_name,
         tab_position,
@@ -4193,6 +4253,8 @@ fn switch_session(env: &PluginEnv, connect: ConnectToSession, default_cwd: &Path
         cwd,
         switch_context,
         managed_worktree_id,
+        session_id,
+        endpoint_stamp,
     } = connect;
     // pane_id is (id, is_plugin)
     let err_context = || "Failed to switch session".to_string();
@@ -4221,6 +4283,8 @@ fn switch_session(env: &PluginEnv, connect: ConnectToSession, default_cwd: &Path
         );
         let connect_to_session = ConnectToSession {
             managed_worktree_id,
+            session_id,
+            endpoint_stamp,
             name: session_name,
             tab_position,
             pane_id,
@@ -4276,9 +4340,7 @@ fn list_owned_worktrees(
         if let Some(name) = names.get(&record.parent_id) {
             record.parent_name = name.clone();
         }
-        if let Err(error) =
-            store.update_display_names(&record.session_id, &record.name, &record.parent_name)
-        {
+        if let Err(error) = store.refresh_display_names(record) {
             log::debug!("Could not refresh worktree display names: {}", error);
         }
     }
@@ -4392,38 +4454,25 @@ fn submit_worktree_operation(
     Ok(ticket)
 }
 
-fn delete_session_index_row(session_name: &str) {
-    if let Ok(index) = tessera_utils::session_index::SessionIndex::open_default() {
-        let _ = index.delete(session_name);
-    }
-}
-
 fn delete_dead_session(session_name: String) -> Result<()> {
     // The cache folder is keyed by session id; resolve the name (falling back to
     // treating the argument as the id, e.g. when called with an id directly).
     let id = tessera_utils::sessions::resolve_session_id(&session_name)
         .unwrap_or_else(|| session_name.clone());
     validate_session_folder_name(&id).map_err(|e| anyhow!(e))?;
-    // The session index is keyed by display name, which differs from the argument
-    // when called with an id.
-    let display_name = tessera_utils::sessions::display_name_for_session_id(&id);
-    delete_session_index_row(&display_name);
-    std::fs::remove_dir_all(&*TESSERA_SESSION_INFO_CACHE_DIR.join(&id))
-        .with_context(|| format!("Failed to delete dead session: {:?}", &session_name))
+    if !tessera_utils::saved_sessions::SavedSessions::default().remove_saved(&id)? {
+        return Err(anyhow!("Saved session {session_name:?} not found"));
+    }
+    Ok(())
 }
 
 fn delete_all_dead_sessions() -> Result<()> {
-    let index = match tessera_utils::session_index::SessionIndex::open_default() {
-        Ok(index) => Some(index),
-        Err(e) => {
-            log_plugin_error!("Failed to open the session index: {}", e);
-            None
-        },
-    };
+    let index = tessera_utils::session_index::SessionIndex::open_default()
+        .context("Failed to open the session index")?;
     tessera_utils::session_index::delete_dead_sessions_in(
         &TESSERA_SOCK_DIR,
         &TESSERA_SESSION_INFO_CACHE_DIR,
-        index.as_ref(),
+        Some(&index),
     )
     .map(|_| ())
     .map_err(|e| anyhow!(e))
@@ -4916,16 +4965,18 @@ fn delete_dead_session_and_reply(env: &PluginEnv, session_name: String) {
         .unwrap_or_else(|| session_name.clone());
     let response = match validate_session_folder_name(&id) {
         Err(e) => DeleteDeadSessionResponse::Err(answering_error(e)),
-        Ok(()) => {
-            delete_session_index_row(&session_name);
-            notify_session_index_changed(env);
-            match std::fs::remove_dir_all(&*TESSERA_SESSION_INFO_CACHE_DIR.join(&id)) {
-                Ok(()) => DeleteDeadSessionResponse::Ok,
-                Err(e) => DeleteDeadSessionResponse::Err(answering_error(format!(
-                    "Failed to delete dead session {}: {}",
-                    session_name, e
-                ))),
-            }
+        Ok(()) => match tessera_utils::saved_sessions::SavedSessions::default().remove_saved(&id) {
+            Ok(true) => {
+                notify_session_index_changed(env);
+                DeleteDeadSessionResponse::Ok
+            },
+            Ok(false) => DeleteDeadSessionResponse::Err(answering_error(format!(
+                "Saved session {session_name:?} not found"
+            ))),
+            Err(e) => DeleteDeadSessionResponse::Err(answering_error(format!(
+                "Failed to delete dead session {}: {}",
+                session_name, e
+            ))),
         },
     };
     env.respond(HostResponse::UnitResult(match response {
@@ -5679,15 +5730,31 @@ fn overlay_current_session_info(
     name: &str,
     mut current: tessera_utils::data::SessionInfo,
     plugins: BTreeMap<PluginId, tessera_utils::input::layout::RunPlugin>,
+    registered_name_for_id: impl FnOnce(&str) -> Option<String>,
 ) {
     // Persistence may be disabled. An initialized live manifest is authoritative
     // for this process, while peer entries still come from the existing scan.
-    if current.name != name || current.session_id.is_none() {
+    let Some(id) = current
+        .session_id
+        .as_deref()
+        .filter(|_| current.name == name)
+    else {
         return;
+    };
+    let canonical_name = sessions
+        .values()
+        .any(|session| session.session_id.as_deref() == Some(id) && session.name != name)
+        .then(|| registered_name_for_id(id))
+        .flatten()
+        .unwrap_or_else(|| name.to_owned());
+    sessions.retain(|_, session| session.session_id.as_deref() != Some(id));
+    for session in sessions.values_mut() {
+        session.is_current_session = false;
     }
+    current.name.clone_from(&canonical_name);
     current.is_current_session = true;
     current.populate_plugin_list(plugins);
-    sessions.insert(name.to_owned(), current);
+    sessions.insert(canonical_name, current);
 }
 
 fn get_session_list(env: &PluginEnv) {
@@ -5729,16 +5796,13 @@ fn get_session_list(env: &PluginEnv) {
 
             let scan_started = std::time::Instant::now();
             let (mut live_sessions_map, resurrectable_sessions_map) =
-                scan_session_list_default_dirs(
-                    &session_name,
-                    &current_session_info.available_layouts,
-                    &plugin_list,
-                );
+                scan_session_list_default_dirs("", &[], &BTreeMap::new());
             overlay_current_session_info(
                 &mut live_sessions_map,
                 &session_name,
                 current_session_info,
                 plugin_list,
+                tessera_utils::session_index::registered_session_name_for_id,
             );
 
             let _ = env
@@ -6965,6 +7029,7 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         | PluginCommand::GetSessionList
         | PluginCommand::GetSessionSuggestions { .. }
         | PluginCommand::GetSessionPreview { .. }
+        | PluginCommand::GetSessionPreviewById { .. }
         | PluginCommand::GetSavedSessionPreview(..) => PermissionType::ReadApplicationState,
         PluginCommand::RebindKeys { .. }
         | PluginCommand::Reconfigure(..)
@@ -7129,6 +7194,24 @@ mod prompt_tests {
     }
 
     #[test]
+    fn plugin_switches_reject_an_invalid_exact_id_before_dispatch() {
+        let env = crate::plugins::plugin_tests::plugin_env_with_permissions(&[]);
+        let target = ConnectToSession {
+            session_id: Some("../invalid".into()),
+            ..Default::default()
+        };
+        for result in [
+            switch_session(&env, target.clone(), &env.plugin_cwd),
+            switch_session_and_close_current(&env, target),
+        ] {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("Invalid session name or id"));
+        }
+    }
+
+    #[test]
     fn session_list_prefers_live_current_memory_without_erasing_peers_or_trusting_uninitialized_state(
     ) {
         use tessera_utils::data::{SessionInfo, TabInfo};
@@ -7146,8 +7229,25 @@ mod prompt_tests {
             }],
             ..Default::default()
         };
-        let mut sessions =
-            BTreeMap::from([("own".into(), stale.clone()), ("peer".into(), peer.clone())]);
+        let mut sessions = BTreeMap::from([
+            (
+                "own".into(),
+                SessionInfo {
+                    name: "own".into(),
+                    session_id: Some("replacement-id".into()),
+                    is_current_session: true,
+                    ..Default::default()
+                },
+            ),
+            ("peer".into(), peer.clone()),
+            (
+                "new-label".into(),
+                SessionInfo {
+                    name: "new-label".into(),
+                    ..stale.clone()
+                },
+            ),
+        ]);
         let current = SessionInfo {
             tabs: vec![TabInfo {
                 name: "renamed".into(),
@@ -7155,12 +7255,30 @@ mod prompt_tests {
             }],
             ..stale
         };
-        overlay_current_session_info(&mut sessions, "own", current.clone(), BTreeMap::new());
+        overlay_current_session_info(
+            &mut sessions,
+            "own",
+            current.clone(),
+            BTreeMap::new(),
+            |id| (id == "own-id").then(|| "new-label".into()),
+        );
         assert_eq!(
-            sessions["own"].tabs[0].name, "renamed",
+            sessions["new-label"].tabs[0].name, "renamed",
             "disabled persistence must not hide a live rename"
         );
-        assert!(sessions["own"].is_current_session);
+        assert!(sessions["new-label"].is_current_session);
+        assert!(!sessions["own"].is_current_session);
+        assert_eq!(
+            sessions["own"].session_id.as_deref(),
+            Some("replacement-id")
+        );
+        assert_eq!(
+            sessions
+                .values()
+                .filter(|session| session.session_id.as_deref() == Some("own-id"))
+                .count(),
+            1
+        );
         assert_eq!(sessions["peer"], peer);
         let initialized = sessions.clone();
         overlay_current_session_info(
@@ -7171,13 +7289,44 @@ mod prompt_tests {
                 ..Default::default()
             },
             BTreeMap::new(),
+            |_| None,
         );
         assert_eq!(sessions, initialized);
-        overlay_current_session_info(&mut sessions, "different", current, BTreeMap::new());
+        overlay_current_session_info(&mut sessions, "different", current, BTreeMap::new(), |_| {
+            None
+        });
         assert_eq!(
             sessions, initialized,
             "a mismatched process snapshot must not replace another session"
         );
+    }
+
+    #[test]
+    fn session_list_keeps_the_current_name_when_the_scan_only_has_a_socket_id() {
+        use tessera_utils::data::SessionInfo;
+
+        let id = "socket-id".to_owned();
+        let mut placeholder = SessionInfo::new(id.clone());
+        placeholder.session_id = Some(id.clone());
+        let mut sessions = BTreeMap::from([(id.clone(), placeholder)]);
+        let current = SessionInfo {
+            name: "current-session".into(),
+            session_id: Some(id),
+            ..Default::default()
+        };
+
+        overlay_current_session_info(
+            &mut sessions,
+            "current-session",
+            current,
+            BTreeMap::new(),
+            |_| None,
+        );
+
+        assert_eq!(sessions.len(), 1);
+        assert!(sessions
+            .get("current-session")
+            .is_some_and(|session| session.is_current_session));
     }
 
     #[test]

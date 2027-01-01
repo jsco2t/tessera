@@ -172,15 +172,20 @@ and context information. The navigator restores the original managed identity
 safely when opening after cache loss. A conflicting session name produces an
 error instead of replacing it.
 
+Background cleanup keeps the latest 100 completed removal records per socket
+namespace. When Tessera clears an older record, it can also discard the
+removed session's lease marker. Worktrees that listed the removed session as
+their parent move under that session's parent and stay in the same worktree
+family. Tessera keeps records for interrupted operations that still need recovery.
+
 Opening a managed worktree carries its exact session identity through the client
 reconnect. If removal wins that race, opening fails instead of creating an
 ordinary session or attaching a reused name. This requires client/server contract
 2; see [migration guidance](MIGRATION.md#worktree-reconnect-contract) when using
 older Tessera binaries.
 
-A missing managed lease marker is treated as damaged custody. Tessera refuses
-startup and removal rather than replacing a lock that an old process might still
-hold. Stop the affected session and inspect/recover its recorded resources
-manually. Small lease files and removal tombstones normally remain after checkout
-removal to prevent a stale start. Git is invoked directly, with no additional Rust
+A missing lease marker for an existing managed worktree indicates damaged
+custody. Tessera blocks startup and removal because an old process may still
+hold the original lock. Stop the affected session and inspect and recover its
+recorded resources manually. Git is invoked directly, with no additional Rust
 crate.

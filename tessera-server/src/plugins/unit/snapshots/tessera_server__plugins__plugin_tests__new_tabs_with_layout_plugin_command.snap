@@ -1,6 +1,5 @@
 ---
-source: tessera-server/src/plugins/./unit/plugin_tests.rs
-assertion_line: 1414
+source: tessera-server/src/plugins/unit/plugin_tests.rs
 expression: "format!(\"{:#?}\", first_new_tab_event)"
 ---
 Some(
@@ -11,10 +10,12 @@ Some(
             TiledPaneLayout {
                 children_split_direction: Horizontal,
                 name: None,
+                name_follows_layout: false,
                 children: [
                     TiledPaneLayout {
                         children_split_direction: Horizontal,
                         name: None,
+                        name_follows_layout: false,
                         children: [],
                         split_size: None,
                         run: None,
@@ -37,6 +38,7 @@ Some(
                     TiledPaneLayout {
                         children_split_direction: Horizontal,
                         name: None,
+                        name_follows_layout: false,
                         children: [],
                         split_size: None,
                         run: None,
@@ -90,10 +92,7 @@ Some(
         false,
         true,
         false,
-        (
-            1,
-            false,
-        ),
+        1,
         Some(
             NotificationEnd {
                 channel: None,

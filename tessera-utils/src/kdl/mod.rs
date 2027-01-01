@@ -3404,6 +3404,20 @@ impl Options {
         let session_serialization =
             kdl_property_first_arg_as_bool_or_error!(kdl_options, "session_serialization")
                 .map(|(v, _)| v);
+        let saved_session_limit =
+            kdl_property_first_arg_as_i64_or_error!(kdl_options, "saved_session_limit")
+                .map(|(value, entry)| {
+                    u32::try_from(value)
+                        .ok()
+                        .filter(|limit| crate::saved_sessions::is_valid_limit(*limit))
+                        .ok_or_else(|| {
+                            kdl_parsing_error!(
+                                "saved_session_limit must be between 1 and 250".to_owned(),
+                                entry
+                            )
+                        })
+                })
+                .transpose()?;
         let serialize_pane_viewport =
             kdl_property_first_arg_as_bool_or_error!(kdl_options, "serialize_pane_viewport")
                 .map(|(v, _)| v);
@@ -3628,6 +3642,7 @@ impl Options {
             attach_to_session,
             auto_layout,
             session_serialization,
+            saved_session_limit,
             serialize_pane_viewport,
             scrollback_lines_to_serialize,
             styled_underlines,
@@ -5689,6 +5704,21 @@ impl Options {
         }
         if let Some(session_serialization) = self.session_serialization_to_kdl(add_comments) {
             nodes.push(session_serialization);
+        }
+        if self.saved_session_limit.is_some() || add_comments {
+            let mut node = KdlNode::new("saved_session_limit");
+            node.push(i64::from(
+                self.saved_session_limit
+                    .unwrap_or(crate::saved_sessions::DEFAULT_SAVED_SESSION_LIMIT),
+            ));
+            if add_comments {
+                node.set_leading(if self.saved_session_limit.is_some() {
+                    "\n// Maximum stopped sessions retained for restoration (1-250).\n// (Requires restart)\n"
+                } else {
+                    "\n// Maximum stopped sessions retained for restoration (1-250).\n// (Requires restart)\n// "
+                });
+            }
+            nodes.push(node);
         }
         if let Some(serialize_pane_viewport) = self.serialize_pane_viewport_to_kdl(add_comments) {
             nodes.push(serialize_pane_viewport);
@@ -8190,6 +8220,7 @@ impl SessionInfo {
             pane_history,
             creation_time,
             attention_muted,
+            endpoint_stamp: None,
         })
     }
 }
@@ -8396,6 +8427,7 @@ impl TabInfo {
             focused_pane: None,
             position,
             name,
+            display_name: optional_string_node!("display_name"),
             active,
             panes_to_hide,
             is_fullscreen_active,
@@ -8427,6 +8459,12 @@ impl TabInfo {
         let mut name = KdlNode::new("name");
         name.push(self.name.clone());
         kdl_doucment.nodes_mut().push(name);
+
+        if let Some(label) = &self.display_name {
+            let mut display_name = KdlNode::new("display_name");
+            display_name.push(label.clone());
+            kdl_doucment.nodes_mut().push(display_name);
+        }
 
         let mut active = KdlNode::new("active");
         active.push(self.active);
@@ -8854,6 +8892,7 @@ fn serialize_and_deserialize_session_info_with_data() {
                 focused_pane: None,
                 position: 0,
                 name: "tab 1".to_owned(),
+                display_name: None,
                 active: true,
                 panes_to_hide: 1,
                 is_fullscreen_active: true,
@@ -8878,6 +8917,7 @@ fn serialize_and_deserialize_session_info_with_data() {
                 focused_pane: None,
                 position: 1,
                 name: "tab 2".to_owned(),
+                display_name: None,
                 active: true,
                 panes_to_hide: 0,
                 is_fullscreen_active: false,
@@ -8912,6 +8952,7 @@ fn serialize_and_deserialize_session_info_with_data() {
         pane_history: Default::default(),
         creation_time: Duration::from_secs(300),
         attention_muted: Default::default(),
+        endpoint_stamp: None,
     };
     let serialized = session_info.to_string();
     let deserealized = SessionInfo::from_string(&serialized, "not this session").unwrap();
@@ -10221,6 +10262,30 @@ fn selection_options_default_to_none_when_unspecified() {
     let deserialized = Options::from_kdl(&document).unwrap();
     assert_eq!(deserialized.osc133_command_selection, None);
     assert_eq!(deserialized.word_separators, None);
+}
+
+#[test]
+fn saved_session_limit_rejects_out_of_range_configuration() {
+    for limit in [-1, 0, 251] {
+        let document: KdlDocument = format!("saved_session_limit {limit}").parse().unwrap();
+        assert!(
+            Options::from_kdl(&document).is_err(),
+            "accepted limit {limit}"
+        );
+    }
+}
+
+#[test]
+fn saved_session_limit_round_trips_through_kdl() {
+    for limit in [1, 50, 250] {
+        let document: KdlDocument = format!("saved_session_limit {limit}").parse().unwrap();
+        let options = Options::from_kdl(&document).unwrap();
+        assert!(options
+            .to_kdl(false)
+            .iter()
+            .any(|node| node.name().value() == "saved_session_limit"
+                && node.get(0).and_then(|value| value.value().as_i64()) == Some(limit)));
+    }
 }
 
 #[test]

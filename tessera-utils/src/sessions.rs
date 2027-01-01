@@ -1,8 +1,5 @@
 use crate::{
-    consts::{
-        is_ipc_socket, session_info_folder_for_session, session_layout_cache_file_name,
-        TESSERA_SESSION_INFO_CACHE_DIR, TESSERA_SOCK_DIR,
-    },
+    consts::{is_ipc_socket, TESSERA_SESSION_INFO_CACHE_DIR, TESSERA_SOCK_DIR},
     data::SessionInfo,
     envs,
     input::layout::Layout,
@@ -11,12 +8,98 @@ use crate::{
 };
 use anyhow;
 use humantime::format_duration;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+#[cfg(unix)]
+use std::time::Instant;
 use std::time::{Duration, SystemTime};
 use std::{fs, io, process};
 use suggest::Suggest;
 use uuid::Uuid;
+
+/// Proof that this server owns the session socket. Only the owner may delete the socket file.
+#[cfg(unix)]
+pub struct SessionSocketOwnership {
+    _lock: nix::fcntl::Flock<std::fs::File>,
+    lock_path: PathBuf,
+}
+
+#[cfg(unix)]
+impl SessionSocketOwnership {
+    // Binding a Unix socket requires deleting any leftover socket file first, so without a lock a
+    // second server could delete the socket of a live one. The OS releases the lock if we crash.
+    pub fn acquire(socket_path: &Path) -> std::io::Result<Self> {
+        use nix::fcntl::{Flock, FlockArg};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let lock_path = Self::lock_path(socket_path)?;
+        loop {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&lock_path)?;
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Expected a regular session socket lock",
+                ));
+            }
+            let lock = Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(
+                |(_, errno)| match errno {
+                    nix::errno::Errno::EWOULDBLOCK => std::io::Error::new(
+                        std::io::ErrorKind::AddrInUse,
+                        format!(
+                            "another server is already running on {}",
+                            socket_path.display()
+                        ),
+                    ),
+                    errno => std::io::Error::from(errno),
+                },
+            )?;
+            // An exiting owner may have deleted the lock file between our open and lock. Retry,
+            // otherwise two servers could each hold a lock on a different file.
+            let held = lock.metadata()?;
+            match std::fs::symlink_metadata(&lock_path) {
+                Ok(current) if current.dev() == held.dev() && current.ino() == held.ino() => {
+                    return Ok(SessionSocketOwnership {
+                        _lock: lock,
+                        lock_path,
+                    });
+                },
+                _ => continue,
+            }
+        }
+    }
+
+    pub fn release(self) {}
+
+    pub fn lock_path(socket_path: &Path) -> std::io::Result<PathBuf> {
+        let file_name = socket_path.file_name().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "session socket path {} has no file name",
+                    socket_path.display()
+                ),
+            )
+        })?;
+        let mut lock_name = std::ffi::OsString::from(".");
+        lock_name.push(file_name);
+        lock_name.push(".lock");
+        Ok(socket_path.with_file_name(lock_name))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SessionSocketOwnership {
+    fn drop(&mut self) {
+        // Unlink while the lock is held. Waiting contenders verify the inode.
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
 
 // A session's socket/named pipe and its session-info cache folder are named by a short, stable
 // session id rather than by the session's name, so renaming a session renames nothing on disk
@@ -62,15 +145,18 @@ pub fn register_session(name: &str) -> String {
 
 /// Record a session's new name. Its socket and cache folder keep their id-based names.
 pub fn rename_session(session_id: &str, new_name: &str) {
-    if let Err(e) = SessionIndex::open_default()
-        .and_then(|index| index.rename_by_id(session_id, new_name, now_secs()))
-    {
+    if let Err(error) = try_rename_session(session_id, new_name) {
         log::error!(
             "Failed to record the new name of session {:?} in the session index: {}",
             session_id,
-            e
+            error
         );
     }
+}
+
+/// Record a session's new name and report failures to the caller.
+pub fn try_rename_session(session_id: &str, new_name: &str) -> session_index::Result<()> {
+    SessionIndex::open_default()?.rename_by_id(session_id, new_name, now_secs())
 }
 
 /// The id of the session with this name, if the session index knows it. Callers fall back to the
@@ -189,6 +275,41 @@ pub fn session_socket_candidates() -> Result<Vec<SessionSocketCandidate>, io::Er
 }
 
 pub fn get_resurrectable_sessions() -> Vec<(String, Duration)> {
+    saved_session_entries()
+        .into_iter()
+        .map(|session| (session.name, session.age))
+        .collect()
+}
+
+pub struct SavedSessionCandidate {
+    pub id: String,
+    pub name: String,
+    age: Duration,
+}
+
+/// Capture the exact identities covered by a bulk deletion before prompting.
+pub fn saved_sessions_for_deletion(force: bool) -> Vec<SavedSessionCandidate> {
+    let mut saved = saved_session_entries();
+    if !force {
+        let live_ids: HashSet<_> = session_socket_candidates()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|session| assert_socket(&session.id))
+            .map(|session| session.id)
+            .collect();
+        saved.retain(|session| !live_ids.contains(&session.id));
+    }
+    saved.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    saved
+}
+
+fn saved_session_entries() -> Vec<SavedSessionCandidate> {
+    let saved = crate::saved_sessions::SavedSessions::default();
+    let can_discover = saved.discovery_filter();
     match fs::read_dir(&*TESSERA_SESSION_INFO_CACHE_DIR) {
         Ok(files_in_session_info_folder) => {
             let names_by_id = session_index::session_names_by_id();
@@ -196,31 +317,23 @@ pub fn get_resurrectable_sessions() -> Vec<(String, Duration)> {
                 .filter_map(|f| f.ok().map(|f| f.path()))
                 .filter(|f| f.is_dir());
             files_that_are_folders
-                .filter_map(|folder_name| {
-                    let layout_file_name =
-                        session_layout_cache_file_name(&folder_name.display().to_string());
-                    // Try to get creation time, fall back to modification time on platforms where it's not supported (e.g., musl)
-                    let ctime = std::fs::metadata(&layout_file_name)
-                        .ok()
-                        .and_then(|metadata| {
-                            metadata.created().ok().or_else(|| metadata.modified().ok())
-                        });
-                    let elapsed_duration = ctime
-                        .map(|ctime| {
-                            Duration::from_secs(ctime.elapsed().ok().unwrap_or_default().as_secs())
-                        })
-                        .unwrap_or_default();
-                    let session_id = folder_name
-                        .file_name()
-                        .map(|f| std::path::PathBuf::from(f).display().to_string())?;
-                    if crate::consts::is_internal_session_name(&session_id) {
+                .filter_map(|folder| {
+                    let layout_file = folder.join(session_index::SESSION_LAYOUT_FILE_NAME);
+                    let metadata = fs::symlink_metadata(layout_file).ok()?;
+                    let id = folder.file_name()?.to_str()?;
+                    if !metadata.is_file() || !can_discover(id) {
                         return None;
                     }
-                    if std::path::Path::new(&layout_file_name).exists() {
-                        Some((session_name(&names_by_id, session_id), elapsed_duration))
-                    } else {
-                        None
-                    }
+                    let age = metadata
+                        .created()
+                        .or_else(|_| metadata.modified())
+                        .and_then(|time| time.elapsed().map_err(io::Error::other))
+                        .unwrap_or_default();
+                    Some(SavedSessionCandidate {
+                        name: session_name(&names_by_id, id.to_owned()),
+                        id: id.to_owned(),
+                        age: Duration::from_secs(age.as_secs()),
+                    })
                 })
                 .collect()
         },
@@ -236,39 +349,10 @@ pub fn get_resurrectable_sessions() -> Vec<(String, Duration)> {
 }
 
 pub fn get_resurrectable_session_names() -> Vec<String> {
-    match fs::read_dir(&*TESSERA_SESSION_INFO_CACHE_DIR) {
-        Ok(files_in_session_info_folder) => {
-            let names_by_id = session_index::session_names_by_id();
-            let files_that_are_folders = files_in_session_info_folder
-                .filter_map(|f| f.ok().map(|f| f.path()))
-                .filter(|f| f.is_dir());
-            files_that_are_folders
-                .filter_map(|folder_name| {
-                    let folder = folder_name.display().to_string();
-                    let resurrection_layout_file = session_layout_cache_file_name(&folder);
-                    let hidden = folder_name
-                        .file_name()
-                        .map(|f| crate::consts::is_internal_session_name(&f.to_string_lossy()))
-                        .unwrap_or(false);
-                    if !hidden && std::path::Path::new(&resurrection_layout_file).exists() {
-                        folder_name
-                            .file_name()
-                            .map(|f| session_name(&names_by_id, f.to_string_lossy().into_owned()))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        },
-        Err(e) => {
-            log::error!(
-                "Failed to read session_info cache folder: \"{:?}\": {:?}",
-                &*TESSERA_SESSION_INFO_CACHE_DIR,
-                e
-            );
-            vec![]
-        },
-    }
+    saved_session_entries()
+        .into_iter()
+        .map(|session| session.name)
+        .collect()
 }
 
 pub fn get_sessions_sorted_by_mtime() -> anyhow::Result<Vec<String>> {
@@ -331,31 +415,35 @@ fn assert_socket(name: &str) -> bool {
     }
 }
 
-/// On Windows, reads the server PID from the marker file and checks whether
-/// the process is still alive via `OpenProcess`. Cleans up stale marker files.
+/// On Windows, checks the server process and pipe and cleans up stale markers.
 #[cfg(windows)]
 fn assert_socket(name: &str) -> bool {
+    assert_windows_socket(&TESSERA_SOCK_DIR.join(name))
+}
+
+#[cfg(windows)]
+fn assert_windows_socket(path: &Path) -> bool {
+    if session_endpoint_is_stale(path, false) {
+        let _ = fs::remove_file(path);
+        return false;
+    }
+    true
+}
+
+#[cfg(windows)]
+fn windows_session_process_alive(path: &Path) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
-    let path = &*TESSERA_SOCK_DIR.join(name);
     let pid_str = match fs::read_to_string(path) {
         Ok(s) => s,
-        Err(_) => {
-            drop(fs::remove_file(path));
-            return false;
-        },
+        Err(_) => return false,
     };
     let pid: u32 = match pid_str.trim().parse() {
         Ok(p) => p,
-        Err(_) => {
-            // Marker file exists but has no valid PID (e.g. empty from old version).
-            // Treat as stale.
-            drop(fs::remove_file(path));
-            return false;
-        },
+        Err(_) => return false,
     };
-    let alive = unsafe {
+    unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
             false
@@ -363,11 +451,7 @@ fn assert_socket(name: &str) -> bool {
             CloseHandle(handle);
             true
         }
-    };
-    if !alive {
-        drop(fs::remove_file(path));
     }
-    alive
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -497,25 +581,57 @@ pub fn delete_session(name: &str, force: bool) {
             name.to_owned()
         },
     };
-    if let Err(e) = validate_session_folder_name(&session_id) {
+    remove_session(&session_id, name, force, false);
+}
+
+pub fn delete_session_if_present(session: &SavedSessionCandidate, force: bool) {
+    remove_session(&session.id, &session.name, force, true);
+}
+
+fn remove_session(session_id: &str, name: &str, force: bool, ignore_missing: bool) {
+    if let Err(e) = validate_session_folder_name(session_id) {
         eprintln!("{}", e);
         process::exit(1);
     }
-    if force {
-        let _ = send_kill_session(&TESSERA_SOCK_DIR.join(&session_id));
+    let store = crate::saved_sessions::SavedSessions::default();
+    if force && store.can_stop_for_removal(session_id) {
+        let _ = send_kill_session(&TESSERA_SOCK_DIR.join(session_id));
     }
-    if let Ok(index) = crate::session_index::SessionIndex::open_default() {
-        let _ = index.delete(name);
-    }
-    if let Err(e) = std::fs::remove_dir_all(session_info_folder_for_session(&session_id)) {
-        if e.kind() == std::io::ErrorKind::NotFound {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let removed = loop {
+        match store.remove_saved(session_id) {
+            Err(error)
+                if (error.kind() == io::ErrorKind::ResourceBusy
+                    || (force
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::AddrInUse
+                        )))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            },
+            result => break result,
+        }
+    };
+    match removed {
+        Ok(true) => println!("Session: {:?} successfully deleted.", name),
+        Ok(false) if ignore_missing => {},
+        Ok(false) => {
             eprintln!("Session: {:?} not found.", name);
             process::exit(2);
-        } else {
-            log::error!("Failed to remove session {:?}: {:?}", name, e);
-        }
-    } else {
-        println!("Session: {:?} successfully deleted.", name);
+        },
+        Err(error)
+            if ignore_missing
+                && !force
+                && matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::AddrInUse
+                ) => {},
+        Err(error) => {
+            eprintln!("Failed to remove session {:?}: {error}", name);
+            process::exit(1);
+        },
     }
 }
 
@@ -601,7 +717,11 @@ pub fn resurrection_layout(session_name_to_resurrect: &str) -> Result<Option<Lay
 }
 
 pub fn resurrection_layout_by_id(session_id: &str) -> Result<Option<Layout>, String> {
-    let layout_file_name = session_layout_cache_file_name(session_id);
+    let Some(layout_file_name) =
+        crate::saved_sessions::SavedSessions::default().discover_layout(session_id)
+    else {
+        return Ok(None);
+    };
     let raw_layout = match std::fs::read_to_string(&layout_file_name) {
         Ok(raw_layout) => raw_layout,
         Err(_e) => {
@@ -783,12 +903,177 @@ pub fn session_listing_error_message(kind: io::ErrorKind) -> String {
     )
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct PeerEndpointStamp {
+    modified: SystemTime,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl PeerEndpointStamp {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        Self::from_metadata(&fs::metadata(path).ok()?)
+    }
+
+    fn from_metadata(metadata: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        })
+    }
+
+    fn identity(&self) -> String {
+        let modified = format!("{:?}", self.modified);
+        #[cfg(unix)]
+        let modified = format!("{}:{}:{modified}", self.device, self.inode);
+        modified
+    }
+}
+
+/// Read the same live endpoint identity that appears in the session inventory.
+pub fn session_endpoint_stamp(path: &Path) -> Option<String> {
+    PeerEndpointStamp::read(path).map(|stamp| stamp.identity())
+}
+
+// A protocol reply establishes that an unregistered socket belongs to a
+// Tessera peer. The endpoint stamp ties the evidence to that socket.
+static CONFIRMED_PEER_ENDPOINTS: Mutex<BTreeMap<PathBuf, PeerEndpointStamp>> =
+    Mutex::new(BTreeMap::new());
+
+pub(crate) fn confirm_peer_endpoint(path: PathBuf, stamp: PeerEndpointStamp) {
+    CONFIRMED_PEER_ENDPOINTS.lock().unwrap().insert(path, stamp);
+}
+
+fn peer_endpoint_is_confirmed(path: &Path, stamp: Option<&PeerEndpointStamp>) -> bool {
+    let Some(stamp) = stamp else {
+        return false;
+    };
+    CONFIRMED_PEER_ENDPOINTS.lock().unwrap().get(path) == Some(stamp)
+}
+
+#[cfg(unix)]
+static LIVE_SOCKETS: Mutex<BTreeMap<PathBuf, (u64, u64, Instant)>> = Mutex::new(BTreeMap::new());
+
+#[cfg(unix)]
+pub(crate) fn session_endpoint_is_stale(path: &Path, use_cached_probe: bool) -> bool {
+    use socket2::{Domain, SockAddr, Socket, Type};
+    use std::os::unix::fs::MetadataExt;
+
+    // Polling readers share positive probes for one peer discovery interval.
+    // A replacement socket at the same path still gets its own probe.
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => return error.kind() == io::ErrorKind::NotFound,
+    };
+    let mut live_sockets = LIVE_SOCKETS.lock().unwrap();
+    if use_cached_probe
+        && live_sockets
+            .get(path)
+            .is_some_and(|&(device, inode, _)| device == metadata.dev() && inode == metadata.ino())
+    {
+        return false;
+    }
+    // This scan runs while a sidebar is visible. Never wait for a peer's
+    // accept queue or a protocol reply just to rule out an abandoned socket.
+    let result = (|| {
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        socket.connect(&SockAddr::unix(path)?)
+    })();
+    if result.is_ok() {
+        live_sockets.insert(
+            path.to_path_buf(),
+            (metadata.dev(), metadata.ino(), Instant::now()),
+        );
+    }
+    let stale = result.is_err_and(|error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+        )
+    });
+    if stale {
+        live_sockets.remove(path);
+    }
+    stale
+}
+
+#[cfg(windows)]
+pub(crate) fn session_endpoint_is_stale(path: &Path, _use_cached_probe: bool) -> bool {
+    use windows_sys::Win32::Foundation::{
+        GetLastError, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
+    };
+    use windows_sys::Win32::System::Pipes::{WaitNamedPipeW, NMPWAIT_NOWAIT};
+
+    if !windows_session_process_alive(path) {
+        return true;
+    }
+    // Match the GenericNamespaced address used by ipc_bind. A busy pipe
+    // still belongs to a live process, so only a missing pipe is stale.
+    let pipe: Vec<u16> = format!(r"\\.\pipe\{}", path.to_string_lossy())
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        WaitNamedPipeW(pipe.as_ptr(), NMPWAIT_NOWAIT) == 0
+            && matches!(GetLastError(), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_windows_marker_outliving_its_pipe_is_stale_even_if_its_pid_is_alive() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("peer");
+    let listener = crate::consts::ipc_bind(&path).unwrap();
+    assert!(!session_endpoint_is_stale(&path, false));
+    assert!(assert_windows_socket(&path));
+    drop(listener);
+
+    assert!(windows_session_process_alive(&path));
+    assert!(session_endpoint_is_stale(&path, false));
+    assert!(!assert_windows_socket(&path));
+    assert!(!path.exists());
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn session_endpoint_is_stale(_path: &Path, _use_cached_probe: bool) -> bool {
+    false
+}
+
 pub fn read_live_session_states(
     current_session_name: &str,
     sock_dir: &Path,
     session_info_cache_dir: &Path,
 ) -> BTreeMap<String, SessionInfo> {
-    let mut other_session_names: Vec<(String, Duration)> = vec![];
+    read_live_session_states_with_probes(
+        current_session_name,
+        sock_dir,
+        session_info_cache_dir,
+        false,
+    )
+}
+
+fn read_live_session_states_with_probes(
+    current_session_name: &str,
+    sock_dir: &Path,
+    session_info_cache_dir: &Path,
+    use_cached_probes: bool,
+) -> BTreeMap<String, SessionInfo> {
+    #[cfg(unix)]
+    LIVE_SOCKETS
+        .lock()
+        .unwrap()
+        .retain(|_, (_, _, seen)| seen.elapsed() < Duration::from_secs(5));
+    let mut other_session_names = vec![];
     let mut session_infos_on_machine = BTreeMap::new();
     if let Ok(files) = fs::read_dir(sock_dir) {
         files.for_each(|file| {
@@ -800,35 +1085,56 @@ pub fn read_live_session_states(
                             .map(|file_type| is_ipc_socket(&file_type))
                             .unwrap_or(false)
                     {
-                        let creation_time = std::fs::metadata(file.path())
-                            .ok()
+                        let metadata = file.metadata().ok();
+                        let creation_time = metadata
+                            .as_ref()
                             .and_then(|f| f.created().ok().or_else(|| f.modified().ok()))
                             .and_then(|d| d.elapsed().ok())
                             .unwrap_or_default();
-                        other_session_names.push((file_name, creation_time));
+                        let stamp = metadata.as_ref().and_then(PeerEndpointStamp::from_metadata);
+                        other_session_names.push((file_name, creation_time, stamp));
                     }
                 }
             }
         });
+        CONFIRMED_PEER_ENDPOINTS
+            .lock()
+            .unwrap()
+            .retain(|path, _| path.parent() != Some(sock_dir) || path.try_exists().unwrap_or(true));
     }
 
     let names_by_id = session_index::session_names_by_id();
-    for (session_id, creation_time) in other_session_names {
+    for (session_id, creation_time, stamp) in other_session_names {
+        let registered_name = names_by_id.get(&session_id);
+        let known_local =
+            registered_name.map_or(session_id.as_str(), String::as_str) == current_session_name;
+        let socket = sock_dir.join(&session_id);
         let session_cache_file_name = session_info_cache_dir
             .join(&session_id)
             .join("session-metadata.kdl");
-        if !fs::metadata(&session_cache_file_name).is_ok_and(|metadata| metadata.is_file()) {
+        let info = fs::metadata(&session_cache_file_name)
+            .is_ok_and(|metadata| metadata.is_file())
+            .then(|| fs::read_to_string(&session_cache_file_name).ok())
+            .flatten()
+            .and_then(|raw| SessionInfo::from_string(&raw, current_session_name).ok());
+        if !known_local
+            && registered_name.is_none()
+            && info.is_none()
+            && !peer_endpoint_is_confirmed(&socket, stamp.as_ref())
+        {
             continue;
         }
-        if let Ok(raw_session_info) = fs::read_to_string(&session_cache_file_name) {
-            if let Ok(mut session_info) =
-                SessionInfo::from_string(&raw_session_info, current_session_name)
-            {
-                session_info.creation_time = creation_time;
-                session_infos_on_machine
-                    .insert(session_name(&names_by_id, session_id), session_info);
-            }
+        if !known_local && session_endpoint_is_stale(&socket, use_cached_probes) {
+            continue;
         }
+        let mut info = info.unwrap_or_else(|| SessionInfo::new(session_id.clone()));
+        // The stored label may differ from the name clients can attach to.
+        info.name.clone_from(registered_name.unwrap_or(&session_id));
+        info.session_id = Some(session_id);
+        info.endpoint_stamp = stamp.map(|stamp| stamp.identity());
+        info.is_current_session = info.name == current_session_name;
+        info.creation_time = creation_time;
+        session_infos_on_machine.insert(info.name.clone(), info);
     }
     session_infos_on_machine
 }
@@ -836,10 +1142,12 @@ pub fn read_live_session_states(
 pub fn read_live_session_states_default_dirs(
     current_session_name: &str,
 ) -> BTreeMap<String, SessionInfo> {
-    read_live_session_states(
+    // Background polling can reuse successful probes for one discovery interval.
+    read_live_session_states_with_probes(
         current_session_name,
         &TESSERA_SOCK_DIR,
         &TESSERA_SESSION_INFO_CACHE_DIR,
+        true,
     )
 }
 

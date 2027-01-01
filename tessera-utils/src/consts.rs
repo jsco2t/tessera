@@ -50,7 +50,7 @@ pub fn session_info_folder_for_session(session_id: &str) -> PathBuf {
     TESSERA_SESSION_INFO_CACHE_DIR.join(session_id)
 }
 
-/// Length of a generated session id (hex chars). Kept short so the socket/pipe
+/// Length in bytes of a generated session id. Kept short so the socket/pipe
 /// path stays within the platform limit (104 bytes on macOS) even under a long
 /// temp dir — a full 36-char UUID would overflow it. The client checks the socket
 /// directory against this length at startup. See `generate_session_id`.
@@ -69,29 +69,6 @@ pub fn create_config_and_cache_folders() {
     // and so it's explicitly created here
     if let Err(e) = std::fs::create_dir_all(TESSERA_SESSION_INFO_CACHE_DIR.as_path()) {
         log::error!("Failed to create session_info cache dir: {:?}", e);
-    }
-    prune_empty_session_info_folders();
-}
-
-fn prune_empty_session_info_folders() {
-    let Ok(entries) = std::fs::read_dir(&*TESSERA_SESSION_INFO_CACHE_DIR) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let is_empty = std::fs::read_dir(&path)
-            .ok()
-            .is_some_and(|mut iter| iter.next().is_none());
-        if is_empty {
-            if let Err(e) = std::fs::remove_dir(&path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::debug!("Failed to prune empty session folder {:?}: {:?}", path, e);
-                }
-            }
-        }
     }
 }
 
@@ -175,16 +152,23 @@ pub fn ipc_bind(path: &std::path::Path) -> std::io::Result<interprocess::local_s
 
 #[cfg(windows)]
 pub fn ipc_bind(path: &std::path::Path) -> std::io::Result<interprocess::local_socket::Listener> {
+    let listener = ipc_bind_unpublished(path)?;
+    std::fs::write(path, std::process::id().to_string())?;
+    Ok(listener)
+}
+
+#[cfg(windows)]
+pub(crate) fn ipc_bind_unpublished(
+    path: &std::path::Path,
+) -> std::io::Result<interprocess::local_socket::Listener> {
     use interprocess::local_socket::{prelude::*, GenericNamespaced, ListenerOptions};
     use interprocess::os::windows::local_socket::ListenerOptionsExt;
     let name = path.to_string_lossy().to_string();
     let ns_name = name.to_ns_name::<GenericNamespaced>()?;
-    let listener = ListenerOptions::new()
+    ListenerOptions::new()
         .name(ns_name)
         .security_descriptor(crate::pipe_access::private_descriptor()?)
-        .create_sync()?;
-    std::fs::write(path, std::process::id().to_string())?;
-    Ok(listener)
+        .create_sync()
 }
 
 #[cfg(unix)]
@@ -309,7 +293,14 @@ mod unix_only {
                         .runtime_dir()
                         .map_or_else(|| TESSERA_TMP_DIR.clone(), |p| p.to_owned())
                 },
-                PathBuf::from,
+                |path| {
+                    let path = PathBuf::from(path);
+                    if path.is_relative() {
+                        std::path::absolute(&path).unwrap_or(path)
+                    } else {
+                        path
+                    }
+                },
             );
             ipc_dir.push(CLIENT_SERVER_CONTRACT_DIR.clone());
             ipc_dir

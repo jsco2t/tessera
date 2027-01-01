@@ -2958,6 +2958,9 @@ pub struct SessionInfo {
     pub creation_time: Duration,
     #[serde(default)]
     pub attention_muted: bool,
+    /// Identity of the live peer endpoint, available even without a manifest.
+    #[serde(default)]
+    pub endpoint_stamp: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -3477,6 +3480,15 @@ pub struct TabInfo {
     /// Whether this tab is currently flashing its bell (transient 400ms state)
     pub is_flashing_bell: bool,
     pub attention: crate::attention::TabAttention,
+    /// Alternate label for a tab in an unscoped session inventory.
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+impl TabInfo {
+    pub fn display_name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// The `PaneManifest` contains a dictionary of panes, indexed by the tab position (0 indexed).
@@ -4312,6 +4324,12 @@ pub struct ConnectToSession {
     pub cwd: Option<PathBuf>,
     #[serde(default)]
     pub switch_context: Option<crate::session_history::SwitchContext>,
+    /// Exact socket identity for attaching to an already running local session.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Endpoint stamp from the inventory that selected this live session.
+    #[serde(default)]
+    pub endpoint_stamp: Option<String>,
 }
 
 impl ConnectToSession {
@@ -5466,6 +5484,11 @@ pub enum PluginCommand {
         pane_id: Option<(u32, bool)>,
         anchor: Option<PreviewAnchor>,
     },
+    GetSessionPreviewById {
+        name: String,
+        session_id: String,
+        endpoint_stamp: Option<String>,
+    },
     GetSavedSessionPreview(String),
     MarkSessionPaneSeen {
         session_name: String,
@@ -5605,6 +5628,7 @@ setting_keys! {
     AttachToSession => (TopLevel, "attach_to_session", true, Flag),
     AutoLayout => (TopLevel, "auto_layout", false, Flag),
     SessionSerialization => (TopLevel, "session_serialization", true, Flag),
+    SavedSessionLimit => (TopLevel, "saved_session_limit", true, Number),
     SerializePaneViewport => (TopLevel, "serialize_pane_viewport", true, Flag),
     ScrollbackLinesToSerialize => (TopLevel, "scrollback_lines_to_serialize", true, Number),
     StyledUnderlines => (TopLevel, "styled_underlines", true, Flag),

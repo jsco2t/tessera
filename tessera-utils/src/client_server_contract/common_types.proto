@@ -936,6 +936,8 @@ message CliAssets {
   map<string, string> host_terminal_env = 12;
   repeated CommandOrPlugin initial_panes = 13;
   optional SwitchContext switch_context = 14;
+  optional bool restore_saved_session = 15;
+  bool supports_exact_session_switch = 16;
 }
 
 message LayoutInfo {
@@ -976,6 +978,8 @@ message ConnectToSession {
   optional SwitchContext switch_context = 7;
   reserved 8;
   optional string managed_worktree_id = 9;
+  optional string session_id = 10;
+  optional string endpoint_stamp = 11;
 }
 
 message SwitchSessionAction {
@@ -1388,6 +1392,7 @@ message Options {
   optional bool reconnect_to_previous_session = 92;
   optional string worktree_dir = 93;
   optional string default_pane_name = 94;
+  optional uint32 saved_session_limit = 95;
 }
 
 enum OnForceClose {

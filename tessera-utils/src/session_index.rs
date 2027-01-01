@@ -446,6 +446,15 @@ impl SessionIndex {
         let Ok(entries) = std::fs::read_dir(&self.cache_dir) else {
             return;
         };
+        let Some(index_path) = self.conn.path() else {
+            return;
+        };
+        let saved = crate::saved_sessions::SavedSessions::new(
+            self.cache_dir.clone(),
+            self.sock_dir.clone(),
+            PathBuf::from(index_path),
+        );
+        let can_backfill = saved.discovery_filter();
         let mut rows = vec![];
         for entry in entries.flatten() {
             let path = entry.path();
@@ -456,6 +465,9 @@ impl SessionIndex {
             let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
                 continue;
             };
+            if !can_backfill(&name) {
+                continue;
+            }
             let modified = metadata
                 .modified()
                 .ok()
@@ -636,7 +648,21 @@ impl SessionIndex {
         let id = match registered_id {
             Some(Some(id)) => id,
             _ => {
-                let id = if self.files_named(name) && !id_taken_by_another(&transaction, name)? {
+                let can_adopt =
+                    if self.files_named(name) && !id_taken_by_another(&transaction, name)? {
+                        self.conn.path().is_some_and(|path| {
+                            crate::saved_sessions::SavedSessions::new(
+                                self.cache_dir.clone(),
+                                self.sock_dir.clone(),
+                                PathBuf::from(path),
+                            )
+                            .can_adopt_saved_id(name)
+                            .unwrap_or(false)
+                        })
+                    } else {
+                        false
+                    };
+                let id = if can_adopt {
                     name.to_owned()
                 } else {
                     self.unused_id(&transaction)?
@@ -696,6 +722,17 @@ impl SessionIndex {
             .optional()?;
         if let Some(name) = existing {
             return Ok((name, false));
+        }
+        if let Some(path) = self.conn.path().filter(|path| !path.is_empty()) {
+            // The same SQLite write lock serializes this check with the
+            // stage's index deletion. Do not recreate an identity while an
+            // already staged retirement can still retry that deletion.
+            crate::saved_sessions::SavedSessions::new(
+                self.cache_dir.clone(),
+                self.sock_dir.clone(),
+                PathBuf::from(path),
+            )
+            .ensure_not_retiring(id)?;
         }
         // Rebuilding the index from layouts initially records each directory
         // by its ID as a legacy name. Reclaim this exact saved layout's row.
@@ -800,6 +837,15 @@ impl SessionIndex {
         Ok(self
             .conn
             .execute("DELETE FROM sessions WHERE id=?1", [id])?)
+    }
+
+    /// Remove an exact ID, using an old name-based row only if no ID exists.
+    pub fn delete_id_or_legacy_name(&self, id: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM sessions WHERE rowid=(SELECT rowid FROM sessions \
+             WHERE id=?1 OR (id IS NULL AND name=?1) ORDER BY id IS NULL LIMIT 1)",
+            [id],
+        )?)
     }
 
     pub fn delete_by_ids(&self, ids: &[String]) -> Result<usize> {
@@ -1181,18 +1227,18 @@ fn open_existing_default_index() -> Option<Connection> {
 
 pub fn dead_session_ids_in(sock_dir: &Path, cache_dir: &Path) -> Vec<String> {
     use crate::consts::{is_internal_session_name, is_ipc_socket};
+    use crate::sessions::session_endpoint_is_stale;
     let live_sessions: HashSet<String> = std::fs::read_dir(sock_dir)
         .map(|entries| {
             entries
                 .filter_map(|entry| entry.ok())
-                .filter(|entry| {
-                    entry
-                        .file_type()
-                        .map(|file_type| is_ipc_socket(&file_type))
-                        .unwrap_or(false)
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    (!is_internal_session_name(&name)
+                        && entry.file_type().is_ok_and(|kind| is_ipc_socket(&kind))
+                        && !session_endpoint_is_stale(&entry.path(), false))
+                    .then_some(name)
                 })
-                .filter_map(|entry| entry.file_name().into_string().ok())
-                .filter(|name| !is_internal_session_name(name))
                 .collect()
         })
         .unwrap_or_default();
@@ -1225,20 +1271,28 @@ pub fn delete_dead_sessions_in(
     if dead_sessions.is_empty() {
         return Ok(0);
     }
-    if let Some(index) = index {
-        if let Err(e) = index.delete_by_ids(&dead_sessions) {
-            log::error!(
-                "Failed to remove dead sessions from the session index: {}",
-                e
-            );
-        }
-    }
+    let index_path = index
+        .filter(|index| index.sock_dir == sock_dir && index.cache_dir == cache_dir)
+        .and_then(|index| index.conn.path())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .ok_or("Bulk saved-session removal requires the index for this socket directory")?;
+    let store = crate::saved_sessions::SavedSessions::new(
+        cache_dir.to_path_buf(),
+        sock_dir.to_path_buf(),
+        index_path,
+    );
     let mut first_error = None;
     let mut deleted = 0;
     for session_id in &dead_sessions {
-        match std::fs::remove_dir_all(cache_dir.join(session_id)) {
-            Ok(()) => deleted += 1,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        match store.remove_saved(session_id) {
+            Ok(true) => deleted += 1,
+            Ok(false) => {},
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::AddrInUse
+                ) => {},
             Err(e) => {
                 first_error.get_or_insert_with(|| {
                     format!("Failed to delete dead session {:?}: {}", session_id, e)
@@ -1550,11 +1604,15 @@ mod tests {
         test.add("live", context("/a", None, None), 1);
         test.mark_resumable("live");
         let _live_socket = std::os::unix::net::UnixListener::bind(sock_dir.join("live")).unwrap();
+        test.add("crashed", context("/a", None, None), 1);
+        test.mark_resumable("crashed");
+        drop(std::os::unix::net::UnixListener::bind(sock_dir.join("crashed")).unwrap());
         std::fs::create_dir_all(cache_dir.join(".zellij-app-panel")).unwrap();
 
         let deleted = delete_dead_sessions_in(&sock_dir, &cache_dir, Some(&test.index)).unwrap();
 
-        assert_eq!(deleted, 450);
+        assert_eq!(deleted, 451);
+        assert!(!cache_dir.join("crashed").exists());
         assert!(test.index.get("dead-0").unwrap().is_none());
         assert!(test.index.get("dead-449").unwrap().is_none());
         assert!(!cache_dir.join("dead-0").exists());
@@ -1565,6 +1623,38 @@ mod tests {
             delete_dead_sessions_in(&sock_dir, &cache_dir, Some(&test.index)).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn bulk_deletion_cannot_use_a_different_namespaces_index_as_fallback() {
+        use crate::saved_sessions::SavedSessions;
+
+        let root = tempfile::tempdir().unwrap();
+        let default_socket_dir = root.path().join("default-sockets");
+        let override_socket_dir = root.path().join("override-sockets");
+        let cache_dir = root.path().join("cache");
+        let default_path = root.path().join(SESSION_INDEX_FILE_NAME);
+        let override_path = root
+            .path()
+            .join(index_file_name(&override_socket_dir, true));
+        let default = SavedSessions::new(cache_dir.clone(), default_socket_dir, default_path);
+        let id = "default-owned";
+        drop(default.claim(id).unwrap());
+        let layout = cache_dir.join(id).join(SESSION_LAYOUT_FILE_NAME);
+        std::fs::create_dir_all(layout.parent().unwrap()).unwrap();
+        std::fs::write(&layout, "layout { pane; }\n").unwrap();
+        std::fs::write(&override_path, "corrupt SQLite index").unwrap();
+        let index = SessionIndex::open(
+            &override_path,
+            override_socket_dir.clone(),
+            cache_dir.clone(),
+        );
+        assert!(index.is_err());
+
+        assert!(
+            delete_dead_sessions_in(&override_socket_dir, &cache_dir, index.as_ref().ok()).is_err()
+        );
+        assert!(layout.is_file());
     }
 
     #[test]

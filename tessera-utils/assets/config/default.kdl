@@ -290,6 +290,11 @@ context_menu {
 //
 // session_serialization false
 
+// Maximum stopped sessions retained for restoration (1-250, default 50).
+// The least recently used saved session is removed automatically above this limit.
+// (Requires restart)
+// saved_session_limit 50
+
 // Whether pane viewports are serialized along with the session
 // (Requires restart)
 // Options:

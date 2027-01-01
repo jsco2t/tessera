@@ -15,7 +15,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from tessera_context_menu_rename import wait_for_rename_dismissed, wait_for_rename_prompt
-from tessera_smoke import TerminalClient, wait_for
+from tessera_smoke import TerminalClient, wait_for, wait_for_server_shutdown
 
 
 LOCAL = "a-local"
@@ -141,6 +141,7 @@ default_shell "/bin/sh"
             self.cli("kill-session", name, check=False)
         wait_for("disposable sidebar sockets removed", lambda:
                  not any(path.is_socket() for path in (self.root / "runtime").rglob("*")))
+        wait_for_server_shutdown(self.root)
 
 
 def rendered(client, offset, *labels):
@@ -268,12 +269,28 @@ def startup_with_nonregular_metadata(session):
         manifest.unlink()
 
 
+def close_visible_tab_title(session):
+    with session.config.open("a") as config:
+        config.write('pane_frame_style "titles"\n')
+    client = session.start(LOCAL, "sidebar")
+    session.action(LOCAL, "rename-pane", "visible-pane")
+    wait_for("the tab and pane display the visible title", lambda:
+             session.sidebar().count("visible-pane") >= 2)
+    session.focus_sidebar(client)
+    offset = len(client.output)
+    os.write(client.master, b"jjd")
+    wait_for("close confirmation appears", lambda: rendered(client, offset, "Close tab"))
+    assert rendered(client, offset, "Close tab visible-pane?"), bytes(client.output[offset:])
+    os.write(client.master, b"\x1b")
+
+
 def main():
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/tessera").resolve()
     cases = {"tab": lambda session: keyboard_rename(session, "tab"),
              "pane": lambda session: keyboard_rename(session, "pane"),
              "live": live_changes,
-             "startup": startup_with_nonregular_metadata}
+             "startup": startup_with_nonregular_metadata,
+             "close-title": close_visible_tab_title}
     names = sys.argv[2:] or cases
     for name in names:
         with tempfile.TemporaryDirectory(prefix="tessera-sidebar-rename-") as scratch:

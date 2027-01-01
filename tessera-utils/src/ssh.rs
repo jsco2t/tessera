@@ -570,11 +570,11 @@ fn run_attach(alias: &str, request: PeerRequest, registry: Option<&Path>) -> Res
 }
 
 pub fn validate_session_id(id: &str) -> Result<(), SshError> {
-    if id.len() == crate::consts::SESSION_ID_LENGTH
+    let ordinary = id.len() == crate::consts::SESSION_ID_LENGTH
         && id
             .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    if ordinary || crate::worktrees::is_reserved_managed_id(id) {
         Ok(())
     } else {
         Err(SshError::Invalid("Invalid remote workspace ID.".to_owned()))
@@ -710,6 +710,15 @@ fn interpret_status(status: ExitStatus, diagnostics: &[u8]) -> Result<(), SshErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovered_worktree_ids_pass_exact_remote_session_validation() {
+        assert!(validate_session_id("0123456789ab").is_ok());
+        assert!(validate_session_id("w-Ab_09-cD1Q").is_ok());
+        assert!(validate_session_id("w-Ab/09-cD1Q").is_err());
+        assert!(validate_session_id("w-Ab_09-cD1Z").is_err());
+        assert!(validate_session_id("w-Ab_09-cD1").is_err());
+    }
 
     #[test]
     fn legacy_registry_writes_preserve_or_replace_registration_ids() {

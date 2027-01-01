@@ -215,6 +215,7 @@ fn no_name_at_all_takes_the_only_live_session_and_refuses_when_there_is_none() {
 fn described(client: ClientInfo) -> String {
     match client {
         ClientInfo::Attach(name, _) => format!("Attach({})", name),
+        ClientInfo::AttachById { id, name, .. } => format!("AttachById({}, {})", id, name),
         ClientInfo::New(name, layout, _, _) => format!("New({}, {:?})", name, layout),
         ClientInfo::Resurrect(name, path, force, cwd) => {
             format!("Resurrect({}, {:?}, {}, {:?})", name, path, force, cwd)

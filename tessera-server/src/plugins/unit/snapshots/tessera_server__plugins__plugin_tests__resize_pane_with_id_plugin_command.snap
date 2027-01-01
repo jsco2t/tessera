@@ -1,6 +1,5 @@
 ---
-source: tessera-server/src/plugins/./unit/plugin_tests.rs
-assertion_line: 7056
+source: tessera-server/src/plugins/unit/plugin_tests.rs
 expression: "format!(\"{:#?}\", rerun_command_pane_event)"
 ---
 Some(
@@ -10,7 +9,7 @@ Some(
             direction: Some(
                 Left,
             ),
-            invert_on_boundaries: false,
+            invert_on_boundaries: true,
         },
         Terminal(
             2,
